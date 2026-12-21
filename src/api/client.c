@@ -3,6 +3,7 @@
 #include "core/json.h"
 #include "host/server.h"
 #include "platform/proc.h"
+#include "remote/remote.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
@@ -143,9 +144,13 @@ static int parse_url(const char *url, char *hostport, size_t hn, char *host, siz
     snprintf(port, ps, "%s", colon + (hostport[0] == '[' ? 2 : 1));
     return *port ? 0 : -1;
 }
+/* A device token is sent only where the host would listen: a numeric loopback or Tailscale
+ * address (no DNS, so a name cannot redirect it), unless the user opted in with AER_AI_ALLOW_LAN=1. */
 static int tcp_connect(const char *host, const char *port, int timeout_ms) {
-    struct addrinfo hints = { .ai_flags = AI_NUMERICSERV, .ai_socktype = SOCK_STREAM }, *ai = NULL;
+    struct addrinfo hints = { .ai_flags = AI_NUMERICSERV | AI_NUMERICHOST, .ai_socktype = SOCK_STREAM }, *ai = NULL;
     if (getaddrinfo(host, port, &hints, &ai) || !ai) return -1;
+    bool loop; const char *lan = getenv("AER_AI_ALLOW_LAN");
+    if (!aa_remote_private_addr(ai->ai_addr, &loop) && !(lan && !strcmp(lan, "1"))) { freeaddrinfo(ai); errno = EACCES; return -1; }
     int fd = socket(ai->ai_family, SOCK_STREAM, 0);
     if (fd < 0) { freeaddrinfo(ai); return -1; }
     fcntl(fd, F_SETFD, FD_CLOEXEC); aa_set_nonblock(fd);

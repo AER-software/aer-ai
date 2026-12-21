@@ -27,4 +27,7 @@ void aa_http_json(aa_buf *resp, int status, const char *json, size_t n);
 int aa_remote_new_code(aa_host *h, const char *name, const char *scopes, char code[16]);
 bool aa_remote_scopes_valid(const char *scopes);
 const char *aa_remote_addr(void); /* "" when not listening */
+/* The transport policy shared by host and clients: loopback or Tailscale (encrypted) only. */
+struct sockaddr;
+bool aa_remote_private_addr(const struct sockaddr *sa, bool *loopback);
 #endif

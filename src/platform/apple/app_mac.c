@@ -179,7 +179,7 @@ int main(int argc, char **argv) {
     MSG(void (*)(id, SEL, id), win, S("makeKeyAndOrderFront:"), nil);
     MSG(void (*)(id, SEL, BOOL), app, S("activateIgnoringOtherApps:"), YES);
 
-    g_watch = (aa_ui_watch){ state, on_wake, NULL, 0 };
+    g_watch = (aa_ui_watch){ .state_dir = state, .wake = on_wake };
     pthread_t th; pthread_create(&th, NULL, aa_ui_watch_main, &g_watch); pthread_detach(th);
 
     MSG(void (*)(id, SEL), app, S("run"));

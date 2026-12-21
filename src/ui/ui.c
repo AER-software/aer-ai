@@ -29,7 +29,7 @@ typedef struct {
     char rkind[32], req[8192]; /* the exact request (argv or canonical op), never the agent's own description */
 } dec_t;
 
-enum { V_WORK, V_INBOX, V_NEW };
+enum { V_WORK, V_INBOX, V_NEW, V_PAIR };
 enum { H_TAB = 1, H_SESSION, H_ALLOW, H_DENY, H_CHOICE, H_NEW, H_SEND, H_PROJECT, H_AGENT, H_MODE, H_BACK, H_STOP, H_INPUT };
 typedef struct { double x, y, w, h; int kind, idx; char ref[48]; int rev; } hit_t; /* ref/rev: the object drawn */
 
@@ -37,6 +37,7 @@ typedef struct { double x, y, w, h; int kind, idx; char ref[48]; int rev; } hit_
 #define MAXD 128
 struct aa_ui {
     aer_ai_client *cl; char dir[1024]; bool connected; char status[200];
+    bool remote; char url[160], token[128]; aa_ui_paired_fn on_paired; void *pctx;
     aa_theme th; bool dark, compact, touch;
     sess_t ss[MAXS]; int nss;
     dec_t ds[MAXD]; int nds;
@@ -55,9 +56,12 @@ struct aa_ui {
 
 static aj *call(aa_ui *u, const char *cmd, const char *args, bool report) {
     if (!u->cl) {
-        if (aer_ai_connect(u->dir[0] ? u->dir : NULL, AER_AI_CONNECT_AUTOSTART, &u->cl) != AER_AI_OK) {
+        if (u->remote && !u->token[0]) return NULL; /* not paired yet */
+        aer_ai_status cs = u->remote ? aer_ai_connect_remote(u->url, u->token, &u->cl) : aer_ai_connect(u->dir[0] ? u->dir : NULL, AER_AI_CONNECT_AUTOSTART, &u->cl);
+        if (cs != AER_AI_OK) {
             u->cl = NULL; u->connected = false;
-            snprintf(u->status, sizeof u->status, "The aer ai host is not reachable.");
+            if (u->remote && cs == AER_AI_E_DENIED) { u->token[0] = 0; u->view = V_PAIR; snprintf(u->status, sizeof u->status, "This device was removed on the host. Pair it again."); }
+            else snprintf(u->status, sizeof u->status, u->remote ? "Cannot reach %s. Is the host running and on your Tailscale network?" : "The aer ai host is not reachable.", u->url);
             return NULL;
         }
         u->connected = true;
@@ -103,6 +107,7 @@ static dec_t *dec_for(aa_ui *u, const char *sid) { for (int i = 0; i < u->nds; i
 
 void aa_ui_refresh(aa_ui *u) {
     u->stale = true;
+    if (u->view == V_PAIR) return;
     aj *v = call(u, "session.list", "{}", false);
     if (v) {
         u->nss = 0;
@@ -167,6 +172,20 @@ void aa_ui_refresh(aa_ui *u) {
     }
 }
 
+aa_ui *aa_ui_new_remote(const char *url, const char *token, bool dark, bool compact, bool touch, aa_ui_paired_fn on_paired, void *ctx) {
+    aa_ui *u = calloc(1, sizeof *u);
+    if (!u) return NULL;
+    u->remote = true; u->on_paired = on_paired; u->pctx = ctx;
+    cpy(u->url, sizeof u->url, url); cpy(u->token, sizeof u->token, token);
+    u->dark = dark; u->compact = compact; u->touch = touch; u->hover = u->pressed = -1; u->mode_sel = 1;
+    aa_theme_init(&u->th, dark);
+    u->view = u->url[0] && u->token[0] ? V_WORK : V_PAIR;
+    if (u->view == V_WORK) aa_ui_refresh(u);
+    return u;
+}
+void aa_ui_watch_target(const aa_ui *u, aa_ui_watch *w) {
+    cpy(w->url, sizeof w->url, u->remote ? u->url : ""); cpy(w->token, sizeof w->token, u->remote ? u->token : "");
+}
 aa_ui *aa_ui_new(const char *state_dir, bool dark, bool compact, bool touch) {
     aa_ui *u = calloc(1, sizeof *u);
     if (!u) return NULL;
@@ -176,7 +195,7 @@ aa_ui *aa_ui_new(const char *state_dir, bool dark, bool compact, bool touch) {
     aa_ui_refresh(u);
     return u;
 }
-void aa_ui_free(aa_ui *u) { if (!u) return; aj_free(u->events); aer_ai_disconnect(u->cl); free(u); }
+void aa_ui_free(aa_ui *u) { if (!u) return; aj_free(u->events); aer_ai_disconnect(u->cl); memset(u->token, 0, sizeof u->token); free(u); }
 bool aa_ui_connected(const aa_ui *u) { return u->connected; }
 const char *aa_ui_status(const aa_ui *u) { return u->status; }
 void aa_ui_set_dark(aa_ui *u, bool dark) { u->dark = dark; aa_theme_init(&u->th, dark); }
@@ -501,9 +520,46 @@ static void new_view(aa_ui *u, aa_canvas *cv, double x, double y, double w, doub
     composer(u, cv, x + pad, yy, w - 2 * pad, ch, "Describe the task… (Return starts the session)");
 }
 
+static void pair_view(aa_ui *u, aa_canvas *cv, double x, double y, double w, double h) {
+    cv->fill(cv->ctx, x, y, w, h, 0, u->th.bg);
+    double pad = 24, yy = y + 32, iw = w - 2 * pad;
+    cv->fill(cv->ctx, x + pad, yy, 24, 2, 0, u->th.accent); yy += 10;
+    tx(cv, x + pad, yy + cv->ascent, "Pair with your computer", AA_FONT_BOLD, u->th.text); yy += cv->line + 8;
+    static const char *const steps =
+        "1. On the computer, start the host for devices on its Tailscale address:\n"
+        "   aer-ai host serve --listen 100.x.y.z:8765\n"
+        "2. Then run: aer-ai devices pair\n"
+        "3. Type the address and the code below, e.g. 100.101.102.103:8765 ABCDE-FGHIJ\n\n"
+        "Codes work once, for 10 minutes. The token stays in this device's keychain; remove the device on the computer with aer-ai devices revoke.";
+    yy += wrap(cv, x + pad, yy, iw, steps, strlen(steps), AA_FONT_UI, u->th.muted, true) + 16;
+    composer(u, cv, x + pad, yy, iw, cv->line * 2 + 24, "Address and code");
+    yy += cv->line * 2 + 36;
+    if (u->status[0]) wrap(cv, x + pad, yy, iw, u->status, strlen(u->status), AA_FONT_UI, u->th.text, true);
+}
+static void do_pair(aa_ui *u) {
+    u->input[u->in_len] = 0;
+    char addr[160] = { 0 }, code[32] = { 0 };
+    if (sscanf(u->input, " %159s %31s", addr, code) != 2) { snprintf(u->status, sizeof u->status, "Type the address, a space, then the code."); return; }
+    char url[200]; snprintf(url, sizeof url, "%s%s", strncmp(addr, "http://", 7) ? "http://" : "", addr);
+    char *tok = NULL;
+    aer_ai_status s = aer_ai_pair(url, code, u->compact ? "phone" : "tablet", &tok);
+    if (s != AER_AI_OK) {
+        snprintf(u->status, sizeof u->status, s == AER_AI_E_DENIED ? "That code is wrong, used or expired. Make a new one with aer-ai devices pair." :
+                 s == AER_AI_E_UNAVAILABLE ? "Too many wrong codes; wait a minute." : "Cannot reach %s.", url);
+        aer_ai_free(tok); return;
+    }
+    cpy(u->url, sizeof u->url, url); cpy(u->token, sizeof u->token, tok);
+    if (u->on_paired) u->on_paired(u->pctx, u->url, u->token);
+    memset(tok, 0, strlen(tok)); aer_ai_free(tok);
+    memset(u->input, 0, sizeof u->input); u->in_len = u->caret = 0; /* the code is spent; do not keep it around */
+    u->status[0] = 0; u->view = V_WORK;
+    aa_ui_refresh(u);
+}
+
 void aa_ui_draw(aa_ui *u, aa_canvas *cv, double w, double h) {
     u->nhits = 0; u->W = w; u->H = h; u->stale = false; u->shown_drawn = false;
     cv->fill(cv->ctx, 0, 0, w, h, 0, u->th.bg);
+    if (u->view == V_PAIR) { pair_view(u, cv, 0, 0, w, h); return; }
     double top = titlebar(u, cv, w);
     double bh = h - top;
     if (u->view == V_INBOX) { inbox_view(u, cv, 0, top, w, bh); return; }
@@ -544,6 +600,7 @@ static void answer(aa_ui *u, dec_t *d, const char *text) {
 }
 static void submit(aa_ui *u) {
     if (!u->in_len) return;
+    if (u->view == V_PAIR) { do_pair(u); return; }
     u->input[u->in_len] = 0;
     aa_buf a = {0};
     if (u->view == V_NEW) {
@@ -640,8 +697,8 @@ bool aa_ui_key(aa_ui *u, aa_key k, int mods) {
     }
     case AA_KEY_PAGEUP: u->tr_scroll += u->H * 0.8; return true;
     case AA_KEY_PAGEDOWN: u->tr_scroll -= u->H * 0.8; if (u->tr_scroll < 0) u->tr_scroll = 0; return true;
-    case AA_KEY_TAB: u->view = (u->view + 1) % 3; if (u->view == V_NEW) u->nproj = 0; aa_ui_refresh(u); return true;
-    case AA_KEY_ESCAPE: if (u->view != V_WORK) u->view = V_WORK; else u->detail = false; return true;
+    case AA_KEY_TAB: if (u->view == V_PAIR) return false; u->view = (u->view + 1) % 3; if (u->view == V_NEW) u->nproj = 0; aa_ui_refresh(u); return true;
+    case AA_KEY_ESCAPE: if (u->view == V_PAIR) return false; if (u->view != V_WORK) u->view = V_WORK; else u->detail = false; return true;
     default: return false;
     }
 }
@@ -673,7 +730,7 @@ void *aa_ui_watch_main(void *arg) {
     aer_ai_client *c = NULL;
     long long seq = -1;
     while (!w->stop) {
-        if (!c && aer_ai_connect(w->state_dir, 0, &c) != AER_AI_OK) { c = NULL; sleep(1); continue; }
+        if (!c && (w->url[0] ? aer_ai_connect_remote(w->url, w->token, &c) : aer_ai_connect(w->state_dir, 0, &c)) != AER_AI_OK) { c = NULL; sleep(w->url[0] ? 5 : 1); continue; }
         char args[96]; snprintf(args, sizeof args, "{\"after\":%lld,\"timeout_s\":50}", seq);
         char *out = NULL;
         aer_ai_status s = aer_ai_call(c, "changes.wait", args, 60, &out); /* client timeout > server wait */

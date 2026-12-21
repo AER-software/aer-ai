@@ -4,6 +4,7 @@
  * revocation. */
 #include "t.h"
 #include "aer_ai/aer_ai.h"
+#include "ui/ui.h"
 #include <arpa/inet.h>
 #include <limits.h>
 #include <netinet/in.h>
@@ -15,6 +16,8 @@
 #include <unistd.h>
 
 static int PORT;
+static char paired_tok[128];
+static void on_paired(void *ctx, const char *url, const char *token) { (void)ctx; (void)url; snprintf(paired_tok, sizeof paired_tok, "%s", token); }
 static char resp[1 << 20];
 /* one request, whole response into resp; returns HTTP status */
 static int http(const char *method, const char *path, const char *host, const char *auth, const char *cookie, const char *ctype, const char *body) {
@@ -113,7 +116,7 @@ int main(void) {
     CHECK(http("POST", "/api/call", NULL, NULL, NULL, NULL, "{\"cmd\":\"session.list\"}") == 401);
     char c1[16]; code("read,respond", c1, sizeof c1);
     CHECK(strlen(c1) == 11);
-    char pb[200]; snprintf(pb, sizeof pb, "{\"code\":\"%s\",\"name\":\"phone\"}", c1);
+    char pb[200]; snprintf(pb, sizeof pb, "{\"code\":\"%s\",\"name\":\"api-phone\"}", c1);
     CHECK(http("POST", "/api/pair", NULL, NULL, NULL, NULL, pb) == 200);
     char tok[100]; jfield("token", tok, sizeof tok);
     CHECK(!strncmp(tok, "aad_", 4));
@@ -196,6 +199,20 @@ int main(void) {
         aer_ai_free(o); aer_ai_disconnect(rc); aer_ai_free(tk);
         aer_ai_client *bad = NULL;
         CHECK(aer_ai_connect_remote(url, "aad_nope", &bad) == AER_AI_E_DENIED && bad == NULL);
+        /* tokens go only to numeric loopback/Tailscale addresses */
+        CHECK(aer_ai_connect_remote("http://192.0.2.1:9", "aad_x", &bad) == AER_AI_E_TRANSPORT && bad == NULL);
+        CHECK(aer_ai_connect_remote("http://localhost:9", "aad_x", &bad) == AER_AI_E_TRANSPORT && bad == NULL);
+        char *t2 = NULL; CHECK(aer_ai_pair("http://192.0.2.1:9", "AAAAA-AAAAA", "x", &t2) == AER_AI_E_TRANSPORT);
+        /* the UI core's pairing screen: address and code typed, token handed to the platform */
+        char c4[16]; code(NULL, c4, sizeof c4);
+        aa_ui *ui = aa_ui_new_remote(NULL, NULL, true, true, true, on_paired, NULL);
+        char line[100]; snprintf(line, sizeof line, "127.0.0.1:%d %s", PORT, c4);
+        CHECK(ui && aa_ui_text(ui, line));
+        aa_ui_key(ui, AA_KEY_ENTER, 0);
+        CHECK(!strncmp(paired_tok, "aad_", 4));
+        char d[512]; aa_ui_describe(ui, d, sizeof d);
+        CHECK(aa_ui_connected(ui) && strstr(d, "sessions") != NULL);
+        aa_ui_free(ui);
     }
 
     /* revocation takes effect at once, for that device only */
@@ -204,7 +221,7 @@ int main(void) {
     for (const char *p = out; (p = strstr(p, "\"id\":\"d_")) != NULL; p++) {
         char id_[40]; snprintf(id_, sizeof id_, "%.*s", (int)strcspn(p + 6, "\""), p + 6);
         const char *nm = strstr(p, "\"name\":\"");
-        if (nm && !strncmp(nm + 8, "phone", 5)) snprintf(pid_, sizeof pid_, "%s", id_); else if (nm && !strncmp(nm + 8, "laptop", 6)) snprintf(lid, sizeof lid, "%s", id_);
+        if (nm && !strncmp(nm + 8, "api-phone", 9)) snprintf(pid_, sizeof pid_, "%s", id_); else if (nm && !strncmp(nm + 8, "laptop", 6)) snprintf(lid, sizeof lid, "%s", id_);
     }
     char rv[100]; snprintf(rv, sizeof rv, "devices revoke %s", pid_);
     CHECK(pid_[0] && lid[0] && run(rv) == 0);

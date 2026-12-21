@@ -31,7 +31,7 @@ static pcode g_codes[MAX_CODES];
 static int64_t g_fail_window; static int g_fails;
 
 /* ---------- listener ---------- */
-static bool allowed_addr(const struct sockaddr *sa, bool *loop) {
+bool aa_remote_private_addr(const struct sockaddr *sa, bool *loop) {
     *loop = false;
     if (sa->sa_family == AF_INET) {
         uint32_t a = ntohl(((const struct sockaddr_in *)sa)->sin_addr.s_addr);
@@ -61,7 +61,7 @@ int aa_remote_listen(const char *addr, bool allow_lan, char *err, size_t n) {
     struct addrinfo hints = { .ai_flags = AI_NUMERICHOST | AI_NUMERICSERV, .ai_socktype = SOCK_STREAM }, *ai = NULL;
     if (getaddrinfo(host, port, &hints, &ai) || !ai) { snprintf(err, n, "'%s' is not a numeric address and port", addr); return -1; }
     bool loop;
-    if (!allowed_addr(ai->ai_addr, &loop) && !allow_lan) {
+    if (!aa_remote_private_addr(ai->ai_addr, &loop) && !allow_lan) {
         freeaddrinfo(ai);
         snprintf(err, n, "refusing to listen on %s: only loopback and Tailscale addresses are encrypted or private. "
                  "aer ai has no TLS of its own; pass --allow-lan only on a network you trust", host);

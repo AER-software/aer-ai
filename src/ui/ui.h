@@ -41,6 +41,11 @@ typedef enum {
 
 /* compact = phone layout (one column, list → detail); touch = 44 px targets */
 aa_ui *aa_ui_new(const char *state_dir, bool dark, bool compact, bool touch);
+/* Companion mode (phones, tablets): a paired host at url ("http://ADDR:PORT") with a device
+ * token. With url or token NULL the UI shows the pairing screen; on success it calls
+ * on_paired so the platform can keep the token in its keychain. */
+typedef void (*aa_ui_paired_fn)(void *ctx, const char *url, const char *token);
+aa_ui *aa_ui_new_remote(const char *url, const char *token, bool dark, bool compact, bool touch, aa_ui_paired_fn on_paired, void *ctx);
 void aa_ui_free(aa_ui *u);
 /* true when connected to the host (starts it on demand on desktop) */
 bool aa_ui_connected(const aa_ui *u);
@@ -60,6 +65,8 @@ size_t aa_ui_describe(aa_ui *u, char *out, size_t n);
 
 /* Change notification: blocks in changes.wait on its own connection and calls wake(ctx)
  * after each change. Runs on a thread the platform creates; returns when stop is set. */
-typedef struct { const char *state_dir; void (*wake)(void *ctx); void *ctx; volatile int stop; } aa_ui_watch;
+typedef struct { const char *state_dir; void (*wake)(void *ctx); void *ctx; volatile int stop; char url[160], token[128]; } aa_ui_watch;
+/* fills the remote fields of a watch from the UI's current connection (after pairing) */
+void aa_ui_watch_target(const aa_ui *u, aa_ui_watch *w);
 void *aa_ui_watch_main(void *arg);
 #endif
