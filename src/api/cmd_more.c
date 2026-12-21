@@ -154,7 +154,8 @@ static void block_new(aa_host *h, aj *arr, const char *type, const char *text, i
     char id[48]; aa_host_new_id(h, "blk", id);
     aj *b = aj_new(AJ_OBJ);
     aj_set_str(b, "id", id); aj_set_str(b, "type", type); aj_set_str(b, "text", text); aj_set_num(b, "rev", 1);
-    if (indent) aj_set_num(b, "indent", indent);
+    if (indent > 16) indent = 16; /* nesting depth bound: export loops over it */
+    if (indent > 0) aj_set_num(b, "indent", indent);
     aj_push(arr, b);
 }
 static aj *md_to_blocks(aa_host *h, const char *md) {
@@ -209,7 +210,7 @@ static void blocks_to_md(const aj *blocks, aa_buf *o, int *lossy) {
     int num = 0;
     for (const aj *b = blocks ? blocks->child : NULL; b; b = b->next) {
         const char *t = aj_str(b, "type", "paragraph"), *x = aj_str(b, "text", "");
-        for (int i = 0; i < AJ_INT(int, b, "indent", 0); i++) aa_buf_puts(o, "  ");
+        for (int i = 0, ind = (int)aj_numr(b, "indent", 0, 0, 16); i < ind; i++) aa_buf_puts(o, "  ");
         if (strcmp(t, "numbered_item")) num = 0;
         if (!strcmp(t, "heading_1")) aa_buf_printf(o, "# %s\n", x);
         else if (!strcmp(t, "heading_2")) aa_buf_printf(o, "## %s\n", x);
@@ -327,7 +328,7 @@ CMD(c_notes_update_block) {
         static const char *const sf[] = { "type", "text", "lang", "detail", "icon", NULL };
         for (int i = 0; sf[i]; i++) if (aj_get(a, sf[i])) aj_set_str(blk, sf[i], aj_str(a, sf[i], ""));
         if (aj_get(a, "checked")) aj_set_bool(blk, "checked", aj_bool(a, "checked", false));
-        if (aj_get(a, "indent")) aj_set_num(blk, "indent", aj_num(a, "indent", 0));
+        if (aj_get(a, "indent")) aj_set_num(blk, "indent", aj_numr(a, "indent", 0, 0, 16));
         aj_del(blk, "conflict");
         aj_set_num(blk, "rev", aj_num(blk, "rev", 1) + 1);
     }
