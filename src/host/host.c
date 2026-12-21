@@ -791,3 +791,5 @@ const char *aa_host_session_for_pgid(aa_host *h, pid_t pgid) {
     for (size_t i = 0; i < h->nruns; i++) if (!h->runs[i]->done && h->runs[i]->proc.pid == pgid) return h->runs[i]->sid;
     return NULL;
 }
+/* Nothing is acknowledged while earlier writes are not durable: retries the pending sync. */
+int aa_host_sync(aa_host *h) { return aa_journal_sync(h->j); }

@@ -88,8 +88,8 @@ static void t_journal(void) {
     aa_journal_close(j); j = aa_journal_open(dir, true, &err); n_recs = 0;
     CHECK(aa_journal_replay(j, snap_cb, rec_cb, NULL) == 0 && n_recs == 5 && aa_journal_quarantined(j) == 0);
     /* group commit: deferred appends are kept after one sync, then appends sync again */
-    { uint64_t s; aa_journal_defer(j, true); CHECK(aa_journal_append(j, "g1", 2, &s) == 0); CHECK(aa_journal_append(j, "g2", 2, &s) == 0);
-      aa_journal_defer(j, false); CHECK(aa_journal_sync(j) == 0); CHECK(aa_journal_sync(j) == 0);
+    { uint64_t s; aa_journal_defer(j, true); CHECK(aa_journal_append(j, "g1", 2, &s) == 0); CHECK(aa_journal_pending(j)); CHECK(aa_journal_append(j, "g2", 2, &s) == 0);
+      aa_journal_defer(j, false); CHECK(aa_journal_pending(j)); CHECK(aa_journal_sync(j) == 0); CHECK(!aa_journal_pending(j)); CHECK(aa_journal_sync(j) == 0);
       aa_journal_close(j); j = aa_journal_open(dir, true, &err); n_recs = 0;
       CHECK(aa_journal_replay(j, snap_cb, rec_cb, NULL) == 0 && n_recs == 7 && !strcmp(last, "g2")); }
     /* corrupt a byte in record 3 -> records 1..2 survive, rest quarantined */

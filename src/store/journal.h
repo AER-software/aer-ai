@@ -33,4 +33,5 @@ void aa_journal_inject_tear(aa_journal *j, long bytes);
  * durable. Nothing appended while deferred may be acknowledged to a client before the sync. */
 void aa_journal_defer(aa_journal *j, bool on);
 int aa_journal_sync(aa_journal *j);
+bool aa_journal_pending(const aa_journal *j); /* appended but not yet synced */
 #endif

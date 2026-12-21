@@ -165,7 +165,8 @@ int aa_host_call(aa_host *h, const aa_caller *c, const char *name, const aj *arg
     int r;
     aa_buf body = {0}; aa_jw w; jw_init(&w, &body);
     jw_obj(&w);
-    if (!cmd) { r = E_NOT_FOUND; aa_buf_printf(&err, "unknown command '%s'", name ? name : ""); }
+    if (aa_host_sync(h)) { r = E_UNAVAILABLE; aa_buf_puts(&err, "storage is not accepting durable writes; nothing was changed"); }
+    else if (!cmd) { r = E_NOT_FOUND; aa_buf_printf(&err, "unknown command '%s'", name ? name : ""); }
     else if (!(r = aa_cmd_validate(cmd, args, &err))) {
         aj *empty = NULL;
         if (!args) args = empty = aj_new(AJ_OBJ);

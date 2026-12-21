@@ -95,10 +95,12 @@ uint64_t aa_journal_last_seq(const aa_journal *j) { return j->seq; }
 uint64_t aa_journal_quarantined(const aa_journal *j) { return j->quarantined; }
 void aa_journal_inject_tear(aa_journal *j, long bytes) { j->tear = bytes; }
 void aa_journal_defer(aa_journal *j, bool on) { j->deferred = on; }
+bool aa_journal_pending(const aa_journal *j) { return j->unsynced; }
 int aa_journal_sync(aa_journal *j) {
     if (!j->unsynced) return 0;
-    j->unsynced = false;
-    return dsync(j->fd, j->durable);
+    int r = dsync(j->fd, j->durable);
+    if (r == 0) j->unsynced = false; /* on failure stay unsynced so the next call retries */
+    return r;
 }
 
 static int quarantine(aa_journal *j, off_t from) {
@@ -162,7 +164,6 @@ records:
         if (seq <= base) continue;        /* already folded into the checkpoint */
         if (seq != j->seq + 1) break;     /* gap: everything after is untrusted */
         j->seq = seq;
-    if (j->deferred) j->unsynced = true;
         int rr = rec_cb ? rec_cb(ctx, seq, p, len) : 0;
         if (rr) { free(p); return rr; }
     }
@@ -191,6 +192,8 @@ int aa_journal_append(aa_journal *j, const char *payload, size_t n, uint64_t *se
         return -EIO;
     }
     j->seq = seq;
+    if (j->deferred) j->unsynced = true;
+    else j->unsynced = false; /* this sync covered every earlier deferred append */
     if (seq_out) *seq_out = seq;
     return 0;
 }
