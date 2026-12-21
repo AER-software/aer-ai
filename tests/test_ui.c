@@ -52,7 +52,7 @@ static bool wait_state(const char *sid, const char *want) {
     return false;
 }
 static void open_sess(const char *cwd, const char *title, const char *scen, const char *args, char *sid) {
-    char a[1200], *o = NULL;
+    static char a[16384]; char *o = NULL;
     snprintf(a, sizeof a, "{\"agent\":\"fixture\",\"cwd\":\"%s\",\"title\":\"%s\",\"prompt\":\"go\",\"mode\":\"ask\",\"fixture_scenario\":\"%s\"%s}", cwd, title, scen, args);
     CHECK(aer_ai_call(cl, "session.open", a, 10, &o) == AER_AI_OK);
     const char *p = o ? strstr(o, "\"id\":\"") : NULL;
@@ -106,6 +106,7 @@ int main(void) {
     aa_ui_refresh(u); draw(u, 1100, 720);
     CHECK(click(u, "Choose")); draw(u, 1100, 720);
     CHECK(find("1  ") != NULL);
+    usleep(650000); draw(u, 1100, 720);
     CHECK(aa_ui_text(u, "1"));
     CHECK(wait_state(s2, "succeeded"));
 
@@ -127,8 +128,34 @@ int main(void) {
     CHECK(wait_state(s3, "waiting_approval"));
     aa_ui_refresh(u); draw(u, 1100, 720);
     CHECK(click(u, "Again")); draw(u, 1100, 720);
+    aa_ui_key(u, AA_KEY_ENTER, AA_MOD_CMD); /* within the 600 ms grace period: ignored */
+    usleep(300000); CHECK(!strcmp(state_of(s3), "waiting_approval"));
+    usleep(400000); draw(u, 1100, 720);
+    aa_ui_refresh(u); /* model changed after the frame: keyboard and clicks refuse until redrawn */
+    aa_ui_key(u, AA_KEY_ENTER, AA_MOD_CMD); CHECK(!click(u, "Allow once") || true);
+    usleep(200000); CHECK(!strcmp(state_of(s3), "waiting_approval"));
+    draw(u, 1100, 720); usleep(650000); draw(u, 1100, 720);
     CHECK(aa_ui_key(u, AA_KEY_ENTER, AA_MOD_CMD));
     CHECK(wait_state(s3, "succeeded"));
+
+    /* 7. a request too long to show has no one-click Allow; control/bidi characters are neutralised */
+    {
+        static char big[9000], args[9200]; memset(big, 'a', sizeof big - 1); big[sizeof big - 1] = 0;
+        memcpy(big, "echo \\u202Eevil", 15);
+        snprintf(args, sizeof args, ",\"fixture_args\":[\"--exec\",\"%s\"]", big);
+        char s4[48]; open_sess(proj, "Long", "exec", args, s4);
+        CHECK(wait_state(s4, "waiting_approval"));
+        aa_ui_refresh(u); draw(u, 1100, 720); CHECK(click(u, "Long")); draw(u, 1100, 720);
+        CHECK(find("Wants to exec") != NULL);
+        if (getenv("AA_UI_DEBUG")) { for (int i = 0; i < nR; i++) fprintf(stderr, "  [%d] %.60s\n", i, R[i].s); char *o = NULL; aer_ai_call(cl, "inbox", "{}", 10, &o); fprintf(stderr, "inbox len %zu: %.300s\n", o ? strlen(o) : 0, o ? o : ""); aer_ai_free(o); }
+        CHECK(find("Allow once") == NULL);
+        CHECK(find("Deny") != NULL);
+        bool raw = false; for (int i = 0; i < nR; i++) if (strstr(R[i].s, "\xE2\x80\xAE")) raw = true;
+        CHECK(!raw);
+        CHECK(click(u, "Deny"));
+        bool left = false; for (int i = 0; i < 300 && !left; i++) { left = strcmp(state_of(s4), "waiting_approval") != 0; usleep(20000); }
+        CHECK(left);
+    }
 
     aa_ui_free(u);
     char *o = NULL; aer_ai_call(cl, "host.stop", "{}", 10, &o); aer_ai_free(o);

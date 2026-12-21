@@ -23,13 +23,13 @@ double aa_contrast(aa_rgba a, aa_rgba b) { double x = lum(a), y = lum(b); if (x 
 /* ---------- model ---------- */
 typedef struct { char id[48], title[128], agent[32], state[24], cwd[512], branch[96], mode[8]; bool needs; } sess_t;
 typedef struct {
-    char id[48], session[48], kind[16], op[160], detail[512], cwd[512], host[64], by[32], title[128], text[512];
-    char choices[6][64]; int nchoices, rev; bool destructive; int64_t expires;
+    char id[48], session[48], kind[16], op[1024], detail[4096], cwd[1024], host[64], by[64], title[128], text[2048];
+    char choices[6][64]; int nchoices, rev; bool destructive, cut; int64_t expires, seen_ms;
 } dec_t;
 
 enum { V_WORK, V_INBOX, V_NEW };
 enum { H_TAB = 1, H_SESSION, H_ALLOW, H_DENY, H_CHOICE, H_NEW, H_SEND, H_PROJECT, H_AGENT, H_MODE, H_BACK, H_STOP, H_INPUT };
-typedef struct { double x, y, w, h; int kind, idx; } hit_t;
+typedef struct { double x, y, w, h; int kind, idx; char ref[48]; int rev; } hit_t; /* ref/rev: the object drawn */
 
 #define MAXS 512
 #define MAXD 128
@@ -45,6 +45,8 @@ struct aa_ui {
     char projects[32][512]; int nproj, proj_sel;
     char agents[24][32]; int nag, ag_sel; int mode_sel;
     double list_scroll, tr_scroll;
+    bool stale, shown_drawn;                     /* model changed since the last frame: no approval actions */
+    char shown_dec[48]; int shown_rev; int64_t shown_since; /* approval panel drawn in the last frame */
     hit_t hits[400]; int nhits, hover, pressed;
     double W, H;
 };
@@ -71,11 +73,34 @@ static aj *call(aa_ui *u, const char *cmd, const char *args, bool report) {
 }
 static void jesc(aa_buf *b, const char *s) { aa_json_escape(b, s ? s : "", strlen(s ? s : "")); }
 static void cpy(char *d, size_t n, const char *s) { snprintf(d, n, "%s", s ? s : ""); }
+static int64_t now_ms(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (int64_t)t.tv_sec * 1000 + t.tv_nsec / 1000000; }
+/* Copies text an approval depends on so that it cannot hide anything: C0/C1 controls and bidi
+ * overrides become visible marks, newlines show as ↵. Returns true if it had to cut. */
+static bool cpy_clean(char *d, size_t n, const char *s, bool keep_nl) {
+    size_t k = 0; bool cut = false;
+    for (const unsigned char *p = (const unsigned char *)(s ? s : ""); *p; ) {
+        const char *rep = NULL; size_t adv = 1;
+        if (*p == '\n') rep = keep_nl ? "\n" : "↵ ";
+        else if (*p < 0x20 || *p == 0x7f) rep = "�";
+        else if (p[0] == 0xE2 && p[1] == 0x80 && (p[2] == 0x8E || p[2] == 0x8F || (p[2] >= 0xAA && p[2] <= 0xAE))) { rep = "�"; adv = 3; }
+        else if (p[0] == 0xE2 && p[1] == 0x81 && p[2] >= 0xA6 && p[2] <= 0xA9) { rep = "�"; adv = 3; }
+        else if (p[0] == 0xC2 && p[1] >= 0x80 && p[1] <= 0x9F) { rep = "�"; adv = 2; }
+        size_t len = rep ? strlen(rep) : 1;
+        if (k + len + 1 > n) { cut = true; break; }
+        if (rep) { memcpy(d + k, rep, len); k += len; } else d[k++] = (char)*p;
+        p += adv;
+    }
+    if (cut) while (k > 0 && ((unsigned char)d[k] & 0xC0) == 0x80) k--; /* never end mid code point */
+    d[k] = 0;
+    return cut;
+}
+static bool cpy_shown(char *d, size_t n, const char *s) { return cpy_clean(d, n, s, false); }
 
 static sess_t *sel_sess(aa_ui *u) { for (int i = 0; i < u->nss; i++) if (!strcmp(u->ss[i].id, u->sel)) return &u->ss[i]; return NULL; }
 static dec_t *dec_for(aa_ui *u, const char *sid) { for (int i = 0; i < u->nds; i++) if (!strcmp(u->ds[i].session, sid)) return &u->ds[i]; return NULL; }
 
 void aa_ui_refresh(aa_ui *u) {
+    u->stale = true;
     aj *v = call(u, "session.list", "{}", false);
     if (v) {
         u->nss = 0;
@@ -90,16 +115,22 @@ void aa_ui_refresh(aa_ui *u) {
     }
     v = call(u, "inbox", "{}", false);
     if (v) {
+        char prev_ids[MAXD][48]; int64_t prev_seen[MAXD]; int prev_n = u->nds;
+        for (int k = 0; k < prev_n; k++) { cpy(prev_ids[k], 48, u->ds[k].id); prev_seen[k] = u->ds[k].seen_ms; }
         u->nds = 0;
         for (aj *d = aj_get(v, "decisions") ? aj_get(v, "decisions")->child : NULL; d && u->nds < MAXD; d = d->next) {
-            dec_t *x = &u->ds[u->nds++]; memset(x, 0, sizeof *x);
+            dec_t *x = &u->ds[u->nds++];
+            int64_t seen = 0; /* keep first-seen time across refreshes (keyboard grace period) */
+            for (int k = 0; k < MAXD && !seen; k++) if (k < prev_n && !strcmp(prev_ids[k], aj_str(d, "id", ""))) seen = prev_seen[k];
+            memset(x, 0, sizeof *x); x->seen_ms = seen ? seen : now_ms();
             cpy(x->id, sizeof x->id, aj_str(d, "id", "")); cpy(x->session, sizeof x->session, aj_str(d, "session", "")); cpy(x->kind, sizeof x->kind, aj_str(d, "kind", ""));
-            cpy(x->op, sizeof x->op, aj_str(d, "op", "")); cpy(x->detail, sizeof x->detail, aj_str(d, "detail", "")); cpy(x->cwd, sizeof x->cwd, aj_str(d, "cwd", ""));
-            cpy(x->host, sizeof x->host, aj_str(d, "host", "")); cpy(x->by, sizeof x->by, aj_str(d, "requested_by", "")); cpy(x->title, sizeof x->title, aj_str(d, "session_title", ""));
-            cpy(x->text, sizeof x->text, aj_str(d, "text", "")); x->rev = (int)aj_num(d, "revision", 1); x->destructive = aj_bool(d, "destructive", false);
+            x->cut |= cpy_shown(x->op, sizeof x->op, aj_str(d, "op", "")); x->cut |= cpy_shown(x->detail, sizeof x->detail, aj_str(d, "detail", ""));
+            x->cut |= cpy_shown(x->cwd, sizeof x->cwd, aj_str(d, "cwd", "")); x->cut |= cpy_shown(x->host, sizeof x->host, aj_str(d, "host", ""));
+            x->cut |= cpy_shown(x->by, sizeof x->by, aj_str(d, "requested_by", "")); cpy_shown(x->title, sizeof x->title, aj_str(d, "session_title", ""));
+            x->cut |= cpy_shown(x->text, sizeof x->text, aj_str(d, "text", "")); x->rev = (int)aj_num(d, "revision", 1); x->destructive = aj_bool(d, "destructive", false);
             x->expires = aj_get(d, "expires_in_ms") ? (int64_t)time(NULL) * 1000 + (int64_t)aj_num(d, "expires_in_ms", 0) : 0;
             for (aj *c = aj_get(d, "choices") ? aj_get(d, "choices")->child : NULL; c && x->nchoices < 6; c = c->next)
-                cpy(x->choices[x->nchoices++], 64, c->t == AJ_STR ? c->s : aj_str(c, "label", ""));
+                x->cut |= cpy_shown(x->choices[x->nchoices++], 64, c->t == AJ_STR ? c->s : aj_str(c, "label", ""));
         }
         aj_free(v);
     }
@@ -142,9 +173,12 @@ void aa_ui_set_dark(aa_ui *u, bool dark) { u->dark = dark; aa_theme_init(&u->th,
 void aa_ui_set_compact(aa_ui *u, bool c) { u->compact = c; }
 
 /* ---------- drawing helpers ---------- */
-static void hit(aa_ui *u, double x, double y, double w, double h, int kind, int idx) {
-    if (u->nhits < (int)(sizeof u->hits / sizeof *u->hits)) u->hits[u->nhits++] = (hit_t){ x, y, w, h, kind, idx };
+static void hit_ref(aa_ui *u, double x, double y, double w, double h, int kind, int idx, const char *ref, int rev) {
+    if (u->nhits >= (int)(sizeof u->hits / sizeof *u->hits)) return;
+    hit_t *t = &u->hits[u->nhits++]; *t = (hit_t){ x, y, w, h, kind, idx, "", rev };
+    cpy(t->ref, sizeof t->ref, ref);
 }
+static void hit(aa_ui *u, double x, double y, double w, double h, int kind, int idx) { hit_ref(u, x, y, w, h, kind, idx, "", 0); }
 static bool hovered(aa_ui *u, int kind, int idx) { return u->hover >= 0 && u->hits[u->hover].kind == kind && u->hits[u->hover].idx == idx; }
 static double tx(aa_canvas *cv, double x, double y, const char *s, int font, aa_rgba c) { return cv->text(cv->ctx, x, y, s, strlen(s), font, c); }
 static double ms(aa_canvas *cv, const char *s, int font) { return cv->measure(cv->ctx, s, strlen(s), font); }
@@ -195,13 +229,15 @@ static void pill(aa_ui *u, aa_canvas *cv, double x, double y, double w, double h
     tx(cv, x + (w - lw) / 2, y + (h - cv->line) / 2 + cv->ascent, label, AA_FONT_UI, current ? u->th.accent_text : hov ? u->th.text : u->th.muted);
     hit(u, x, y, w, h, kind, idx);
 }
-static double button(aa_ui *u, aa_canvas *cv, double x, double y, const char *label, bool primary, int kind, int idx) {
+static double button_ref(aa_ui *u, aa_canvas *cv, double x, double y, const char *label, bool primary, int kind, int idx, const char *ref, int rev);
+static double button(aa_ui *u, aa_canvas *cv, double x, double y, const char *label, bool primary, int kind, int idx) { return button_ref(u, cv, x, y, label, primary, kind, idx, "", 0); }
+static double button_ref(aa_ui *u, aa_canvas *cv, double x, double y, const char *label, bool primary, int kind, int idx, const char *ref, int rev) {
     double pad = 12, h = u->touch ? 44 : 28, w = ms(cv, label, AA_FONT_UI) + 2 * pad;
     bool hov = hovered(u, kind, idx);
     cv->fill(cv->ctx, x, y, w, h, 6, primary ? u->th.accent : hov ? u->th.selection : u->th.raised);
     if (!primary) cv->stroke(cv->ctx, x + 0.5, y + 0.5, w - 1, h - 1, 6, 1, u->th.border);
     tx(cv, x + pad, y + (h - cv->line) / 2 + cv->ascent, label, AA_FONT_UI, primary ? u->th.accent_text : u->th.text);
-    hit(u, x, y, w, h, kind, idx);
+    hit_ref(u, x, y, w, h, kind, idx, ref, rev);
     return w;
 }
 /* state glyph per design: running accent dot, waiting outlined dot, done check, failed cross */
@@ -258,7 +294,7 @@ static void session_list(aa_ui *u, aa_canvas *cv, double x, double y, double w, 
         tx_fit(cv, x + 40, yy + 8 + cv->ascent, w - 56, s->title[0] ? s->title : s->id, AA_FONT_UI, u->th.text);
         char sub[256]; snprintf(sub, sizeof sub, "%s · %s%s%s", s->agent, state_label(s->state), s->branch[0] ? " · " : "", s->branch);
         tx_fit(cv, x + 40, yy + 8 + cv->line + cv->ascent, w - 56, sub, AA_FONT_UI, s->needs ? u->th.text : u->th.muted); /* one accent: only the current item */
-        hit(u, x + 8, yy, w - 16, rh, H_SESSION, i);
+        hit_ref(u, x + 8, yy, w - 16, rh, H_SESSION, i, s->id, 0);
     }
     cv->unclip(cv->ctx);
 }
@@ -293,6 +329,7 @@ static double approval_panel(aa_ui *u, aa_canvas *cv, double x, double bottom, d
     else snprintf(meta, sizeof meta, "in %s · on %s · requested by %s%s%s", d->cwd, d->host, d->by, mins > 0 ? " · denies itself in " : "", "");
     if (!q && mins > 0) { size_t l = strlen(meta); snprintf(meta + l, sizeof meta - l, "%ld min", mins); }
     if (!q && d->destructive) { size_t l = strlen(meta); snprintf(meta + l, sizeof meta - l, " · cannot be remembered"); }
+    if (d->cut) { size_t l = strlen(meta); snprintf(meta + l, sizeof meta - l, " · TOO LONG TO SHOW IN FULL: review it with `aer-ai inspect %s` before allowing", d->session); }
     double hh = wrap(cv, 0, 0, inner, head, strlen(head), AA_FONT_BOLD, u->th.text, false);
     double mh = wrap(cv, 0, 0, inner, meta, strlen(meta), AA_FONT_UI, u->th.muted, false);
     double bh = u->touch ? 44 : 28;
@@ -305,11 +342,11 @@ static double approval_panel(aa_ui *u, aa_canvas *cv, double x, double bottom, d
     wrap(cv, x + pad, y + pad + hh + 6, inner, meta, strlen(meta), AA_FONT_UI, u->th.muted, true);
     double bx = x + pad, by = y + pad + hh + 6 + mh + 12;
     if (q) {
-        for (int i = 0; i < d->nchoices; i++) { char l[80]; snprintf(l, sizeof l, "%d  %s", i + 1, d->choices[i]); bx += button(u, cv, bx, by, l, false, H_CHOICE, di * 8 + i) + 8; }
+        for (int i = 0; i < d->nchoices; i++) { char l[80]; snprintf(l, sizeof l, "%d  %s", i + 1, d->choices[i]); bx += button_ref(u, cv, bx, by, l, false, H_CHOICE, i, d->id, d->rev) + 8; }
         if (!d->nchoices) tx(cv, bx, by + (bh - cv->line) / 2 + cv->ascent, "Type an answer below", AA_FONT_UI, u->th.muted);
     } else {
-        bx += button(u, cv, bx, by, u->compact ? "Allow once" : "Allow once  ⌘↩", true, H_ALLOW, di) + 8;
-        button(u, cv, bx, by, u->compact ? "Deny" : "Deny  ⌘⌫", false, H_DENY, di);
+        if (!d->cut) bx += button_ref(u, cv, bx, by, u->compact ? "Allow once" : "Allow once  ⌘↩", true, H_ALLOW, di, d->id, d->rev) + 8; /* no one-click allow for text we could not show */
+        button_ref(u, cv, bx, by, u->compact ? "Deny" : "Deny  ⌘⌫", false, H_DENY, di, d->id, d->rev);
     }
     return ph;
 }
@@ -338,7 +375,9 @@ static void transcript(aa_ui *u, aa_canvas *cv, double x, double y, double w, do
         char buf[4200]; int font, tone;
         const char *t = ev_text(e, buf, sizeof buf, &font, &tone);
         if (!t || !*t) continue;
-        size_t len = strlen(t); bool cut = len > 4000; if (cut) len = 4000;
+        static char clean[4200]; /* agent text is untrusted: no bidi overrides or control characters on screen */
+        bool cut = cpy_clean(clean, sizeof clean, t, true); t = clean;
+        size_t len = strlen(t);
         aa_rgba col = tone == 1 ? u->th.muted : tone == 2 ? u->th.accent : tone == 3 ? u->th.green : tone == 4 ? u->th.red : u->th.text;
         bool user = tone == 5; if (user) col = u->th.text;
         double iw = user ? w * 0.75 : w;
@@ -384,7 +423,11 @@ static void workspace_main(aa_ui *u, aa_canvas *cv, double x, double y, double w
     composer(u, cv, x + pad, bottom, w - 2 * pad, ch, !strcmp(s->state, "waiting_reply") ? "Type an answer…" : "Message the agent… (Return sends; while running it queues)");
     bottom -= 12;
     dec_t *d = dec_for(u, s->id);
-    if (d) bottom -= approval_panel(u, cv, x + pad, bottom, w - 2 * pad, d, (int)(d - u->ds)) + 12;
+    if (d) {
+        bottom -= approval_panel(u, cv, x + pad, bottom, w - 2 * pad, d, (int)(d - u->ds)) + 12;
+        if (strcmp(u->shown_dec, d->id) || u->shown_rev != d->rev) { cpy(u->shown_dec, sizeof u->shown_dec, d->id); u->shown_rev = d->rev; u->shown_since = now_ms(); }
+        u->shown_drawn = true;
+    }
     transcript(u, cv, x + pad, yy + 8, w - 2 * pad, bottom - yy - 8);
 }
 
@@ -446,7 +489,7 @@ static void new_view(aa_ui *u, aa_canvas *cv, double x, double y, double w, doub
 }
 
 void aa_ui_draw(aa_ui *u, aa_canvas *cv, double w, double h) {
-    u->nhits = 0; u->W = w; u->H = h;
+    u->nhits = 0; u->W = w; u->H = h; u->stale = false; u->shown_drawn = false;
     cv->fill(cv->ctx, 0, 0, w, h, 0, u->th.bg);
     double top = titlebar(u, cv, w);
     double bh = h - top;
@@ -464,6 +507,13 @@ void aa_ui_draw(aa_ui *u, aa_canvas *cv, double w, double h) {
 }
 
 /* ---------- actions ---------- */
+static dec_t *dec_by_id(aa_ui *u, const char *id) { for (int i = 0; i < u->nds; i++) if (!strcmp(u->ds[i].id, id)) return &u->ds[i]; return NULL; }
+/* the decision a click or key refers to, only if it is still exactly what was drawn */
+static dec_t *dec_checked(aa_ui *u, const char *id, int rev) {
+    dec_t *d = u->stale ? NULL : dec_by_id(u, id);
+    if (!d || d->rev != rev) { snprintf(u->status, sizeof u->status, "That request changed or was already answered; review it again."); return NULL; }
+    return d;
+}
 static void resolve(aa_ui *u, dec_t *d, bool allow) {
     aa_buf a = {0};
     aa_buf_puts(&a, "{\"decision_id\":"); jesc(&a, d->id);
@@ -508,10 +558,10 @@ static bool activate(aa_ui *u, const hit_t *t) {
     switch (t->kind) {
     case H_TAB: u->view = t->idx; u->detail = false; aa_ui_refresh(u); return true;
     case H_NEW: u->view = V_NEW; u->nproj = 0; aa_ui_refresh(u); return true;
-    case H_SESSION: cpy(u->sel, sizeof u->sel, u->ss[t->idx].id); u->detail = true; u->tr_scroll = 0; aa_ui_refresh(u); return true;
-    case H_ALLOW: if (t->idx < u->nds) resolve(u, &u->ds[t->idx], true); return true;
-    case H_DENY: if (t->idx < u->nds) resolve(u, &u->ds[t->idx], false); return true;
-    case H_CHOICE: { int di = t->idx / 8, ci = t->idx % 8; if (di < u->nds && ci < u->ds[di].nchoices) answer(u, &u->ds[di], u->ds[di].choices[ci]); return true; }
+    case H_SESSION: cpy(u->sel, sizeof u->sel, t->ref); u->detail = true; u->tr_scroll = 0; aa_ui_refresh(u); return true;
+    case H_ALLOW: { dec_t *d = dec_checked(u, t->ref, t->rev); if (d && !d->cut) resolve(u, d, true); return true; }
+    case H_DENY: { dec_t *d = dec_checked(u, t->ref, t->rev); if (d) resolve(u, d, false); return true; }
+    case H_CHOICE: { dec_t *d = dec_checked(u, t->ref, t->rev); if (d && t->idx < d->nchoices) answer(u, d, d->choices[t->idx]); return true; }
     case H_PROJECT: u->proj_sel = t->idx; return true;
     case H_AGENT: u->ag_sel = t->idx; return true;
     case H_MODE: u->mode_sel = t->idx; return true;
@@ -545,12 +595,21 @@ bool aa_ui_scroll(aa_ui *u, double x, double y, double dy) {
 }
 static size_t prev_cp(const char *s, size_t i) { if (!i) return 0; i--; while (i && ((unsigned char)s[i] & 0xC0) == 0x80) i--; return i; }
 static size_t next_cp(const char *s, size_t n, size_t i) { if (i >= n) return n; i++; while (i < n && ((unsigned char)s[i] & 0xC0) == 0x80) i++; return i; }
+/* Keyboard shortcuts act only on the approval panel drawn in the last frame, unchanged since, and
+ * shown for at least 600 ms (a request appearing mid-keystroke cannot be approved by accident). */
+static dec_t *shown_decision(aa_ui *u) {
+    if (u->stale || !u->shown_drawn || u->view != V_WORK || !u->shown_dec[0]) return NULL;
+    dec_t *d = dec_by_id(u, u->shown_dec);
+    if (!d || d->rev != u->shown_rev || now_ms() - u->shown_since < 600) return NULL;
+    return d;
+}
 bool aa_ui_key(aa_ui *u, aa_key k, int mods) {
     bool cmd = mods & (AA_MOD_CMD | AA_MOD_CTRL);
-    sess_t *s = sel_sess(u);
-    dec_t *d = s ? dec_for(u, s->id) : NULL;
-    if (cmd && k == AA_KEY_ENTER && d && strcmp(d->kind, "question")) { resolve(u, d, true); return true; }
-    if (cmd && k == AA_KEY_BACKSPACE && d && strcmp(d->kind, "question")) { resolve(u, d, false); return true; }
+    dec_t *d = shown_decision(u);
+    if (cmd && (k == AA_KEY_ENTER || k == AA_KEY_BACKSPACE)) {
+        if (d && strcmp(d->kind, "question") && (k == AA_KEY_BACKSPACE || !d->cut)) resolve(u, d, k == AA_KEY_ENTER);
+        return true; /* never falls through to send */
+    }
     switch (k) {
     case AA_KEY_ENTER: if (mods & AA_MOD_SHIFT) { if (u->in_len + 1 < sizeof u->input) { memmove(u->input + u->caret + 1, u->input + u->caret, u->in_len - u->caret); u->input[u->caret++] = '\n'; u->in_len++; } } else submit(u); return true;
     case AA_KEY_BACKSPACE: if (u->caret) { size_t p = prev_cp(u->input, u->caret); memmove(u->input + p, u->input + u->caret, u->in_len - u->caret); u->in_len -= u->caret - p; u->caret = p; } return true;
@@ -576,7 +635,7 @@ bool aa_ui_key(aa_ui *u, aa_key k, int mods) {
 bool aa_ui_text(aa_ui *u, const char *t) {
     size_t n = strlen(t);
     /* number keys answer a question when the composer is empty */
-    sess_t *s = sel_sess(u); dec_t *d = s ? dec_for(u, s->id) : NULL;
+    dec_t *d = shown_decision(u);
     if (!u->in_len && n == 1 && t[0] >= '1' && t[0] <= '9' && d && !strcmp(d->kind, "question") && t[0] - '1' < d->nchoices) { answer(u, d, d->choices[t[0] - '1']); return true; }
     if (u->in_len + n >= sizeof u->input) return false;
     memmove(u->input + u->caret + n, u->input + u->caret, u->in_len - u->caret);
