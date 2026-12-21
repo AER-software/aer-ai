@@ -218,7 +218,7 @@ void jw_int(aa_jw *w, long long v) { pre(w); aa_buf_printf(w->b, "%lld", v); }
 void jw_num(aa_jw *w, double v) {
     pre(w);
     if (!isfinite(v)) aa_buf_puts(w->b, "null");
-    else if (v == (double)(long long)v && fabs(v) < 9e15) aa_buf_printf(w->b, "%lld", (long long)v);
+    else if (fabs(v) < 9e15 && v == (double)(long long)v) aa_buf_printf(w->b, "%lld", (long long)v);
     else aa_buf_printf(w->b, "%.17g", v);
 }
 void jw_bool(aa_jw *w, bool v) { pre(w); aa_buf_puts(w->b, v ? "true" : "false"); }
@@ -293,3 +293,9 @@ void aj_insert_at(aj *a, size_t i, aj *val) {
     val->next = *pp; *pp = val; a->len++;
 }
 char *aj_dump(const aj *v) { aa_buf b = {0}; aa_jw w; jw_init(&w, &b); jw_value(&w, v); return aa_buf_take(&b); }
+double aj_numr(const aj *obj, const char *key, double dflt, double lo, double hi) {
+    double v = aj_num(obj, key, dflt);
+    if (!(v >= lo)) v = lo;
+    if (v > hi) v = hi;
+    return v;
+}

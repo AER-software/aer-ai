@@ -4,6 +4,7 @@
 #define AA_JSON_H
 #include <stddef.h>
 #include <stdint.h>
+#include <limits.h>
 #include <stdbool.h>
 
 /* growable byte buffer; on allocation failure it sets oom and further appends are no-ops */
@@ -33,6 +34,13 @@ void aj_free(aj *v);
 aj *aj_get(const aj *obj, const char *key);              /* NULL if absent or not object */
 const char *aj_str(const aj *obj, const char *key, const char *dflt);
 double aj_num(const aj *obj, const char *key, double dflt);
+/* JSON numbers come from agents and remote callers: converting an out-of-range double to an
+ * integer is undefined behaviour, so integer reads go through AJ_INT, which clamps first
+ * (64-bit types to +-9e15, exactly representable; NaN to the low bound). */
+double aj_numr(const aj *obj, const char *key, double dflt, double lo, double hi);
+#define AJ_LO_(T) _Generic((T)0, int: (double)INT_MIN, long: -9e15, long long: -9e15, default: 0.0)
+#define AJ_HI_(T) _Generic((T)0, int: (double)INT_MAX, unsigned: (double)UINT_MAX, default: 9e15)
+#define AJ_INT(T, ...) ((T)aj_numr(__VA_ARGS__, AJ_LO_(T), AJ_HI_(T)))
 bool aj_bool(const aj *obj, const char *key, bool dflt);
 aj *aj_at(const aj *arr, size_t i);
 

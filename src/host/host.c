@@ -133,7 +133,7 @@ static int snap_cb(void *ctx, uint64_t seq, const char *p, size_t n) {
     if (!arr || arr->t != AJ_ARR) { aj_free(arr); return -3; }
     for (aj *r = arr->child; r; r = r->next) {
         char *s = aj_dump(r);
-        int64_t es = (int64_t)aj_num(aj_get(r, "e"), "seq", (double)seq);
+        int64_t es = AJ_INT(int64_t, aj_get(r, "e"), "seq", (double)seq);
         apply(h, es, s, strlen(s));
         free(s);
     }
@@ -343,7 +343,7 @@ int aa_host_request_permission(aa_host *h, const char *sid, const char *op_kind,
     aj *s = sess(h, sid);
     if (!s) return -1;
     aa_run *r = aa_host_find_run(h, sid);
-    uint64_t gen = r ? r->gen : (uint64_t)aj_num(s, "gen", 0);
+    uint64_t gen = r ? r->gen : AJ_INT(uint64_t, s, "gen", 0);
     aa_ev e0 = { .kind = AE_PERMISSION, .op = op_kind, .detail = detail, .argv = argv, .id = agent_req };
     const aa_ev *e = &e0;
     int mode = aa_mode_parse(aj_str(s, "mode", "ask"));
@@ -372,7 +372,7 @@ int aa_host_request_permission(aa_host *h, const char *sid, const char *op_kind,
             snprintf(gr.host, sizeof gr.host, "%s", aj_str(g, "host", ""));
             snprintf(gr.principal, sizeof gr.principal, "%s", aj_str(g, "principal", ""));
             snprintf(gr.project, sizeof gr.project, "%s", aj_str(g, "project", ""));
-            gr.expires_ms = (int64_t)aj_num(g, "expires_ms", 0); gr.revoked = aj_bool(g, "revoked", false);
+            gr.expires_ms = AJ_INT(int64_t, g, "expires_ms", 0); gr.revoked = aj_bool(g, "revoked", false);
             if (aa_grant_covers(&gr, op, d.host, principal, project, destructive, aa_host_now(h))) { auto_out = AD_ALLOWED; auto_reason = "covered by a reusable grant"; }
         }
     }
@@ -632,7 +632,7 @@ static int spawn_agent(aa_host *h, const char *sid, int job, aj *s, const aa_pro
     aa_run *r = calloc(1, sizeof *r);
     if (!r || h->nruns == MAX_RUNS) { free(r); aa_strv_free(&argv); aj_free(s); aa_host_transition(h, sid, AA_EV_SPAWN_FAILED); aa_sched_finish(h->sched, job, false); return -1; }
     snprintf(r->sid, sizeof r->sid, "%s", sid);
-    r->prof = p; r->attempt = (int)aj_num(s, "attempt", 1); r->gen = (uint64_t)aj_num(s, "gen", 1); r->sched_job = job;
+    r->prof = p; r->attempt = AJ_INT(int, s, "attempt", 1); r->gen = AJ_INT(uint64_t, s, "gen", 1); r->sched_job = job;
     /* environment: inherited, minus aer's own secrets; plus the session identity for MCP tools */
     char e1[96]; snprintf(e1, sizeof e1, "AER_AI_SESSION=%s", sid);
     char e2[PATH_MAX + 16]; snprintf(e2, sizeof e2, "AER_AI_STATE=%s", h->dir);
@@ -796,7 +796,7 @@ bool aa_host_busy(const aa_host *h) {
 static uint64_t fnv64(const char *s) { uint64_t x = 1469598103934665603ull; for (; *s; s++) { x ^= (unsigned char)*s; x *= 1099511628211ull; } return x ? x : 1; }
 void aa_host_arm_timer(aa_host *h, int64_t at, const char *sched_id) {
     aj *s = NULL; aa_obj *o = aa_coll_get(&h->c[AC_COLL_SCHEDULES], sched_id); if (o) s = o->v;
-    if (s) aa_timers_push(&h->timers, at, fnv64(sched_id), (uint32_t)aj_num(s, "gen", 0));
+    if (s) aa_timers_push(&h->timers, at, fnv64(sched_id), AJ_INT(uint32_t, s, "gen", 0));
 }
 extern void aa_cmd_fire_schedule(aa_host *h, const char *sched_id, int64_t now, int64_t due); /* api/cmd.c */
 extern void aa_cmd_tick(aa_host *h, int64_t now);
@@ -869,7 +869,7 @@ void aa_host_process(aa_host *h, struct pollfd *pf, int n) {
         aa_timers_pop(&h->timers, &t);
         aa_coll *c = &h->c[AC_COLL_SCHEDULES];
         for (size_t i = 0; i < c->n; i++) {
-            if (fnv64(c->o[i].id) != t.id || (uint32_t)aj_num(c->o[i].v, "gen", 0) != t.gen) continue; /* stale timers are dropped */
+            if (fnv64(c->o[i].id) != t.id || AJ_INT(uint32_t, c->o[i].v, "gen", 0) != t.gen) continue; /* stale timers are dropped */
             char id[48]; snprintf(id, sizeof id, "%s", c->o[i].id);
             aa_cmd_fire_schedule(h, id, now, t.at);
             break;

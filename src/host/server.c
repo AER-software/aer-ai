@@ -130,7 +130,7 @@ static int handle_line(aa_host *h, client *cl, const char *line, size_t n, pendi
         reply(cl, -1, m, strlen(m));
         return 0; /* a bad frame fails without killing unrelated work */
     }
-    long long id = (long long)aj_num(req, "id", 0);
+    long long id = AJ_INT(long long, req, "id", 0);
     const char *cmd = aj_str(req, "cmd", "");
     aj *args = aj_clone(aj_get(req, "args"));
     if (!args) args = aj_new(AJ_OBJ);
@@ -206,7 +206,7 @@ int aa_host_serve(aa_host *h, const char *dir, int idle_exit_ms, int tcp) {
         int hn = aa_host_pollfds(h, fds + base, 1024, &timeout);
         /* pending waits need a deadline check */
         for (int i = 0; i < npq; i++) {
-            int64_t d = (int64_t)aj_num(pq[i].args, "_deadline", 0) - aa_host_now(h);
+            int64_t d = AJ_INT(int64_t, pq[i].args, "_deadline", 0) - aa_host_now(h);
             int dd = d < 0 ? 0 : d > 60000 ? 60000 : (int)d;
             if (timeout < 0 || dd < timeout) timeout = dd;
         }

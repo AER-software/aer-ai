@@ -274,7 +274,7 @@ static aer_ai_status roundtrip(aer_ai_client *c, const char *cmd, const char *ar
             const char *e;
             aj *frame = aj_parse(c->in.p, ln, &e);
             memmove(c->in.p, nl + 1, c->in.n - ln - 1); c->in.n -= ln + 1;
-            if (frame && (long long)aj_num(frame, "id", 0) == id) { *res = aj_clone(aj_get(frame, "result")); aj_free(frame); return *res ? AER_AI_OK : AER_AI_E_TRANSPORT; }
+            if (frame && AJ_INT(long long, frame, "id", 0) == id) { *res = aj_clone(aj_get(frame, "result")); aj_free(frame); return *res ? AER_AI_OK : AER_AI_E_TRANSPORT; }
             aj_free(frame);
             continue;
         }
@@ -321,7 +321,7 @@ aer_ai_status aer_ai_follow(aer_ai_client *c, const char *sid, long long after, 
         int stop = 0;
         for (aj *e = evs ? evs->child : NULL; e && !stop; e = e->next) {
             char *js = aj_dump(e);
-            long long seq = (long long)aj_num(e, "seq", 0);
+            long long seq = AJ_INT(long long, e, "seq", 0);
             stop = cb ? cb(ctx, seq, js) : 0;
             free(js);
             cur = seq;

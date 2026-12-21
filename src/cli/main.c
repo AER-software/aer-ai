@@ -120,7 +120,7 @@ static void h_doctor(const aj *r) {
         else if (!strcmp(aj_str(a, "status", ""), "missing")) continue;
         else printf("  ✗ %-10s %s — %s\n", aj_str(a, "id", ""), aj_str(a, "status", ""), aj_str(a, "fix", ""));
     }
-    printf("%d agent(s) ready. Missing agents are hidden; `aer-ai agents --probe` shows all.\n", (int)aj_num(r, "agents_ready", 0));
+    printf("%d agent(s) ready. Missing agents are hidden; `aer-ai agents --probe` shows all.\n", AJ_INT(int, r, "agents_ready", 0));
 }
 static void h_inbox(const aj *r) {
     int k = 0;
@@ -147,11 +147,11 @@ static void h_event(const aj *e) {
     else if (!strcmp(k, "pty")) fputs(aj_str(e, "t", ""), stdout);
     else if (!strcmp(k, "status") || !strcmp(k, "setup") || !strcmp(k, "refused") || !strcmp(k, "error") || !strcmp(k, "gap")) printf("  [%s] %s\n", k, aj_str(e, "t", ""));
     else if (!strcmp(k, "child_result")) printf("  ↳ %s (%s): %s\n", aj_str(e, "agent", ""), aj_str(e, "state", ""), aj_str(e, "t", ""));
-    else if (!strcmp(k, "exit")) printf("  exit %d\n", (int)aj_num(e, "code", 0));
+    else if (!strcmp(k, "exit")) printf("  exit %d\n", AJ_INT(int, e, "code", 0));
 }
 static void h_read(const aj *r) {
     aj *s = aj_get(r, "session");
-    printf("%s · %s · %s · attempt %d\n", aj_str(s, "title", ""), aj_str(s, "agent", ""), aj_str(s, "state", ""), (int)aj_num(s, "attempt", 0));
+    printf("%s · %s · %s · attempt %d\n", aj_str(s, "title", ""), aj_str(s, "agent", ""), aj_str(s, "state", ""), AJ_INT(int, s, "attempt", 0));
     for (aj *e = aj_get(r, "events") ? aj_get(r, "events")->child : NULL; e; e = e->next) h_event(e);
     if (aj_bool(r, "truncated", false)) puts("  (older output not shown; use --json with last_n/max_chars)");
 }
@@ -330,7 +330,7 @@ int main(int argc, char **argv) {
             aj *rr = NULL; call("session.read", ra, &rr);
             aj *ss = aj_get(rr, "session"), *u = aj_get(ss, "usage");
             printf("== %s [%s] %s · %d file(s) · tokens in %d out %d · branch %s\n%s\n", aj_str(x, "agent", ""), aj_str(x, "id", ""), aj_str(ss, "state", "?"),
-                   (int)aj_num(dr, "files_changed", 0), (int)aj_num(u, "input_tokens", 0), (int)aj_num(u, "output_tokens", 0), aj_str(ss, "branch", ""), aj_str(dr, "stat", ""));
+                   AJ_INT(int, dr, "files_changed", 0), AJ_INT(int, u, "input_tokens", 0), AJ_INT(int, u, "output_tokens", 0), aj_str(ss, "branch", ""), aj_str(dr, "stat", ""));
             aj_free(dr); aj_free(rr);
         }
         aj_free(res);

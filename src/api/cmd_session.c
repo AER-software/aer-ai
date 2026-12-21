@@ -182,7 +182,7 @@ static void subst_n(const char *in, int n, aa_buf *out) {
 }
 CMD(c_session_open_many) {
     aj *list = aj_get(a, "sessions");
-    int count = list && list->t == AJ_ARR ? (int)list->len : (int)aj_num(a, "count", 0);
+    int count = list && list->t == AJ_ARR ? (int)list->len : AJ_INT(int, a, "count", 0);
     if (count < 1 || count > MAX_BATCH) FAIL(E_INVALID, "open between 1 and %d sessions per request", MAX_BATCH);
     jw_key(w, "sessions"); jw_arr(w);
     int failed = 0;
@@ -212,7 +212,7 @@ CMD(c_session_list) {
     const char *proj = sarg(a, "project"), *parent = sarg(a, "parent_session_id"), *host = sarg(a, "host");
     aa_coll *ss = aa_host_coll(h, AC_COLL_SESSIONS);
     jw_key(w, "sessions"); jw_arr(w);
-    size_t limit = (size_t)aj_num(a, "limit", 500), off = (size_t)aj_num(a, "offset", 0), seen = 0, emitted = 0;
+    size_t limit = AJ_INT(size_t, a, "limit", 500), off = AJ_INT(size_t, a, "offset", 0), seen = 0, emitted = 0;
     for (size_t i = ss->n; i-- > 0;) { /* most recent first */
         aj *s = ss->o[i].v;
         if (!cmd_visible(h, c, s)) continue;
@@ -242,10 +242,10 @@ CMD(c_session_read) {
     const char *sid = cmd_caller_session(c, a, "session_id");
     aj *s = sid ? visible_session(h, c, sid) : NULL;
     if (!s) FAIL(E_NOT_FOUND, "session not found");
-    long last_n = (long)aj_num(a, "last_n", 10);
+    long last_n = AJ_INT(long, a, "last_n", 10);
     bool steps = aj_bool(a, "include_steps", false);
-    long max_chars = (long)aj_num(a, "max_chars", 16000);
-    int64_t after = (int64_t)aj_num(a, "after", -1);
+    long max_chars = AJ_INT(long, a, "max_chars", 16000);
+    int64_t after = AJ_INT(int64_t, a, "after", -1);
     if (last_n < 1) last_n = 1;
     if (max_chars < 256) max_chars = 256;
     jw_key(w, "session"); cmd_write_session(w, h, sid, s);
@@ -281,9 +281,9 @@ CMD(c_session_follow) {
     const char *sid = sarg(a, "session_id");
     aj *s = sid ? visible_session(h, c, sid) : NULL;
     if (!s) FAIL(E_NOT_FOUND, "session not found");
-    int64_t after = (int64_t)aj_num(a, "after", 0);
+    int64_t after = AJ_INT(int64_t, a, "after", 0);
     aa_transcript *t = aa_host_transcript(h, sid);
-    size_t lim = (size_t)aj_num(a, "limit", 1000), k = 0;
+    size_t lim = AJ_INT(size_t, a, "limit", 1000), k = 0;
     bool have = t && t->n && t->e[t->n - 1].seq > after;
     if (!have && aj_bool(a, "wait", false) && aj_num(a, "_deadline", 0) > (double)aa_host_now(h) && !aa_state_terminal((aa_state)aa_state_parse(aj_str(s, "state", "")))) return AA_RC_PENDING;
     jw_kstr(w, "state", aj_str(s, "state", ""));
@@ -532,7 +532,7 @@ static aj *checkpoint_for(aj *s, long attempt) {
     aj *cps = aj_get(s, "checkpoints");
     if (!cps || !cps->len) return NULL;
     if (attempt <= 0) return aj_at(cps, cps->len - 1);
-    for (aj *x = cps->child; x; x = x->next) if ((long)aj_num(x, "attempt", 0) == attempt) return x;
+    for (aj *x = cps->child; x; x = x->next) if (AJ_INT(long, x, "attempt", 0) == attempt) return x;
     return NULL;
 }
 CMD(c_session_diff) {
@@ -540,7 +540,7 @@ CMD(c_session_diff) {
     aj *s = sid ? visible_session(h, c, sid) : NULL;
     if (!s) FAIL(E_NOT_FOUND, "session not found");
     if (!aj_bool(s, "git", false)) FAIL(E_UNAVAILABLE, "this folder is not a Git repository, so there is no recorded diff");
-    aj *cp = checkpoint_for(s, (long)aj_num(a, "attempt", 0));
+    aj *cp = checkpoint_for(s, AJ_INT(long, a, "attempt", 0));
     if (!cp) FAIL(E_NOT_FOUND, "no turn has run yet");
     char live[64];
     const char *to = aj_str(cp, "after", NULL);
@@ -553,7 +553,7 @@ CMD(c_session_diff) {
     size_t files = 0; for (size_t i = 0; i < names.n; i++) files += names.p[i] == '\n';
     jw_kint(w, "files_changed", (long long)files);
     jw_kstr(w, "stat", aa_buf_cstr(&st));
-    size_t cap = (size_t)aj_num(a, "max_bytes", 1 << 20);
+    size_t cap = AJ_INT(size_t, a, "max_bytes", 1 << 20);
     jw_key(w, "patch"); jw_strn(w, aa_buf_cstr(&d), d.n < cap ? d.n : cap);
     jw_kbool(w, "truncated", d.n > cap);
     jw_kstr(w, "from", aj_str(cp, "before", "")); jw_kstr(w, "to", to);
@@ -567,7 +567,7 @@ CMD(c_session_revert) {
     if (!s) FAIL(E_NOT_FOUND, "session not found");
     if (aa_host_find_run(h, sid)) FAIL(E_CONFLICT, "stop the running turn before reverting");
     if (!aj_bool(s, "git", false)) FAIL(E_UNAVAILABLE, "revert needs a Git repository (checkpoints are Git objects)");
-    aj *cp = checkpoint_for(s, (long)aj_num(a, "attempt", 0));
+    aj *cp = checkpoint_for(s, AJ_INT(long, a, "attempt", 0));
     if (!cp) FAIL(E_NOT_FOUND, "no checkpoint for that turn");
     aj *cps = aj_get(s, "checkpoints");
     aj *latest = aj_at(cps, cps->len - 1);
@@ -637,9 +637,9 @@ CMD(c_inbox) {
         for (int k = 0; f[k]; k++) if (aj_get(d, f[k])) jw_kstr(w, f[k], aj_str(d, f[k], ""));
         if (aj_get(d, "argv")) { jw_key(w, "argv"); jw_value(w, aj_get(d, "argv")); }
         if (aj_get(d, "choices")) { jw_key(w, "choices"); jw_value(w, aj_get(d, "choices")); }
-        jw_kint(w, "revision", (long long)aj_num(d, "revision", 1));
+        jw_kint(w, "revision", AJ_INT(long long, d, "revision", 1));
         jw_kbool(w, "destructive", aj_bool(d, "destructive", false));
-        if (aj_get(d, "expires")) jw_kint(w, "expires_in_ms", (long long)(aj_num(d, "expires", 0) - (double)now));
+        if (aj_get(d, "expires")) jw_kint(w, "expires_in_ms", AJ_INT(long long, d, "expires", 0) - (long long)now);
         jw_kstr(w, "session_title", s ? aj_str(s, "title", "") : "");
         jw_end_obj(w);
     }
@@ -671,18 +671,18 @@ static int resolve_common(aa_host *h, const aa_caller *c, const aj *a, aa_jw *w,
     if (c && c->session_id && !cmd_agent_controls(h, c, sid)) FAIL(E_DENIED, "an agent may only answer questions from its own sub-agents");
     aj *d = aj_clone(d0);
     int64_t now = aa_host_now(h);
-    uint32_t rev = (uint32_t)aj_num(a, "revision", aj_num(d, "revision", 1));
+    uint32_t rev = AJ_INT(uint32_t, a, "revision", aj_num(d, "revision", 1));
     const char *state = aj_str(d, "state", "");
-    if (aj_get(d, "expires") && now >= (int64_t)aj_num(d, "expires", 0) && !strcmp(state, "pending")) {
+    if (aj_get(d, "expires") && now >= AJ_INT(int64_t, d, "expires", 0) && !strcmp(state, "pending")) {
         aj_set_str(d, "state", "expired"); aj_set_num(d, "revision", aj_num(d, "revision", 1) + 1); aj_set_str(d, "reason", "timed out: denied");
         aa_host_put(h, AC_COLL_DECISIONS, did, d);
         aa_host_send_input(h, sid, "permission_response", areq, false, "timed out");
         FAIL(E_CONFLICT, "this request expired and was denied");
     }
     if (strcmp(state, "pending")) { char m[160]; snprintf(m, sizeof m, "already %s by %s", state, aj_str(d, "resolver", "another client")); aj_free(d); FAIL(E_CONFLICT, "%s", m); }
-    if (rev != (uint32_t)aj_num(d, "revision", 1)) { aj_free(d); FAIL(E_CONFLICT, "stale request: it changed since you saw it"); }
+    if (rev != AJ_INT(uint32_t, d, "revision", 1)) { aj_free(d); FAIL(E_CONFLICT, "stale request: it changed since you saw it"); }
     aa_run *r = aa_host_find_run(h, sid);
-    if (!r || r->gen != (uint64_t)aj_num(d, "gen", 0)) { /* fencing: an old attempt's request never reaches a new one */
+    if (!r || r->gen != AJ_INT(uint64_t, d, "gen", 0)) { /* fencing: an old attempt's request never reaches a new one */
         aj_set_str(d, "state", "cancelled"); aj_set_str(d, "reason", "the turn that asked has ended");
         aj_set_num(d, "revision", aj_num(d, "revision", 1) + 1);
         aa_host_put(h, AC_COLL_DECISIONS, did, d);
@@ -702,7 +702,7 @@ static int resolve_common(aa_host *h, const aa_caller *c, const aj *a, aa_jw *w,
     if (!question && allow && gp) {
         aa_decision dd; aa_dec_init(&dd, did, aj_str(d, "op", ""), aj_str(d, "host", ""), aj_str(d, "principal", ""), aj_str(d, "project", ""), 0, "", now, 0, aj_bool(d, "destructive", false));
         dd.st = AD_ALLOWED;
-        aa_grant g; aa_dec_err ge = aa_grant_from(&dd, gp, (int64_t)aj_num(a, "remember_until", 0), &g);
+        aa_grant g; aa_dec_err ge = aa_grant_from(&dd, gp, AJ_INT(int64_t, a, "remember_until", 0), &g);
         if (ge != AD_OK) { aj_free(d); FAIL(E_DENIED, "cannot remember this approval: %s", aa_dec_err_name(ge)); }
         aa_host_new_id(h, "g", gid);
         aj *gj = aj_new(AJ_OBJ);

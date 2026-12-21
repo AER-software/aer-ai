@@ -112,7 +112,7 @@ foreach(t ${AA_TESTS})
   set_tests_properties(${n} PROPERTIES ENVIRONMENT
     "AA_FAKE_AGENT=$<TARGET_FILE:aer-ai-fake-agent>;AA_CLI=$<TARGET_FILE:aer-ai>;AA_SRC=${PROJECT_SOURCE_DIR}")
 endforeach()
-if(APPLE AND TARGET test_qr) # independent decode of our QR output by the system's detector
+if(APPLE AND TARGET test_qr AND CMAKE_C_COMPILER_ID MATCHES "Clang") # independent decode of our QR output by the system's detector
   target_compile_definitions(test_qr PRIVATE AA_QR_DECODE_COREIMAGE)
   target_link_libraries(test_qr PRIVATE "-framework CoreImage" "-framework CoreGraphics" "-framework Foundation" objc)
 endif()

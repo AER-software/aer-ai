@@ -209,7 +209,7 @@ static void blocks_to_md(const aj *blocks, aa_buf *o, int *lossy) {
     int num = 0;
     for (const aj *b = blocks ? blocks->child : NULL; b; b = b->next) {
         const char *t = aj_str(b, "type", "paragraph"), *x = aj_str(b, "text", "");
-        for (int i = 0; i < (int)aj_num(b, "indent", 0); i++) aa_buf_puts(o, "  ");
+        for (int i = 0; i < AJ_INT(int, b, "indent", 0); i++) aa_buf_puts(o, "  ");
         if (strcmp(t, "numbered_item")) num = 0;
         if (!strcmp(t, "heading_1")) aa_buf_printf(o, "# %s\n", x);
         else if (!strcmp(t, "heading_2")) aa_buf_printf(o, "## %s\n", x);
@@ -268,7 +268,7 @@ CMD(c_notes_list) {
         if (!n || (aj_bool(n, "archived", false) && !aj_bool(a, "include_archived", false))) continue;
         if (pp && !strstr(aj_str(n, "project_path", ""), pp) && !strstr(aj_str(n, "title", ""), pp)) continue;
         jw_obj(w); jw_kstr(w, "id", ns->o[i].id); jw_kstr(w, "title", aj_str(n, "title", "")); jw_kstr(w, "icon", aj_str(n, "icon", ""));
-        jw_kstr(w, "project_path", aj_str(n, "project_path", "")); jw_kint(w, "rev", (long long)aj_num(n, "rev", 0)); jw_end_obj(w);
+        jw_kstr(w, "project_path", aj_str(n, "project_path", "")); jw_kint(w, "rev", AJ_INT(long long, n, "rev", 0)); jw_end_obj(w);
     }
     jw_end_arr(w);
     return 0;
@@ -282,7 +282,7 @@ CMD(c_notes_create) {
     aj_set_str(n, "title", title); aj_set_str(n, "icon", aj_str(a, "icon", "")); aj_set_str(n, "project_path", aj_str(a, "project_path", ""));
     aj_set_str(n, "org", c && c->org ? c->org : ""); aj_set_num(n, "created", (double)aa_host_now(h));
     aj *blocks = sarg(a, "markdown") ? md_to_blocks(h, sarg(a, "markdown")) : aj_new(AJ_ARR);
-    for (aj *b = aj_get(a, "blocks") ? aj_get(a, "blocks")->child : NULL; b; b = b->next) block_new(h, blocks, aj_str(b, "type", "paragraph"), aj_str(b, "text", ""), (int)aj_num(b, "indent", 0));
+    for (aj *b = aj_get(a, "blocks") ? aj_get(a, "blocks")->child : NULL; b; b = b->next) block_new(h, blocks, aj_str(b, "type", "paragraph"), aj_str(b, "text", ""), AJ_INT(int, b, "indent", 0));
     aj_set(n, "blocks", blocks);
     note_save(h, id, n, c, "created");
     note_out(w, id, obj_get(h, AC_COLL_NOTES, id));
@@ -294,7 +294,7 @@ CMD(c_notes_append) {
     aj *n = aj_clone(n0);
     aj *blocks = aj_get(n, "blocks"); if (!blocks) { aj_set(n, "blocks", aj_new(AJ_ARR)); blocks = aj_get(n, "blocks"); }
     aj *add = sarg(a, "markdown") ? md_to_blocks(h, sarg(a, "markdown")) : aj_new(AJ_ARR);
-    for (aj *b = aj_get(a, "blocks") ? aj_get(a, "blocks")->child : NULL; b; b = b->next) block_new(h, add, aj_str(b, "type", "paragraph"), aj_str(b, "text", ""), (int)aj_num(b, "indent", 0));
+    for (aj *b = aj_get(a, "blocks") ? aj_get(a, "blocks")->child : NULL; b; b = b->next) block_new(h, add, aj_str(b, "type", "paragraph"), aj_str(b, "text", ""), AJ_INT(int, b, "indent", 0));
     size_t at = blocks->len;
     if (sarg(a, "after_block_id")) {
         size_t i = 0; bool found = false;
@@ -322,7 +322,7 @@ CMD(c_notes_update_block) {
             aj_set_num(conf, "base_rev", aj_num(a, "base_rev", 0));
             aj_set(blk, "conflict", conf);
             note_save(h, id, n, c, "conflict");
-            FAIL(E_CONFLICT, "block changed since revision %d; both versions are kept on the block (choose one to resolve)", (int)aj_num(a, "base_rev", 0));
+            FAIL(E_CONFLICT, "block changed since revision %d; both versions are kept on the block (choose one to resolve)", AJ_INT(int, a, "base_rev", 0));
         }
         static const char *const sf[] = { "type", "text", "lang", "detail", "icon", NULL };
         for (int i = 0; sf[i]; i++) if (aj_get(a, sf[i])) aj_set_str(blk, sf[i], aj_str(a, sf[i], ""));
@@ -369,7 +369,7 @@ CMD(c_notes_replace) {
 /* ---------------- schedules / automations (F080-F082) ---------------- */
 static int spec_of(aa_host *h, const aj *s, aa_spec *sp, const char **e) {
     (void)h;
-    return aa_spec_parse(aj_str(s, "when", ""), (int64_t)aj_num(s, "anchor", 0), aj_str(s, "zone", ""), sp, e);
+    return aa_spec_parse(aj_str(s, "when", ""), AJ_INT(int64_t, s, "anchor", 0), aj_str(s, "zone", ""), sp, e);
 }
 static void sched_out(aa_host *h, aa_jw *w, const char *id, const aj *s) {
     jw_obj(w); jw_kstr(w, "id", id);
@@ -419,7 +419,7 @@ CMD(c_schedule_preview) {
     int64_t now = aa_host_now(h);
     if (aa_spec_parse(when, now, zone, &sp, &e)) { jw_kbool(w, "needs_clarification", true); jw_kstr(w, "question", e); return 0; }
     jw_kstr(w, "description", sp.text);
-    int count = (int)aj_num(a, "count", 5); if (count < 1 || count > 50) count = 5;
+    int count = AJ_INT(int, a, "count", 5); if (count < 1 || count > 50) count = 5;
     jw_key(w, "next"); jw_arr(w);
     int64_t t = now;
     for (int i = 0; i < count; i++) {
@@ -440,8 +440,8 @@ CMD(c_schedule_create) {
     char when[160] = "";
     if (sarg(a, "when")) snprintf(when, sizeof when, "%s", sarg(a, "when"));
     else if (sarg(a, "cron")) snprintf(when, sizeof when, "%s", sarg(a, "cron"));
-    else if (aj_get(a, "in_minutes")) snprintf(when, sizeof when, "in %ld minutes", (long)aj_num(a, "in_minutes", 1));
-    else if (aj_get(a, "at_ms")) { long long d = (long long)aj_num(a, "at_ms", 0) - aa_host_now(h); if (d <= 0) { aj_free(s); FAIL(E_INVALID, "at_ms is in the past"); } snprintf(when, sizeof when, "in %lld seconds", d / 1000 + 1); }
+    else if (aj_get(a, "in_minutes")) snprintf(when, sizeof when, "in %ld minutes", AJ_INT(long, a, "in_minutes", 1));
+    else if (aj_get(a, "at_ms")) { long long d = AJ_INT(long long, a, "at_ms", 0) - aa_host_now(h); if (d <= 0) { aj_free(s); FAIL(E_INVALID, "at_ms is in the past"); } snprintf(when, sizeof when, "in %lld seconds", d / 1000 + 1); }
     if (when[0]) {
         aa_spec sp; const char *e;
         if (aa_spec_parse(when, aa_host_now(h), aj_str(a, "zone", ""), &sp, &e)) { aj_free(s); FAIL(E_INVALID, "%s", e); }
@@ -596,7 +596,7 @@ static void catch_up(aa_host *h) {
         char id[48]; snprintf(id, sizeof id, "%s", sc->o[i].id);
         aa_spec sp; const char *e;
         if (spec_of(h, s, &sp, &e)) continue;
-        int64_t last = (int64_t)aj_num(s, "last_fire", aj_num(s, "anchor", 0));
+        int64_t last = AJ_INT(int64_t, s, "last_fire", aj_num(s, "anchor", 0));
         int64_t nx = aa_spec_next(&sp, last, aj_str(s, "zone", "")), newest = -1;
         int guard = 0;
         while (nx > 0 && nx <= now && guard++ < 100000) { newest = nx; nx = aa_spec_next(&sp, nx, aj_str(s, "zone", "")); }
@@ -717,8 +717,8 @@ static void evlog_list(aa_host *h, aa_jw *w, const char *route, const char *sour
     }
     jw_end_arr(w);
 }
-CMD(c_route_runs) { (void)c; (void)err; int lim = (int)aj_num(a, "limit", 10); if (lim > 50) lim = 50; if (lim < 1) lim = 1; jw_key(w, "runs"); evlog_list(h, w, sarg(a, "route_id"), NULL, NULL, lim); return 0; }
-CMD(c_events_log) { (void)c; (void)err; int lim = (int)aj_num(a, "limit", 30); if (lim < 1 || lim > 500) lim = 30; jw_key(w, "events"); evlog_list(h, w, NULL, sarg(a, "source"), sarg(a, "outcome"), lim); return 0; }
+CMD(c_route_runs) { (void)c; (void)err; int lim = AJ_INT(int, a, "limit", 10); if (lim > 50) lim = 50; if (lim < 1) lim = 1; jw_key(w, "runs"); evlog_list(h, w, sarg(a, "route_id"), NULL, NULL, lim); return 0; }
+CMD(c_events_log) { (void)c; (void)err; int lim = AJ_INT(int, a, "limit", 30); if (lim < 1 || lim > 500) lim = 30; jw_key(w, "events"); evlog_list(h, w, NULL, sarg(a, "source"), sarg(a, "outcome"), lim); return 0; }
 
 static bool filter_ok(const aj *filters, const aj *payload) {
     for (const aj *f = filters ? filters->child : NULL; f; f = f->next) {
@@ -987,7 +987,7 @@ void aa_cmd_tick(aa_host *h, int64_t now) {
     aa_coll *ds = aa_host_coll(h, AC_COLL_DECISIONS);
     for (size_t i = 0; i < ds->n; i++) {
         aj *d = ds->o[i].v;
-        if (strcmp(aj_str(d, "state", ""), "pending") || !aj_get(d, "expires") || now < (int64_t)aj_num(d, "expires", 0)) continue;
+        if (strcmp(aj_str(d, "state", ""), "pending") || !aj_get(d, "expires") || now < AJ_INT(int64_t, d, "expires", 0)) continue;
         char id[48], sid[48], req[64]; snprintf(id, sizeof id, "%s", ds->o[i].id); snprintf(sid, sizeof sid, "%s", aj_str(d, "session", "")); snprintf(req, sizeof req, "%s", aj_str(d, "agent_req", ""));
         bool question = !strcmp(aj_str(d, "kind", ""), "question");
         aj *d2 = aj_clone(d); aj_set_str(d2, "state", "expired"); aj_set_str(d2, "reason", "timed out: denied"); aj_set_num(d2, "revision", aj_num(d2, "revision", 1) + 1);
@@ -1020,7 +1020,7 @@ CMD(c_host_stop) {
  * reply in the server loop). No client needs a periodic timer. */
 CMD(c_changes_wait) {
     (void)c; (void)err;
-    int64_t seq = aa_host_seq(h), after = (int64_t)aj_num(a, "after", -1);
+    int64_t seq = aa_host_seq(h), after = AJ_INT(int64_t, a, "after", -1);
     if (after >= 0 && seq <= after && aj_num(a, "_deadline", 0) > (double)aa_host_now(h)) return AA_RC_PENDING;
     jw_kint(w, "seq", seq);
     return 0;
@@ -1048,7 +1048,7 @@ CMD(c_device_list) {
     jw_key(w, "devices"); jw_arr(w);
     for (size_t i = 0; i < ds->n; i++) {
         jw_obj(w); jw_kstr(w, "id", ds->o[i].id); jw_kstr(w, "name", aj_str(ds->o[i].v, "name", ""));
-        jw_kstr(w, "scopes", aj_str(ds->o[i].v, "scopes", "")); jw_kint(w, "created", (long long)aj_num(ds->o[i].v, "created", 0)); jw_end_obj(w);
+        jw_kstr(w, "scopes", aj_str(ds->o[i].v, "scopes", "")); jw_kint(w, "created", AJ_INT(long long, ds->o[i].v, "created", 0)); jw_end_obj(w);
     }
     jw_end_arr(w);
     return 0;

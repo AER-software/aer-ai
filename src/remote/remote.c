@@ -296,7 +296,7 @@ static void web_inbox(aa_host *h, const aa_caller *c, const aj *dev, aa_buf *b) 
         if (!q) { aa_buf_puts(b, "in "); esc(b, aj_str(d, "cwd", "")); aa_buf_puts(b, " · on "); esc(b, aj_str(d, "host", "")); aa_buf_puts(b, " · requested by "); esc(b, aj_str(d, "requested_by", "")); }
         aa_buf_puts(b, "</p><form method=post action=/act>");
         hidden(b, "t", aj_str(dev, "csrf", "")); hidden(b, "id", aj_str(d, "id", ""));
-        aa_buf_printf(b, "<input type=hidden name=rev value=%d>", (int)aj_num(d, "revision", 1));
+        aa_buf_printf(b, "<input type=hidden name=rev value=%d>", AJ_INT(int, d, "revision", 1));
         if (q) {
             for (aj *ch = aj_get(d, "choices") ? aj_get(d, "choices")->child : NULL; ch; ch = ch->next) {
                 const char *l = ch->t == AJ_STR ? ch->s : aj_str(ch, "label", "");

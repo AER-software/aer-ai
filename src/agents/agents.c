@@ -211,7 +211,7 @@ static void parse_fixture(const aj *v, aa_ev_sink s, void *c) {
     else if (!strcmp(t, "tool")) ev(s, c, (aa_ev){ .kind = AE_TOOL, .op = aj_str(v, "name", ""), .detail = aj_str(v, "path", NULL), .ok = aj_bool(v, "ok", aj_num(v, "exit", 0) == 0), .cost_usd = -1 });
     else if (!strcmp(t, "permission")) ev(s, c, (aa_ev){ .kind = AE_PERMISSION, .id = aj_str(v, "id", ""), .op = aj_str(v, "op", ""), .detail = aj_str(v, "detail", ""), .argv = aj_get(v, "argv"), .cost_usd = -1 });
     else if (!strcmp(t, "question")) ev(s, c, (aa_ev){ .kind = AE_QUESTION, .id = aj_str(v, "id", ""), .text = aj_str(v, "text", ""), .choices = aj_get(v, "choices"), .cost_usd = -1 });
-    else if (!strcmp(t, "usage")) ev(s, c, (aa_ev){ .kind = AE_USAGE, .in_tokens = (long long)aj_num(v, "input_tokens", 0), .out_tokens = (long long)aj_num(v, "output_tokens", 0), .cost_usd = -1 });
+    else if (!strcmp(t, "usage")) ev(s, c, (aa_ev){ .kind = AE_USAGE, .in_tokens = AJ_INT(long long, v, "input_tokens", 0), .out_tokens = AJ_INT(long long, v, "output_tokens", 0), .cost_usd = -1 });
     else if (!strcmp(t, "result")) ev(s, c, (aa_ev){ .kind = AE_RESULT, .ok = aj_bool(v, "ok", false), .text = aj_str(v, "text", ""), .cost_usd = -1 });
     else if (!strcmp(t, "error")) ev(s, c, (aa_ev){ .kind = AE_ERROR, .text = aj_str(v, "text", ""), .cost_usd = -1 });
     else ev(s, c, (aa_ev){ .kind = AE_RAW, .text = t, .cost_usd = -1 });
@@ -229,8 +229,8 @@ static void parse_claude(const aj *v, aa_ev_sink s, void *c) {
         }
     } else if (!strcmp(t, "result")) {
         const aj *u = aj_get(v, "usage");
-        ev(s, c, (aa_ev){ .kind = AE_USAGE, .in_tokens = (long long)aj_num(u, "input_tokens", 0), .out_tokens = (long long)aj_num(u, "output_tokens", 0),
-                          .cached_tokens = (long long)aj_num(u, "cache_read_input_tokens", 0), .cost_usd = aj_num(v, "total_cost_usd", -1) });
+        ev(s, c, (aa_ev){ .kind = AE_USAGE, .in_tokens = AJ_INT(long long, u, "input_tokens", 0), .out_tokens = AJ_INT(long long, u, "output_tokens", 0),
+                          .cached_tokens = AJ_INT(long long, u, "cache_read_input_tokens", 0), .cost_usd = aj_num(v, "total_cost_usd", -1) });
         bool err = aj_bool(v, "is_error", false) || strcmp(aj_str(v, "subtype", "success"), "success");
         ev(s, c, (aa_ev){ .kind = AE_RESULT, .ok = !err, .text = aj_str(v, "result", aj_str(v, "subtype", "")), .cost_usd = -1 });
     } else if (!strcmp(t, "user")) { /* tool results echoed back; recorded as raw step detail */
@@ -249,7 +249,7 @@ static void parse_codex(const aj *v, aa_ev_sink s, void *c) {
         else ev(s, c, (aa_ev){ .kind = AE_RAW, .text = it_t, .cost_usd = -1 });
     } else if (!strcmp(t, "turn.completed")) {
         const aj *u = aj_get(v, "usage");
-        ev(s, c, (aa_ev){ .kind = AE_USAGE, .in_tokens = (long long)aj_num(u, "input_tokens", 0), .out_tokens = (long long)aj_num(u, "output_tokens", 0), .cached_tokens = (long long)aj_num(u, "cached_input_tokens", 0), .cost_usd = -1 });
+        ev(s, c, (aa_ev){ .kind = AE_USAGE, .in_tokens = AJ_INT(long long, u, "input_tokens", 0), .out_tokens = AJ_INT(long long, u, "output_tokens", 0), .cached_tokens = AJ_INT(long long, u, "cached_input_tokens", 0), .cost_usd = -1 });
         ev(s, c, (aa_ev){ .kind = AE_RESULT, .ok = true, .text = "", .cost_usd = -1 });
     } else if (!strcmp(t, "turn.failed") || !strcmp(t, "error")) {
         const char *m = aj_str(aj_get(v, "error"), "message", aj_str(v, "message", "failed"));

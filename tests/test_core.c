@@ -15,6 +15,14 @@
 
 static void t_json(void) {
     const char *err;
+    { /* integer reads clamp instead of hitting undefined double->int conversion */
+        aj *big = aj_parse("{\"a\":1e300,\"b\":-1e300,\"c\":3000000000,\"d\":-5,\"e\":42}", 51, &err);
+        CHECK(big && AJ_INT(int, big, "a", 0) == INT_MAX && AJ_INT(int, big, "b", 0) == INT_MIN);
+        CHECK(AJ_INT(int, big, "c", 0) == INT_MAX && AJ_INT(size_t, big, "d", 7) == 0);
+        CHECK(AJ_INT(long long, big, "a", 0) == 9000000000000000LL && AJ_INT(uint32_t, big, "c", 0) == 3000000000u);
+        CHECK(AJ_INT(int, big, "e", 0) == 42 && AJ_INT(int, big, "missing", 7) == 7);
+        aj_free(big);
+    }
     const char *src = "{\"a\":[1,2.5,\"x\\u00e9\\ud83d\\ude00\"],\"b\":{\"c\":true,\"d\":null},\"e\":\"q\\\"\\n\"}";
     aj *v = aj_parse(src, strlen(src), &err);
     CHECK(v != NULL);

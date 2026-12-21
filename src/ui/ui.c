@@ -147,8 +147,8 @@ void aa_ui_refresh(aa_ui *u) {
                 if (!tab) x->cut = true;
                 else { char k[32]; snprintf(k, sizeof k, "%.*s", (int)(tab - rq.p), rq.p); x->cut |= cpy_shown(x->rkind, sizeof x->rkind, k); x->cut |= cpy_shown(x->req, sizeof x->req, tab + 1); }
                 aa_buf_free(&rq);
-            } x->rev = (int)aj_num(d, "revision", 1); x->destructive = aj_bool(d, "destructive", false);
-            x->expires = aj_get(d, "expires_in_ms") ? (int64_t)time(NULL) * 1000 + (int64_t)aj_num(d, "expires_in_ms", 0) : 0;
+            } x->rev = AJ_INT(int, d, "revision", 1); x->destructive = aj_bool(d, "destructive", false);
+            x->expires = aj_get(d, "expires_in_ms") ? (int64_t)time(NULL) * 1000 + AJ_INT(int64_t, d, "expires_in_ms", 0) : 0;
             for (aj *c = aj_get(d, "choices") ? aj_get(d, "choices")->child : NULL; c && x->nchoices < 6; c = c->next)
                 x->cut |= cpy_shown(x->choices[x->nchoices++], 64, c->t == AJ_STR ? c->s : aj_str(c, "label", ""));
         }
@@ -810,7 +810,7 @@ void *aa_ui_watch_main(void *arg) {
         aer_ai_status s = aer_ai_call(c, "changes.wait", args, 60, &out); /* client timeout > server wait */
         if (s == AER_AI_E_TRANSPORT) { aer_ai_disconnect(c); c = NULL; aer_ai_free(out); sleep(1); continue; }
         const char *e; aj *v = out ? aj_parse(out, strlen(out), &e) : NULL;
-        long long ns = (long long)aj_num(v, "seq", (double)seq);
+        long long ns = AJ_INT(long long, v, "seq", (double)seq);
         aj_free(v); aer_ai_free(out);
         if (ns != seq) { seq = ns; if (w->wake) w->wake(w->ctx); }
     }
