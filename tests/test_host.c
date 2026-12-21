@@ -386,6 +386,11 @@ int main(void) {
         CHECK(aa_wt_match("config/local.json", "config/local.json") && aa_wt_match("*.json", "a/b/c.json") && !aa_wt_match("/c.json", "a/c.json"));
         CHECK(aa_wt_match("node_modules/", "node_modules/x/y.js") && !aa_wt_match("node_modules/", "node_modules") && aa_wt_match("docs/**", "docs/a/b.md"));
         CHECK(aa_wt_match("**/local.json", "x/y/local.json") && !aa_wt_match("conf/*.json", "conf/a/b.json"));
+        { int64_t t0 = aa_mono_ms(); /* hostile pattern from repository content stays cheap */
+          CHECK(!aa_wt_match("**/**/**/**/**/**/**/**/**/**/**/**/z", "a/b/c/d/e/f/g/h/i/j/k/l/m/n/o/p/q/r/s/t/u/v/w/x/y"));
+          CHECK(!aa_wt_match("*a*a*a*a*a*a*a*a*a*a*a*b", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"));
+          CHECK(aa_wt_match("**/**/**/local.json", "x/local.json")); /* collapsed */
+          CHECK(aa_mono_ms() - t0 < 200); }
         char wr[600];
         snprintf(wr, sizeof wr, "%s/wtrepo", root);
         snprintf(cmd, sizeof cmd, "git init -q -b main '%s' && cd '%s' && git config user.email t@t && git config user.name t && "

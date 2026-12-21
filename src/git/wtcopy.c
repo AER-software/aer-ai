@@ -48,7 +48,17 @@ static bool glob_path(const char *pat, const char *path) {
     return !fnmatch(pat, path, FNM_PATHNAME);
 }
 bool aa_wt_match(const char *pat0, const char *path) {
-    char pat[PATH_MAX]; snprintf(pat, sizeof pat, "%s", pat0);
+    /* patterns come from repository content: bound the backtracking (collapse repeated "**" + "/",
+     * at most two "**" and eight '*' per pattern; others never match) */
+    char pat[PATH_MAX]; size_t w = 0;
+    for (const char *q = pat0; *q && w + 1 < sizeof pat; q++) {
+        if (!strncmp(q, "**/", 3) && w >= 3 && !strncmp(pat + w - 3, "**/", 3)) { q += 2; continue; }
+        pat[w++] = *q;
+    }
+    pat[w] = 0;
+    int stars = 0, dstars = 0;
+    for (const char *q = pat; *q; q++) if (*q == '*') { stars++; if (q[1] == '*') { dstars++; q++; stars++; } }
+    if (stars > 8 || dstars > 2) return false;
     size_t L = strlen(pat); bool dir = L && pat[L - 1] == '/'; if (dir) pat[--L] = 0;
     if (!L) return false;
     bool anchored = pat[0] == '/' || strchr(pat, '/') != NULL;
@@ -157,7 +167,7 @@ int aa_wt_plan_build(const char *root, const char *const *xp, size_t nx, unsigne
     aa_buf_free(&o);
     for (size_t i = 0; i < np; i++) free(pats[i]);
     /* git can report a file both inside a collapsed directory and on its own: keep one */
-    qsort(p->v, p->n, sizeof *p->v, item_cmp);
+    if (p->n > 1) qsort(p->v, p->n, sizeof *p->v, item_cmp);
     size_t k = 0;
     for (size_t i = 0; i < p->n; i++) {
         if (k && !strcmp(p->v[k - 1].path, p->v[i].path)) { if (!p->v[i].skip) { p->bytes -= p->v[i].bytes; p->ncopy--; } free(p->v[i].path); continue; }
