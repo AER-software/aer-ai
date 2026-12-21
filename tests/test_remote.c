@@ -3,6 +3,7 @@
  * the web companion (no JavaScript, CSRF token, allow through a form), long-poll over HTTP and
  * revocation. */
 #include "t.h"
+#include "aer_ai/aer_ai.h"
 #include <arpa/inet.h>
 #include <limits.h>
 #include <netinet/in.h>
@@ -148,13 +149,30 @@ int main(void) {
     CHECK(sp && atoll(sp + 6) > atoll(seq));
     waitpid(w, NULL, 0);
 
+    /* the C SDK over the same endpoint: pair, connect, call; wrong code refused */
+    {
+        char url[80]; snprintf(url, sizeof url, "http://127.0.0.1:%d", PORT);
+        char c3[16]; code("read", c3, sizeof c3);
+        char *tk = NULL;
+        CHECK(aer_ai_pair(url, "ZZZZZ-ZZZZZ", "x", &tk) == AER_AI_E_DENIED && tk == NULL);
+        CHECK(aer_ai_pair(url, c3, "sdk-tablet", &tk) == AER_AI_OK && tk && !strncmp(tk, "aad_", 4));
+        aer_ai_client *rc = NULL; char *o = NULL;
+        CHECK(aer_ai_connect_remote(url, tk ? tk : "", &rc) == AER_AI_OK);
+        CHECK(rc && aer_ai_call(rc, "session.list", "{}", 10, &o) == AER_AI_OK && o && strstr(o, "Remote"));
+        aer_ai_free(o); o = NULL;
+        CHECK(rc && aer_ai_call(rc, "host.stop", "{}", 10, &o) == AER_AI_E_DENIED && o && strstr(o, "only on the host")); /* host keeps running */
+        aer_ai_free(o); aer_ai_disconnect(rc); aer_ai_free(tk);
+        aer_ai_client *bad = NULL;
+        CHECK(aer_ai_connect_remote(url, "aad_nope", &bad) == AER_AI_E_DENIED && bad == NULL);
+    }
+
     /* revocation takes effect at once, for that device only */
     CHECK(run("--json devices list") == 0);
     char pid_[40] = { 0 }, lid[40] = { 0 };
     for (const char *p = out; (p = strstr(p, "\"id\":\"d_")) != NULL; p++) {
         char id_[40]; snprintf(id_, sizeof id_, "%.*s", (int)strcspn(p + 6, "\""), p + 6);
         const char *nm = strstr(p, "\"name\":\"");
-        if (nm && !strncmp(nm + 8, "phone", 5)) snprintf(pid_, sizeof pid_, "%s", id_); else snprintf(lid, sizeof lid, "%s", id_);
+        if (nm && !strncmp(nm + 8, "phone", 5)) snprintf(pid_, sizeof pid_, "%s", id_); else if (nm && !strncmp(nm + 8, "laptop", 6)) snprintf(lid, sizeof lid, "%s", id_);
     }
     char rv[100]; snprintf(rv, sizeof rv, "devices revoke %s", pid_);
     CHECK(pid_[0] && lid[0] && run(rv) == 0);

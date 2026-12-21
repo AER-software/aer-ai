@@ -427,7 +427,7 @@ int aa_remote_handle(aa_host *h, const char *raw, size_t n, aa_buf *resp, aa_rem
         char tok[80], did[40] = { 0 }, why[160];
         int st = b ? pair(h, aj_str(b, "code", ""), aj_str(b, "name", ""), tok, did, why, sizeof why) : 400;
         aj_free(b);
-        if (st != 200) { json_err(resp, st, st == 429 ? "unavailable" : st == 403 ? "denied" : "invalid_argument", st == 400 ? "body must be JSON {code, name}" : why); return 0; }
+        if (st != 200) { json_err(resp, st, st == 429 ? "unavailable" : st == 403 ? "permission_denied" : "invalid_argument", st == 400 ? "body must be JSON {code, name}" : why); return 0; }
         char out[300]; int k = snprintf(out, sizeof out, "{\"ok\":true,\"token\":\"%s\",\"device_id\":\"%s\"}", tok, did);
         aa_http_json(resp, 200, out, (size_t)k);
         return 0;
@@ -448,14 +448,14 @@ int aa_remote_handle(aa_host *h, const char *raw, size_t n, aa_buf *resp, aa_rem
     bool api = !strncmp(r.path, "/api/", 5);
     aa_caller c = { .kind = api ? "mobile" : "web", .client_id = did, .principal = "local-user", .org = "" };
     if (!strcmp(r.path, "/api/call") && post) {
-        if (!dev) { json_err(resp, 401, "denied", "pair this device first"); return 0; }
+        if (!dev) { json_err(resp, 401, "permission_denied", "pair this device first"); return 0; }
         const char *e; aj *b = aj_parse(r.body, r.bn, &e);
         const char *cmd = aj_str(b, "cmd", "");
         aj *args = aj_clone(aj_get(b, "args")); if (!args) args = aj_new(AJ_OBJ);
         if (args->t != AJ_OBJ) { aj_free(b); aj_free(args); json_err(resp, 400, "invalid_argument", "args must be an object"); return 0; }
         for (aj *x = args->child, *nx; x; x = nx) { nx = x->next; if (x->key[0] == '_') aj_del(args, x->key); } /* transport-internal keys are ours */
         const char *why = remote_denies(dev, cmd, args);
-        if (why) { aj_free(b); aj_free(args); json_err(resp, 403, "denied", why); return 0; }
+        if (why) { aj_free(b); aj_free(args); json_err(resp, 403, "permission_denied", why); return 0; }
         double tmo = aj_num(b, "timeout_s", aj_num(args, "timeout_s", 60)); if (tmo < 0) tmo = 0; if (tmo > 300) tmo = 300;
         aj_set_num(args, "_deadline", (double)(aa_host_now(h) + (int64_t)(tmo * 1000)));
         aa_buf o = {0};

@@ -15,11 +15,14 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
+#include <netdb.h>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
 #include <unistd.h>
 
 extern char **environ;
 
-struct aer_ai_client { int fd; long long next_id; aa_buf in; char dir[PATH_MAX]; };
+struct aer_ai_client { int fd; long long next_id; aa_buf in; char dir[PATH_MAX]; bool remote; char hostport[160], host[128], port[8], token[128]; };
 
 int aer_ai_abi_version(void) { return AER_AI_ABI_VERSION; }
 const char *aer_ai_status_name(aer_ai_status s) {
@@ -115,7 +118,7 @@ aer_ai_status aer_ai_connect(const char *state_dir, unsigned flags, aer_ai_clien
     *out = c;
     return AER_AI_OK;
 }
-void aer_ai_disconnect(aer_ai_client *c) { if (!c) return; close(c->fd); aa_buf_free(&c->in); free(c); }
+void aer_ai_disconnect(aer_ai_client *c) { if (!c) return; if (c->fd >= 0) close(c->fd); aa_buf_free(&c->in); free(c); }
 
 static aer_ai_status status_of(const aj *res) {
     if (!res) return AER_AI_E_TRANSPORT;
@@ -126,9 +129,118 @@ static aer_ai_status status_of(const aj *res) {
     return AER_AI_E_INTERNAL;
 }
 
+/* ---- remote transport: one HTTP/1.1 request per call to a paired host (remote.c) ---- */
+static int parse_url(const char *url, char *hostport, size_t hn, char *host, size_t hs, char *port, size_t ps) {
+    if (!url || strncmp(url, "http://", 7)) return -1; /* no TLS of our own: loopback or a Tailscale address (see remote.h) */
+    const char *a = url + 7, *e = a + strcspn(a, "/");
+    if (e == a || (size_t)(e - a) >= hn) return -1;
+    snprintf(hostport, hn, "%.*s", (int)(e - a), a);
+    const char *colon = hostport[0] == '[' ? strstr(hostport, "]:") : strrchr(hostport, ':');
+    if (!colon) return -1;
+    size_t hl = hostport[0] == '[' ? (size_t)(colon - hostport - 1) : (size_t)(colon - hostport);
+    if (hl == 0 || hl >= hs) return -1;
+    snprintf(host, hs, "%.*s", (int)hl, hostport[0] == '[' ? hostport + 1 : hostport);
+    snprintf(port, ps, "%s", colon + (hostport[0] == '[' ? 2 : 1));
+    return *port ? 0 : -1;
+}
+static int tcp_connect(const char *host, const char *port, int timeout_ms) {
+    struct addrinfo hints = { .ai_flags = AI_NUMERICSERV, .ai_socktype = SOCK_STREAM }, *ai = NULL;
+    if (getaddrinfo(host, port, &hints, &ai) || !ai) return -1;
+    int fd = socket(ai->ai_family, SOCK_STREAM, 0);
+    if (fd < 0) { freeaddrinfo(ai); return -1; }
+    fcntl(fd, F_SETFD, FD_CLOEXEC); aa_set_nonblock(fd);
+#ifdef SO_NOSIGPIPE
+    int one = 1; setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof one);
+#endif
+    int r = connect(fd, ai->ai_addr, ai->ai_addrlen);
+    freeaddrinfo(ai);
+    if (r && errno != EINPROGRESS) { close(fd); return -1; }
+    struct pollfd pf = { fd, POLLOUT, 0 };
+    int err = 0; socklen_t el = sizeof err;
+    if (r && (poll(&pf, 1, timeout_ms) != 1 || getsockopt(fd, SOL_SOCKET, SO_ERROR, &err, &el) || err)) { close(fd); return -1; }
+    return fd;
+}
+/* POSTs body to path; *res = parsed JSON body (any HTTP status that carries one). */
+static aer_ai_status http_post(const char *hostport, const char *host, const char *port, const char *token, const char *path, const char *body, double timeout_s, aj **res) {
+    *res = NULL;
+    int64_t end = aa_mono_ms() + (int64_t)(timeout_s * 1000) + 5000;
+    int fd = tcp_connect(host, port, 10000);
+    if (fd < 0) return AER_AI_E_TRANSPORT;
+    aa_buf rq = {0};
+    aa_buf_printf(&rq, "POST %s HTTP/1.1\r\nHost: %s\r\nContent-Type: application/json\r\nContent-Length: %zu\r\nConnection: close\r\n", path, hostport, strlen(body));
+    if (token && *token) aa_buf_printf(&rq, "Authorization: Bearer %s\r\n", token);
+    aa_buf_puts(&rq, "\r\n"); aa_buf_puts(&rq, body);
+    aer_ai_status st = AER_AI_OK;
+    for (size_t off = 0; off < rq.n && st == AER_AI_OK; ) {
+        ssize_t k = write(fd, rq.p + off, rq.n - off);
+        if (k > 0) { off += (size_t)k; continue; }
+        if (k < 0 && errno == EINTR) continue;
+        if (k < 0 && errno == EAGAIN) { struct pollfd pf = { fd, POLLOUT, 0 }; int64_t rem = end - aa_mono_ms(); if (rem <= 0 || poll(&pf, 1, (int)rem) <= 0) st = AER_AI_E_TIMEOUT; continue; }
+        st = AER_AI_E_TRANSPORT;
+    }
+    aa_buf_free(&rq);
+    aa_buf in = {0};
+    while (st == AER_AI_OK) {
+        int64_t rem = end - aa_mono_ms();
+        if (rem <= 0) { st = AER_AI_E_TIMEOUT; break; }
+        struct pollfd pf = { fd, POLLIN, 0 };
+        int r = poll(&pf, 1, (int)(rem > 60000 ? 60000 : rem));
+        if (r < 0 && errno != EINTR) { st = AER_AI_E_TRANSPORT; break; }
+        if (r <= 0) continue;
+        char b[65536]; ssize_t k = read(fd, b, sizeof b);
+        if (k < 0 && (errno == EAGAIN || errno == EINTR)) continue;
+        if (k < 0) { st = AER_AI_E_TRANSPORT; break; }
+        if (k == 0) break;
+        aa_buf_put(&in, b, (size_t)k);
+        if (in.n > (64u << 20)) { st = AER_AI_E_TRANSPORT; break; }
+    }
+    close(fd);
+    if (st == AER_AI_OK) {
+        const char *hb = in.n ? strstr(aa_buf_cstr(&in), "\r\n\r\n") : NULL, *e;
+        *res = hb ? aj_parse(hb + 4, in.n - (size_t)(hb + 4 - in.p), &e) : NULL;
+        if (!*res) st = AER_AI_E_TRANSPORT;
+    }
+    aa_buf_free(&in);
+    return st;
+}
+aer_ai_status aer_ai_connect_remote(const char *url, const char *token, aer_ai_client **out) {
+    *out = NULL;
+    aer_ai_client *c = calloc(1, sizeof *c);
+    if (!c) return AER_AI_E_NOMEM;
+    if (parse_url(url, c->hostport, sizeof c->hostport, c->host, sizeof c->host, c->port, sizeof c->port) || !token || strlen(token) >= sizeof c->token) { free(c); return AER_AI_E_INVALID; }
+    c->remote = true; c->fd = -1; snprintf(c->token, sizeof c->token, "%s", token);
+    aj *res; aer_ai_status s = http_post(c->hostport, c->host, c->port, c->token, "/api/call", "{\"cmd\":\"version\"}", 10, &res);
+    if (!s) s = res && aj_get(res, "error") ? (strcmp(aj_str(aj_get(res, "error"), "code", ""), "permission_denied") ? AER_AI_E_INTERNAL : AER_AI_E_DENIED) : AER_AI_OK;
+    aj_free(res);
+    if (s) { free(c); return s; }
+    *out = c;
+    return AER_AI_OK;
+}
+aer_ai_status aer_ai_pair(const char *url, const char *code, const char *device_name, char **token) {
+    *token = NULL;
+    char hp[160], h[128], p[8];
+    if (parse_url(url, hp, sizeof hp, h, sizeof h, p, sizeof p) || !code) return AER_AI_E_INVALID;
+    aa_buf b = {0}; aa_buf_puts(&b, "{\"code\":"); aa_json_escape(&b, code, strlen(code));
+    aa_buf_puts(&b, ",\"name\":"); aa_json_escape(&b, device_name ? device_name : "", strlen(device_name ? device_name : "")); aa_buf_putc(&b, '}');
+    aj *res; aer_ai_status s = http_post(hp, h, p, NULL, "/api/pair", aa_buf_cstr(&b), 15, &res);
+    aa_buf_free(&b);
+    if (s) return s;
+    if (aj_bool(res, "ok", false)) { *token = strdup(aj_str(res, "token", "")); s = *token ? AER_AI_OK : AER_AI_E_NOMEM; }
+    else { const char *cd = aj_str(aj_get(res, "error"), "code", ""); s = !strcmp(cd, "permission_denied") ? AER_AI_E_DENIED : !strcmp(cd, "unavailable") ? AER_AI_E_UNAVAILABLE : AER_AI_E_INVALID; }
+    aj_free(res);
+    return s;
+}
+
 /* Sends one request and reads its response line. */
 static aer_ai_status roundtrip(aer_ai_client *c, const char *cmd, const char *args_json, double timeout_s, aj **res) {
     *res = NULL;
+    if (c->remote) {
+        aa_buf b = {0}; aa_buf_puts(&b, "{\"cmd\":"); aa_json_escape(&b, cmd, strlen(cmd));
+        aa_buf_printf(&b, ",\"timeout_s\":%.3f,\"args\":%s}", timeout_s, args_json && *args_json ? args_json : "{}");
+        aer_ai_status s = http_post(c->hostport, c->host, c->port, c->token, "/api/call", aa_buf_cstr(&b), timeout_s, res);
+        aa_buf_free(&b);
+        return s;
+    }
     long long id = ++c->next_id;
     aa_buf req = {0};
     aa_buf_printf(&req, "{\"id\":%lld,\"cmd\":", id);

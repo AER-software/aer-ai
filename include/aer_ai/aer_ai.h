@@ -39,6 +39,12 @@ const char *aer_ai_status_name(aer_ai_status s);
  * $XDG_STATE_HOME/aer-ai). */
 aer_ai_status aer_ai_connect(const char *state_dir, unsigned flags, aer_ai_client **out);
 void aer_ai_disconnect(aer_ai_client *c);
+/* Remote host (phones, tablets, other computers): url "http://ADDR:PORT" exactly as the host's
+ * --listen names it; token from aer_ai_pair. Same commands, scoped by the device's grant. */
+aer_ai_status aer_ai_connect_remote(const char *url, const char *token, aer_ai_client **out);
+/* Exchanges a one-time pairing code (from `aer-ai devices pair`) for a device token. The token is
+ * a credential: keep it in the platform keychain; free it with aer_ai_free. */
+aer_ai_status aer_ai_pair(const char *url, const char *code, const char *device_name, char **token);
 /* Calls a command. *result_json receives the full response object (also on command errors,
  * which carry {"ok":false,"error":{"code","message"}}). timeout_s bounds waiting commands. */
 aer_ai_status aer_ai_call(aer_ai_client *c, const char *command, const char *args_json,
