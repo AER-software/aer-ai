@@ -17,6 +17,8 @@ int aa_git_worktree_add(const char *repo, const char *dest, const char *branch, 
 int aa_git_worktree_remove(const char *repo, const char *wt, bool force, aa_buf *err);
 /* Snapshot of the full working tree (tracked + untracked, honouring .gitignore) as a commit object
  * that is not on any branch, using a temporary index. The user's index/HEAD are untouched. */
+/* Resolves the git executable once; call before using git from several threads. */
+void aa_git_prepare(void);
 int aa_git_checkpoint(const char *wt, char sha[64]);
 /* Diff between two checkpoints/commits (or "WORKTREE" for the live tree via a fresh checkpoint). */
 int aa_git_diff(const char *wt, const char *a, const char *b, bool stat_only, aa_buf *out);

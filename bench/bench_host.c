@@ -24,6 +24,8 @@
 static FILE *out;
 static char build_id[64] = "dev", platform_id[128];
 static int order_ctr;
+static const char *only; /* --only B05: run one workload */
+static bool want(const char *w) { return !only || !strcmp(only, w); }
 
 static double now_us(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (double)t.tv_sec * 1e6 + (double)t.tv_nsec / 1e3; }
 static void row(const char *wl, const char *fx, const char *profile, int block, int rep, const char *metric, const char *unit, double v, bool ok, const char *reason) {
@@ -104,6 +106,17 @@ static void b05(int reps) {
             while (done < Ns[k] && now_us() < end) { aa_host_step(H, 10); done = 0; int fin = 0; for (int i = 0; i < Ns[k]; i++) { fin += terminal(st(sids[i])); done += !strcmp(st(sids[i]), "succeeded"); } if (fin == Ns[k]) break; }
             double d = (now_us() - t0) / 1000.0;
             v[n++] = d;
+            if (getenv("AA_BENCH_DEBUG") && rep == 0) { /* per-session timeline from transcript timestamps */
+                for (int i = 0; i < Ns[k] && i < 8; i++) {
+                    aa_transcript *t = aa_host_transcript(H, sids[i]);
+                    double t_open = 0, t_spawn = 0, t_exit = 0;
+                    for (size_t e = 0; t && e < t->n; e++) {
+                        const char *js = t->e[e].json; const char *ts = strstr(js, "\"ts\":"); double x = ts ? atof(ts + 5) : 0;
+                        if (strstr(js, "\"k\":\"user\"")) t_open = x; else if (strstr(js, "\"k\":\"spawn\"")) t_spawn = x; else if (strstr(js, "\"k\":\"exit\"")) t_exit = x;
+                    }
+                    fprintf(stderr, "    n=%d s%d open→spawn %.0f ms, spawn→exit-recorded %.0f ms\n", Ns[k], i, t_spawn - t_open, t_exit - t_spawn);
+                }
+            }
             char fx[32]; snprintf(fx, sizeof fx, "echo-x%d-cap8", Ns[k]);
             row("B05", fx, "default", rep, (int)k, "all_sessions_complete", "ms", d, done == Ns[k], done == Ns[k] ? NULL : "timeout");
             row("B05", fx, "default", rep, (int)k, "per_session_slope", "ms/session", d / Ns[k], done == Ns[k], NULL);
@@ -209,6 +222,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--build") && i + 1 < argc) snprintf(build_id, sizeof build_id, "%s", argv[++i]);
         else if (!strcmp(argv[i], "--reps") && i + 1 < argc) reps = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--quick")) { quick = true; reps = 5; }
+        else if (!strcmp(argv[i], "--only") && i + 1 < argc) only = argv[++i];
     }
     const char *fa = getenv("AA_FAKE_AGENT"), *cli = getenv("AA_CLI");
     char self[1024]; if (!realpath(argv[0], self)) snprintf(self, sizeof self, "%s", argv[0]); char *sl = strrchr(self, '/'); /* agent paths must be absolute */
@@ -221,7 +235,7 @@ int main(int argc, char **argv) {
     for (char *c = platform_id; *c; c++) if (*c == ',' || *c == ' ') *c = '_';
     setvbuf(stdout, NULL, _IOLBF, 0); /* progress is visible when piped */
     mkdir(dir, 0755);
-    char path[1200]; snprintf(path, sizeof path, "%s/%s-l0.csv", dir, build_id);
+    char path[1200]; snprintf(path, sizeof path, "%s/%s-l0%s%s.csv", dir, build_id, only ? "-" : "", only ? only : "");
     out = fopen(path, "w");
     if (!out) { perror(path); return 1; }
     fputs("build_id,baseline_id,platform_id,workload_id,fixture_hash,profile,block_id,order,replicate,metric,unit,value,success,reason,trace_path\n", out);
@@ -230,11 +244,11 @@ int main(int argc, char **argv) {
     char c[1400]; snprintf(c, sizeof c, "mkdir -p '%s' && cd '%s' && git init -q -b main && echo hi > a.txt && git add . && git -c user.email=b@b -c user.name=b commit -qm init", proj, proj);
     if (system(c)) { fputs("fixture repo setup failed\n", stderr); return 1; }
     printf("bench_host build=%s platform=%s reps=%d → %s\n", build_id, platform_id, reps, path);
-    h00(reps);
-    b12(reps);
-    b01(cli, reps);
-    b05(reps < 10 ? reps : 10);
-    b06(reps < 5 ? reps : 5, quick);
+    if (want("H00")) h00(reps);
+    if (want("B12")) b12(reps);
+    if (want("B01h")) b01(cli, reps);
+    if (want("B05")) b05(reps < 10 ? reps : 10);
+    if (want("B06")) b06(reps < 5 ? reps : 5, quick);
     if (H) { aa_host_shutdown(H); aa_host_close(H); }
     struct rusage ru; getrusage(RUSAGE_SELF, &ru);
     row("H00", "process", "default", 0, 0, "bench_peak_rss", "bytes", (double)ru.ru_maxrss, true, "macOS reports bytes; Linux KiB");

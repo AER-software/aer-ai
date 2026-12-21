@@ -49,4 +49,38 @@ Timer overhead: below clock resolution (0 ns at the reported precision).
 - Change: appends during one host loop step are synced once at the end of the step; no reply is
   sent while writes are unsynced (aa_host_call refuses with `unavailable`); failed syncs retry.
 - Correctness: journal unit tests (pending flag observable), crash/torn-write tests unchanged.
-- Measured: pending the re-run in progress (see bench/raw/<rev>-l0.csv).
+- Measured (run 910e7be, valid, 0 failed rows): durable 32 MiB stream 7.3 MiB/s vs no-fsync
+  26.6 MiB/s (1 KiB JSON frames). Per-event fsync would bound it near 0.2 MiB/s; the before
+  number for the durable profile was not separately captured because the b1b5f9d run was invalid.
+- Decision: **keep**. Next: B06 no-fsync throughput itself (byte-wise line assembly, per-line JSON
+  parse and per-event journal frame) is the next profile target.
+
+### OPT-3 · Git work off the host loop, fewer git processes (B05)
+- Hypothesis: sessions serialize because `session.open` (git inspect: 4 hardened calls = 8 git
+  processes) and both turn checkpoints (4 calls = 8 processes, ~153 ms) ran on the single host
+  loop thread. Per-session timelines from transcript timestamps confirmed it: with 8 sessions the
+  first opened waited 1.6 s to spawn, the last 0.3 s.
+- Changes: (a) checkpoints run on detached worker threads, completion posted through a pipe the
+  loop polls; a session reaches a terminal state only after its after-turn checkpoint exists, and
+  a stop during the before-turn checkpoint prevents the agent from starting; (b) filter-driver
+  overrides computed once per Git operation sequence (thread-local), (c) inspect = `rev-parse
+  --show-toplevel` + one `status --porcelain=v2 --branch`.
+- Predicted: ≥3× on 8 concurrent sessions; checkpoint ≥35% cheaper.
+- Measured (quick profile, 5 reps; raw: bench/raw/910e7be-l0.csv vs b3a0612-seq-l0-B05.csv):
+
+| metric | before | after |
+|---|---|---|
+| checkpoint (single) | 153 ms | 95 ms |
+| B05 1 session open→done | 500 ms | 249 ms |
+| B05 8 sessions, capacity 8 | 4,294 ms | 981 ms |
+| B05 32 sessions, capacity 8 | 14,243 ms | 3,759 ms |
+| approve → turn done | 144 ms | 117 ms |
+| stop → cancelled | 149 ms | 122 ms |
+
+- Correctness: all suites pass under ASan+UBSan and under ThreadSanitizer (0 reports); the live
+  filter-driver attack regression still passes.
+- Remaining: session.open still runs inspect (~45 ms) synchronously; agent version probes
+  (8.7 ms fixture, 57 ms Claude) run on every spawn and should be cached by path+mtime.
+- Decision: **keep**. Statistics: quick-profile medians only (5 reps); the pre-registered
+  30-block randomized protocol of §6 has not been run, so these are engineering measurements, not
+  confirmatory results.

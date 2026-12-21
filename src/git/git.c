@@ -15,6 +15,7 @@ static const char *gitexe(void) {
     if (!git_path[0] && aa_which("git", NULL, git_path, sizeof git_path)) snprintf(git_path, sizeof git_path, "/usr/bin/git");
     return git_path;
 }
+void aa_git_prepare(void) { (void)gitexe(); }
 
 /* env: inherited plus extra entries (e.g. GIT_INDEX_FILE). Hooks and pagers are disabled so a
  * repository cannot run code through our read operations. */
@@ -26,9 +27,46 @@ static int run(const char *cwd, const char *const *args, const char *const *extr
  * no hooks, no fsmonitor, no pager, no external diff or textconv, attributes only from an empty
  * tree and /dev/null, and every configured filter driver replaced by a passthrough. */
 #define EMPTY_TREE "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+/* Filter-driver neutralisation. The override set is computed from `git config` and may be reused
+ * for the rest of one Git operation sequence on the same worktree (thread-local; see seq_begin):
+ * the query→exec window exists either way, so per-sequence reuse does not widen the hazard class. */
+typedef struct { char ov[32][200]; size_t nov; bool ok; char cwd[PATH_MAX]; } hardening;
+static _Thread_local hardening *tl_seq;
+static int compute_hardening(const char *cwd, hardening *hd) {
+    hd->nov = 0; hd->ok = false;
+    aa_buf drv = {0};
+    const char *q[] = { "config", "--null", "--name-only", "--get-regexp", "^filter\\.", NULL };
+    int qr = run_raw(cwd, q, NULL, &drv, 10000, false);
+    bool overflow = qr != 0 && qr != 1; /* 1 = no filters configured; anything else is unknown, so refuse */
+    char drvname[8][160]; size_t drvlen[8], ndrv = 0;
+    for (size_t off = 0; !overflow && off < drv.n; ) {
+        const char *name = drv.p + off; size_t len = strlen(name); off += len + 1;
+        const char *last = strrchr(name, '.');
+        if (!last) continue;
+        int base = (int)(last - name);
+        if (memchr(name, '=', (size_t)base)) { overflow = true; break; } /* not expressible as a -c key: refuse */
+        bool seen = false; /* one driver has several keys; override each driver once (exact name match) */
+        for (size_t k = 0; k < ndrv; k++) if (drvlen[k] == (size_t)base && !memcmp(drvname[k], name, (size_t)base)) seen = true;
+        if (seen) continue;
+        if (ndrv == 8 || base >= 160) { overflow = true; break; }
+        memcpy(drvname[ndrv], name, (size_t)base); drvlen[ndrv++] = (size_t)base;
+        if (len > 150 || hd->nov + 4 > 32) { overflow = true; break; } /* fail closed: never run with an unneutralized filter */
+        snprintf(hd->ov[hd->nov++], 200, "%.*s.clean=cat", base, name);
+        snprintf(hd->ov[hd->nov++], 200, "%.*s.smudge=cat", base, name);
+        snprintf(hd->ov[hd->nov++], 200, "%.*s.process=", base, name);
+        snprintf(hd->ov[hd->nov++], 200, "%.*s.required=false", base, name);
+    }
+    aa_buf_free(&drv);
+    hd->ok = !overflow;
+    snprintf(hd->cwd, sizeof hd->cwd, "%s", cwd);
+    return hd->ok ? 0 : -1;
+}
+static void seq_begin(hardening *hd, const char *cwd) { compute_hardening(cwd, hd); tl_seq = hd; }
+static void seq_end(void) { tl_seq = NULL; }
+
 static int run_raw(const char *cwd, const char *const *args, const char *const *extra_env, aa_buf *out, int timeout_ms, bool harden) {
     const char *argv[160]; size_t n = 0;
-    char ov[32][200]; size_t nov = 0;
+    hardening local;
     argv[n++] = gitexe();
     argv[n++] = "-c"; argv[n++] = "core.hooksPath=/dev/null";
     argv[n++] = "-c"; argv[n++] = "core.fsmonitor=false";
@@ -38,30 +76,9 @@ static int run_raw(const char *cwd, const char *const *args, const char *const *
     argv[n++] = "--no-pager";
     argv[n++] = "--attr-source=" EMPTY_TREE;
     if (harden) {
-        aa_buf drv = {0};
-        const char *q[] = { "config", "--null", "--name-only", "--get-regexp", "^filter\\.", NULL };
-        int qr = run_raw(cwd, q, NULL, &drv, 10000, false);
-        bool overflow = qr != 0 && qr != 1; /* 1 = no filters configured; anything else is unknown, so refuse */
-        char drvname[8][160]; size_t drvlen[8], ndrv = 0;
-        for (size_t off = 0; off < drv.n; ) {
-            const char *name = drv.p + off; size_t len = strlen(name); off += len + 1;
-            const char *last = strrchr(name, '.');
-            if (!last) continue;
-            int base = (int)(last - name);
-            if (memchr(name, '=', (size_t)base)) { overflow = true; break; } /* not expressible as a -c key: refuse */
-            bool seen = false; /* one driver has several keys; override each driver once (exact name match) */
-            for (size_t k = 0; k < ndrv; k++) if (drvlen[k] == (size_t)base && !memcmp(drvname[k], name, (size_t)base)) seen = true;
-            if (seen) continue;
-            if (ndrv == 8 || base >= 160) { overflow = true; break; }
-            memcpy(drvname[ndrv], name, (size_t)base); drvlen[ndrv++] = (size_t)base;
-            if (len > 150 || nov + 4 > 32) { overflow = true; break; } /* fail closed: never run with an unneutralized filter */
-            snprintf(ov[nov], 200, "%.*s.clean=cat", base, name); argv[n++] = "-c"; argv[n++] = ov[nov++];
-            snprintf(ov[nov], 200, "%.*s.smudge=cat", base, name); argv[n++] = "-c"; argv[n++] = ov[nov++];
-            snprintf(ov[nov], 200, "%.*s.process=", base, name); argv[n++] = "-c"; argv[n++] = ov[nov++];
-            snprintf(ov[nov], 200, "%.*s.required=false", base, name); argv[n++] = "-c"; argv[n++] = ov[nov++];
-        }
-        aa_buf_free(&drv);
-        if (overflow) { if (out) aa_buf_puts(out, "refusing to run git: too many or too long filter drivers configured"); return -1; }
+        hardening *hd = tl_seq && !strcmp(tl_seq->cwd, cwd) ? tl_seq : (compute_hardening(cwd, &local), &local);
+        if (!hd->ok) { if (out) aa_buf_puts(out, "refusing to run git: filter drivers could not be neutralised"); return -1; }
+        for (size_t k = 0; k < hd->nov; k++) { argv[n++] = "-c"; argv[n++] = hd->ov[k]; }
     }
     for (size_t i = 0; args[i]; i++) { if (n >= 158) return -1; argv[n++] = args[i]; }
     argv[n] = NULL;
@@ -103,17 +120,22 @@ int aa_git_inspect(const char *path, aa_repo *o) {
     memset(o, 0, sizeof *o);
     aa_buf b = {0};
     const char *a1[] = { "rev-parse", "--show-toplevel", NULL };
-    if (run(path, a1, NULL, &b, 10000) != 0) { aa_buf_free(&b); return 0; } /* not a repo: fine (F001) */
+    if (run_raw(path, a1, NULL, &b, 10000, false) != 0) { aa_buf_free(&b); return 0; } /* not a repo: fine (F001); rev-parse runs no filters */
     chomp(&b); o->is_git = true; snprintf(o->root, sizeof o->root, "%s", aa_buf_cstr(&b)); b.n = 0;
-    const char *a2[] = { "symbolic-ref", "--quiet", "--short", "HEAD", NULL };
-    if (run(path, a2, NULL, &b, 10000) == 0) { chomp(&b); snprintf(o->branch, sizeof o->branch, "%s", aa_buf_cstr(&b)); }
-    else snprintf(o->branch, sizeof o->branch, "(detached)");
-    b.n = 0;
-    const char *a3[] = { "rev-parse", "--verify", "--quiet", "HEAD", NULL };
-    if (run(path, a3, NULL, &b, 10000) == 0) { chomp(&b); snprintf(o->head, sizeof o->head, "%s", aa_buf_cstr(&b)); }
-    b.n = 0;
-    const char *a4[] = { "status", "--porcelain", "--untracked-files=normal", NULL };
-    if (run(path, a4, NULL, &b, 30000) == 0) o->dirty = b.n > 0;
+    snprintf(o->branch, sizeof o->branch, "(detached)");
+    /* one status call gives branch, HEAD and dirtiness */
+    const char *a2[] = { "status", "--porcelain=v2", "--branch", "--untracked-files=normal", NULL };
+    if (run(path, a2, NULL, &b, 30000) == 0) {
+        const char *p = aa_buf_cstr(&b);
+        while (*p) {
+            const char *e = strchr(p, '\n'); size_t ln = e ? (size_t)(e - p) : strlen(p);
+            if (ln > 14 && !strncmp(p, "# branch.oid ", 13)) { if (strncmp(p + 13, "(initial)", 9)) snprintf(o->head, sizeof o->head, "%.*s", (int)(ln - 13), p + 13); }
+            else if (ln > 15 && !strncmp(p, "# branch.head ", 14)) { if (strncmp(p + 14, "(detached)", 10)) snprintf(o->branch, sizeof o->branch, "%.*s", (int)(ln - 14), p + 14); }
+            else if (ln && p[0] != '#') o->dirty = true;
+            if (!e) break;
+            p = e + 1;
+        }
+    }
     aa_buf_free(&b);
     return 0;
 }
@@ -157,6 +179,7 @@ int aa_git_checkpoint(const char *wt, char sha[64]) {
     const char *env[] = { envidx, "GIT_AUTHOR_NAME=aer ai", "GIT_AUTHOR_EMAIL=checkpoint@aer.invalid",
                           "GIT_COMMITTER_NAME=aer ai", "GIT_COMMITTER_EMAIL=checkpoint@aer.invalid", NULL };
     aa_buf o = {0}; int r = -1;
+    hardening hd; seq_begin(&hd, wt); /* one filter query for the whole checkpoint */
     const char *add[] = { "add", "-A", "--", ".", NULL };
     const char *wtree[] = { "write-tree", NULL };
     if (run(wt, add, env, NULL, 120000) != 0) goto out;
@@ -172,6 +195,7 @@ int aa_git_checkpoint(const char *wt, char sha[64]) {
     const char *ur[] = { "update-ref", ref, sha, NULL };
     r = run(wt, ur, NULL, NULL, 30000) == 0 ? 0 : -1;
 out:
+    seq_end();
     unlink(idx);
     aa_buf_free(&o);
     return r;

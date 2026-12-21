@@ -5,6 +5,8 @@
 #include <fcntl.h>
 #include <limits.h>
 #include <poll.h>
+#include <pthread.h>
+#include <stdint.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -16,6 +18,7 @@
 #define MAX_LINE (8u << 20)      /* longest single agent output line kept; longer is split + flagged */
 #define READ_CHUNK 65536
 
+typedef struct bgjob bgjob;
 struct aa_host {
     char dir[PATH_MAX];
     aa_journal *j;
@@ -32,6 +35,7 @@ struct aa_host {
     bool replaying;
     char self_exe[PATH_MAX];
     aj **grave; size_t ngrave, gravecap; /* replaced values, freed between operations */
+    int bg_r, bg_w; int bg_out;          /* background Git jobs: completion pipe, outstanding count */
 };
 
 static const char *const CN[AC_COLL__COUNT] = { "projects", "sessions", "decisions", "notes", "schedules", "routes",
@@ -282,12 +286,25 @@ aa_host *aa_host_open(const char *dir, const aa_host_opts *o, const char **err) 
         aj_set_str(ev, "t", m);
         aa_host_event(h, "_host", ev);
     }
+    int pp[2];
+    if (pipe(pp)) { aa_host_close(h); *err = "cannot create the completion pipe"; return NULL; }
+    h->bg_r = pp[0]; h->bg_w = pp[1];
+    fcntl(h->bg_r, F_SETFD, FD_CLOEXEC); fcntl(h->bg_w, F_SETFD, FD_CLOEXEC); aa_set_nonblock(h->bg_r);
+    aa_git_prepare(); /* resolve the git path before any worker thread can race on it */
     recover(h);
     return h;
 }
 
 void aa_host_close(aa_host *h) {
     if (!h) return;
+    /* wait for background checkpoints (bounded by git timeouts); their results are discarded and
+     * the next open reconciles the affected sessions like any interrupted turn */
+    while (h->bg_out > 0 && h->bg_r > 0) {
+        struct pollfd q = { h->bg_r, POLLIN, 0 };
+        if (poll(&q, 1, 1000) < 0 && errno != EINTR) break;
+        bgjob *j; while (read(h->bg_r, &j, sizeof j) == (ssize_t)sizeof j) { free(j); h->bg_out--; }
+    }
+    if (h->bg_r > 0) { close(h->bg_r); close(h->bg_w); }
     for (size_t i = 0; i < h->nruns; i++) { aa_proc_close_fds(&h->runs[i]->proc); aa_buf_free(&h->runs[i]->line); free(h->runs[i]); }
     for (int c = 0; c < AC_COLL__COUNT; c++) { for (size_t i = 0; i < h->c[c].n; i++) aj_free(h->c[c].o[i].v); free(h->c[c].o); }
     aa_host_gc(h); free(h->grave);
@@ -513,6 +530,41 @@ int aa_host_start_run(aa_host *h, const char *sid, const char *prompt, aa_buf *e
     return 0;
 }
 
+/* ---------- background Git checkpoints ----------
+ * Checkpoints spawn several git processes (~150 ms); running them on the loop thread stalled every
+ * session and client (B05). A detached worker runs aa_git_checkpoint (reentrant: own buffers,
+ * posix_spawn) and posts the finished job through a pipe; the loop runs the continuation. */
+enum { BG_BEFORE, BG_AFTER };
+struct bgjob {
+    int kind; char sid[48]; char cwd[PATH_MAX]; int job; int rc; char sha[64];
+    aa_probe pr;                                   /* BG_BEFORE: probe result for the spawn */
+    int code; bool cancelled; bool pty;            /* BG_AFTER: how the agent ended */
+};
+static void *bg_main(void *arg) {
+    bgjob *j = arg;
+    j->rc = aa_git_checkpoint(j->cwd, j->sha);
+    return NULL;
+}
+static void *bg_thread(void *arg) { /* arg = {job, write fd} */
+    void **a = arg; bgjob *j = a[0]; int fd = (int)(intptr_t)a[1]; free(a);
+    bg_main(j);
+    ssize_t w; do w = write(fd, &j, sizeof j); while (w < 0 && errno == EINTR); /* pointer-sized: atomic */
+    return NULL;
+}
+static int bg_submit(aa_host *h, bgjob *j) {
+    void **a = malloc(2 * sizeof *a);
+    if (!a) return -1;
+    a[0] = j; a[1] = (void *)(intptr_t)h->bg_w;
+    pthread_t t; pthread_attr_t at; pthread_attr_init(&at); pthread_attr_setdetachstate(&at, PTHREAD_CREATE_DETACHED);
+    int r = pthread_create(&t, &at, bg_thread, a);
+    pthread_attr_destroy(&at);
+    if (r) { free(a); return -1; }
+    h->bg_out++;
+    return 0;
+}
+static int spawn_agent(aa_host *h, const char *sid, int job, aj *s, const aa_probe *prp);
+static void finish_tail(aa_host *h, const bgjob *j);
+
 static int spawn_run(aa_host *h, const char *sid, int job) {
     aj *s = sess_copy(h, sid);
     if (!s) return -1;
@@ -528,15 +580,24 @@ static int spawn_run(aa_host *h, const char *sid, int job) {
         aa_sched_finish(h->sched, job, false);
         aj_free(s); return -1;
     }
-    /* checkpoint before the turn (git only): enables revert-to-turn without touching history */
+    /* checkpoint before the turn (git only): enables revert-to-turn without touching history.
+     * Runs in the background; the agent starts when it completes (spawn_agent). */
     if (aj_bool(s, "git", false) && cwd) {
-        char sha[64];
-        if (!aa_git_checkpoint(cwd, sha)) {
-            aj *cps = aj_clone(aj_get(s, "checkpoints")); if (!cps || cps->t != AJ_ARR) { aj_free(cps); cps = aj_new(AJ_ARR); }
-            aj *cp = aj_new(AJ_OBJ); aj_set_num(cp, "attempt", aj_num(s, "attempt", 1)); aj_set_str(cp, "before", sha);
-            aj_push(cps, cp); aj_set(s, "checkpoints", cps);
+        bgjob *j = calloc(1, sizeof *j);
+        if (j) {
+            j->kind = BG_BEFORE; j->job = job; j->pr = pr;
+            snprintf(j->sid, sizeof j->sid, "%s", sid); snprintf(j->cwd, sizeof j->cwd, "%s", cwd);
+            if (bg_submit(h, j) == 0) { aj_free(s); return 0; }
+            free(j);
         }
     }
+    return spawn_agent(h, sid, job, s, &pr);
+}
+
+static int spawn_agent(aa_host *h, const char *sid, int job, aj *s, const aa_probe *prp) {
+    aa_probe pr = *prp;
+    const aa_profile *p = aa_profile_find(aj_str(s, "agent", "fixture"));
+    const char *cwd = aj_str(s, "cwd", NULL);
     const char *prompt = aj_str(s, "pending_prompt", "");
     aa_start stt = { .task = prompt, .model = aj_str(s, "model", NULL), .effort = aj_str(s, "effort", NULL),
                      .mode = (aa_mode)(aa_mode_parse(aj_str(s, "mode", "ask")) < 0 ? AM_ASK : aa_mode_parse(aj_str(s, "mode", "ask"))),
@@ -622,6 +683,8 @@ int aa_host_stop_run(aa_host *h, const char *sid) {
     if (!r) {
         /* a queued turn that never started is cancelled directly */
         aj *s = sess(h, sid);
+        /* starting: the before-turn checkpoint is still running; the continuation sees the cancel */
+        if (s && !strcmp(aj_str(s, "state", ""), "starting")) return aa_host_transition(h, sid, AA_EV_CANCEL);
         if (s && !strcmp(aj_str(s, "state", ""), "queued")) {
             for (size_t j = 0; j < h->njob; j++) if (!strcmp(h->job_sid[j], sid) && aa_sched_state(h->sched, (int)j) == SJ_READY) aa_sched_cancel(h->sched, (int)j);
             return aa_host_transition(h, sid, AA_EV_CANCEL);
@@ -649,46 +712,83 @@ static void finish_run(aa_host *h, aa_run *r) {
     /* flush a final unterminated line */
     if (r->line.n && r->prof->proto != AP_PTY) { sink_ctx k = { h, r }; aa_parse_line(r->prof->proto, r->line.p, r->line.n, ev_sink, &k); r->line.n = 0; }
     else if (r->line.n) feed(h, r, "", 0);
-    int code = aa_proc_exit_code(&r->proc);
-    aj *s = sess(h, r->sid);
-    bool result_ok = s && aj_bool(s, "result_ok", false) && !strcmp(aj_str(s, "state", ""), "completing");
-    aj *ev = aj_new(AJ_OBJ); aj_set_str(ev, "k", "exit"); aj_set_num(ev, "code", code);
-    aa_host_event(h, r->sid, ev);
-    aa_event e = r->cancel_requested ? (result_ok ? AA_EV_EXIT_OK : AA_EV_CANCEL_DONE)
-               : (code == 0 && (result_ok || r->prof->proto == AP_PTY)) ? AA_EV_EXIT_OK : AA_EV_EXIT_FAIL;
-    if (aa_host_transition(h, r->sid, e) && r->cancel_requested) aa_host_transition(h, r->sid, AA_EV_CANCEL_DONE);
-    /* after-turn checkpoint */
-    aj *sc = sess_copy(h, r->sid);
-    if (sc && aj_bool(sc, "git", false)) {
-        aj *cps = aj_get(sc, "checkpoints");
-        aj *last = cps && cps->len ? aj_at(cps, cps->len - 1) : NULL;
-        char sha[64];
-        if (last && !aj_get(last, "after") && !aa_git_checkpoint(aj_str(sc, "cwd", "."), sha)) { aj_set_str(last, "after", sha); sess_save(h, r->sid, sc); sc = NULL; }
-    }
-    aj_free(sc);
-    aa_sched_finish(h->sched, r->sched_job, e == AA_EV_EXIT_OK);
+    bgjob *j = calloc(1, sizeof *j);
+    bgjob local = { 0 };
+    bgjob *jj = j ? j : &local;
+    jj->kind = BG_AFTER; jj->job = r->sched_job; jj->code = aa_proc_exit_code(&r->proc);
+    jj->cancelled = r->cancel_requested; jj->pty = r->prof->proto == AP_PTY; jj->rc = -1;
+    snprintf(jj->sid, sizeof jj->sid, "%s", r->sid);
     aa_proc_close_fds(&r->proc);
-    r->done = true;
+    r->done = true; /* no longer polled; the outcome is applied once the after-turn checkpoint exists */
+    aj *sc = sess(h, r->sid);
+    aj *cps = sc ? aj_get(sc, "checkpoints") : NULL;
+    aj *last = cps && cps->len ? aj_at(cps, cps->len - 1) : NULL;
+    if (j && sc && aj_bool(sc, "git", false) && last && !aj_get(last, "after")) {
+        snprintf(j->cwd, sizeof j->cwd, "%s", aj_str(sc, "cwd", "."));
+        if (bg_submit(h, j) == 0) return;
+    }
+    finish_tail(h, jj);
+    if (j) free(j);
+}
+
+static void finish_tail(aa_host *h, const bgjob *j) {
+    const char *sid = j->sid;
+    if (j->rc == 0) { /* record the after-turn checkpoint */
+        aj *sc = sess_copy(h, sid);
+        aj *cps = sc ? aj_get(sc, "checkpoints") : NULL;
+        aj *last = cps && cps->len ? aj_at(cps, cps->len - 1) : NULL;
+        if (last && !aj_get(last, "after")) { aj_set_str(last, "after", j->sha); sess_save(h, sid, sc); sc = NULL; }
+        aj_free(sc);
+    }
+    aj *s = sess(h, sid);
+    bool result_ok = s && aj_bool(s, "result_ok", false) && !strcmp(aj_str(s, "state", ""), "completing");
+    aj *ev = aj_new(AJ_OBJ); aj_set_str(ev, "k", "exit"); aj_set_num(ev, "code", j->code);
+    aa_host_event(h, sid, ev);
+    aa_event e = j->cancelled ? (result_ok ? AA_EV_EXIT_OK : AA_EV_CANCEL_DONE)
+               : (j->code == 0 && (result_ok || j->pty)) ? AA_EV_EXIT_OK : AA_EV_EXIT_FAIL;
+    if (aa_host_transition(h, sid, e) && j->cancelled) aa_host_transition(h, sid, AA_EV_CANCEL_DONE);
+    aa_sched_finish(h->sched, j->job, e == AA_EV_EXIT_OK);
     /* deliver the next queued follow-up, unless the user stopped (Stop pauses the queue, F023) */
-    aj *s2 = sess_copy(h, r->sid);
+    aj *s2 = sess_copy(h, sid);
     if (s2) {
         aj *q = aj_get(s2, "queue");
-        if (q && q->len && !r->cancel_requested && !aj_bool(s2, "queue_paused", false)) {
+        if (q && q->len && !j->cancelled && !aj_bool(s2, "queue_paused", false)) {
             aj *first = aj_detach_at(q, 0);
-            char sid[48]; snprintf(sid, sizeof sid, "%s", r->sid);
             char *txt = strdup(first && first->s ? first->s : "");
             aj_free(first); sess_save(h, sid, s2);
             aa_buf err = {0}; aj *s3 = sess_copy(h, sid);
             if (s3) { aj_set_bool(s3, "resume_native", true); sess_save(h, sid, s3); }
             aa_host_start_run(h, sid, txt, &err); aa_buf_free(&err); free(txt);
         } else {
-            if (r->cancel_requested && q && q->len) aj_set_bool(s2, "queue_paused", true);
-            sess_save(h, r->sid, s2);
+            if (j->cancelled && q && q->len) aj_set_bool(s2, "queue_paused", true);
+            sess_save(h, sid, s2);
         }
     }
 }
 
+/* continuation of a background job, on the loop thread */
+static void bg_done(aa_host *h, bgjob *j) {
+    h->bg_out--;
+    if (j->kind == BG_AFTER) { finish_tail(h, j); free(j); return; }
+    aj *s = sess_copy(h, j->sid);
+    if (!s) { aa_sched_finish(h->sched, j->job, false); free(j); return; }
+    if (!strcmp(aj_str(s, "state", ""), "cancel_pending") || !strcmp(aj_str(s, "state", ""), "cancelled")) {
+        aj_free(s); /* stopped while the checkpoint ran: never start the agent */
+        aa_host_transition(h, j->sid, AA_EV_CANCEL_DONE);
+        aa_sched_finish(h->sched, j->job, false);
+        free(j); return;
+    }
+    if (j->rc == 0) {
+        aj *cps = aj_clone(aj_get(s, "checkpoints")); if (!cps || cps->t != AJ_ARR) { aj_free(cps); cps = aj_new(AJ_ARR); }
+        aj *cp = aj_new(AJ_OBJ); aj_set_num(cp, "attempt", aj_num(s, "attempt", 1)); aj_set_str(cp, "before", j->sha);
+        aj_push(cps, cp); aj_set(s, "checkpoints", cps);
+    }
+    spawn_agent(h, j->sid, j->job, s, &j->pr);
+    free(j);
+}
+
 bool aa_host_busy(const aa_host *h) {
+    if (h->bg_out) return true;
     for (size_t i = 0; i < h->nruns; i++) if (!h->runs[i]->done) return true;
     return aa_sched_count(h->sched, SJ_READY) > 0 || aa_sched_running(h->sched) > 0;
 }
@@ -716,6 +816,7 @@ int aa_host_pollfds(aa_host *h, struct pollfd *pf, int max, int *timeout_ms) {
     if (aa_timers_peek(&h->timers, &t)) { int64_t d = t.at - now; if (*timeout_ms < 0 || d < *timeout_ms) *timeout_ms = d < 0 ? 0 : (int)(d > 86400000 ? 86400000 : d); }
     for (size_t i = 0; i < h->nruns; i++) if (h->runs[i]->cancel_requested) { if (*timeout_ms < 0 || *timeout_ms > 50) *timeout_ms = 50; }
     int n = 0;
+    if (h->bg_out && n < max) { pf[n] = (struct pollfd){ h->bg_r, POLLIN, 0 }; g_who[n++] = NULL; }
     for (size_t i = 0; i < h->nruns && n + 2 <= max; i++) {
         aa_run *r = h->runs[i];
         if (r->proc.out >= 0) { pf[n] = (struct pollfd){ r->proc.out, POLLIN, 0 }; g_who[n++] = r; }
@@ -734,6 +835,7 @@ void aa_host_process(aa_host *h, struct pollfd *pf, int n) {
         for (int i = 0; i < n; i++) {
             if (!(pf[i].revents & (POLLIN | POLLHUP | POLLERR))) continue;
             aa_run *r = who[i];
+            if (!r) { bgjob *j; while (read(pf[i].fd, &j, sizeof j) == (ssize_t)sizeof j) bg_done(h, j); continue; }
             /* fairness: at most one chunk per fd per step, so one flooding agent cannot starve others */
             ssize_t m = read(pf[i].fd, buf, sizeof buf);
             if (m > 0) {
