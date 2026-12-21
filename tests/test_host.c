@@ -204,6 +204,10 @@ int main(void) {
         v = call(&ag, "schedule.create", q); CHECK(ok(v)); aj_free(v);
         { aa_coll *sc = aa_host_coll(H, AC_COLL_SCHEDULES); CHECK(sc->n > 0 && !strcmp(aj_str(sc->o[sc->n - 1].v, "max_mode", ""), "plan")); }
         v = call(&ag, "decision.resolve", "{\"decision_id\":\"x\",\"allow\":true}"); CHECK(!ok(v)); aj_free(v);
+        snprintf(q, sizeof q, "{\"session_id\":\"%s\",\"parent_session_id\":\"%s\"}", a2, a1);
+        v = call(&ag, "session.set_parent", q); CHECK(!ok(v)); aj_free(v); /* cannot adopt an unrelated session */
+        snprintf(q, sizeof q, "{\"session_id\":\"%s\",\"parent_session_id\":\"\"}", a1);
+        v = call(&ag, "session.set_parent", q); CHECK_STR(errcode(v), "permission_denied"); aj_free(v);
     }
 
     /* 9. all 36 Diri-compatible MCP names exist and have schemas */

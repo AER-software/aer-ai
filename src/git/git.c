@@ -48,7 +48,7 @@ static int run_raw(const char *cwd, const char *const *args, const char *const *
             if (!last) continue;
             int base = (int)(last - name);
             bool seen = false; /* one driver has several keys; override each driver once */
-            for (size_t k = 0; k < nov; k += 4) if (!strncmp(ov[k], name, (size_t)base) && ov[k][base] == '.') seen = true;
+            for (size_t k = 0; k < nov; k += 4) if (!strncmp(ov[k], name, (size_t)base) && !strncmp(ov[k] + base, ".clean=", 7)) seen = true; /* whole driver name */
             if (seen) continue;
             if (len > 150 || nov + 4 > 32) { overflow = true; break; } /* fail closed: never run with an unneutralized filter */
             snprintf(ov[nov], 200, "%.*s.clean=cat", base, name); argv[n++] = "-c"; argv[n++] = ov[nov++];

@@ -510,6 +510,10 @@ CMD(c_set_parent) {
     const char *np = aj_str(a, "parent_session_id", NULL);
     aj *s = sid ? visible_session(h, c, sid) : NULL;
     if (!s || !np) FAIL(E_INVALID, "session_id and parent_session_id are required");
+    if (c && c->session_id) { /* agents rearrange only their own subtree, and never detach themselves from their parent */
+        if (!strcmp(sid, c->session_id)) FAIL(E_DENIED, "an agent cannot change its own parent");
+        if (!cmd_agent_controls(h, c, sid) || (*np && !cmd_agent_controls(h, c, np))) FAIL(E_NOT_FOUND, "session not found");
+    }
     if (*np) {
         if (!visible_session(h, c, np)) FAIL(E_NOT_FOUND, "parent not found");
         for (const char *x = np; x && *x; ) { /* reject cyclic ancestry */
