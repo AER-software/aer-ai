@@ -1,0 +1,234 @@
+/* Contract tests: JSON, state machine, journal recovery, scheduler, cron/DST, decisions. */
+#include "t.h"
+#include "core/json.h"
+#include "core/fsm.h"
+#include "store/journal.h"
+#include "sched/sched.h"
+#include "sched/cron.h"
+#include "policy/decision.h"
+#include <stdlib.h>
+#include <unistd.h>
+#include <fcntl.h>
+#include <sys/stat.h>
+
+static void t_json(void) {
+    const char *err;
+    const char *src = "{\"a\":[1,2.5,\"x\\u00e9\\ud83d\\ude00\"],\"b\":{\"c\":true,\"d\":null},\"e\":\"q\\\"\\n\"}";
+    aj *v = aj_parse(src, strlen(src), &err);
+    CHECK(v != NULL);
+    CHECK(aj_get(v, "a")->len == 3);
+    CHECK(aj_at(aj_get(v, "a"), 1)->num == 2.5);
+    CHECK_STR(aj_at(aj_get(v, "a"), 2)->s, "x\xc3\xa9\xf0\x9f\x98\x80");
+    CHECK(aj_bool(aj_get(v, "b"), "c", false));
+    aa_buf b = {0}; aa_jw w; jw_init(&w, &b); jw_value(&w, v);
+    CHECK_STR(aa_buf_cstr(&b), "{\"a\":[1,2.5,\"x\xc3\xa9\xf0\x9f\x98\x80\"],\"b\":{\"c\":true,\"d\":null},\"e\":\"q\\\"\\n\"}");
+    aa_buf_free(&b); aj_free(v);
+    /* hostile inputs */
+    const char *bad[] = { "{", "[1,]", "{\"a\" 1}", "\"\\x\"", "01x", "[1] 2", "\"a\001\"", "nul", "1e999" };
+    for (size_t i = 0; i < sizeof bad / sizeof *bad; i++) { v = aj_parse(bad[i], strlen(bad[i]), &err); CHECK(v == NULL && err); }
+    char deep[200]; memset(deep, '[', 100); memset(deep + 100, ']', 100);
+    CHECK(aj_parse(deep, 200, &err) == NULL);
+    /* writer replaces invalid UTF-8 so output stays valid JSON */
+    aa_buf o = {0}; aa_json_escape(&o, "a\xff\xc3", 3);
+    CHECK_STR(aa_buf_cstr(&o), "\"a\\ufffd\\ufffd\"");
+    aa_buf_free(&o);
+}
+
+static void t_fsm(void) {
+    CHECK(aa_fsm_next(AA_ST_QUEUED, AA_EV_START) == AA_ST_STARTING);
+    CHECK(aa_fsm_next(AA_ST_STARTING, AA_EV_SPAWNED) == AA_ST_RUNNING);
+    CHECK(aa_fsm_next(AA_ST_RUNNING, AA_EV_ASK_APPROVAL) == AA_ST_WAIT_APPROVAL);
+    CHECK(aa_fsm_next(AA_ST_WAIT_APPROVAL, AA_EV_RESOLVED) == AA_ST_RUNNING);
+    CHECK(aa_fsm_next(AA_ST_RUNNING, AA_EV_HOST_CRASH) == AA_ST_UNCERTAIN);
+    CHECK(aa_fsm_next(AA_ST_UNCERTAIN, AA_EV_RECONCILED_FAIL) == AA_ST_FAILED);
+    CHECK(aa_fsm_next(AA_ST_CANCEL_PENDING, AA_EV_CANCEL_DONE) == AA_ST_CANCELLED);
+    /* terminal states accept nothing */
+    for (int e = 0; e < AA_EV__COUNT; e++) {
+        CHECK(aa_fsm_next(AA_ST_SUCCEEDED, (aa_event)e) == AA_ST_INVALID);
+        CHECK(aa_fsm_next(AA_ST_CANCELLED, (aa_event)e) == AA_ST_INVALID);
+    }
+    /* forbidden: a queued job cannot ask for approval; a pause never ends in success directly via resume */
+    CHECK(aa_fsm_next(AA_ST_QUEUED, AA_EV_ASK_APPROVAL) == AA_ST_INVALID);
+    CHECK(aa_fsm_next(AA_ST_PAUSED, AA_EV_RESOLVED) == AA_ST_INVALID);
+    /* every non-terminal state can be cancelled or reaches a terminal by cancel/crash/reconcile */
+    for (int s = 0; s < AA_ST__COUNT; s++) {
+        if (aa_state_terminal((aa_state)s)) continue;
+        bool ok = aa_fsm_next((aa_state)s, AA_EV_CANCEL) != AA_ST_INVALID || aa_fsm_next((aa_state)s, AA_EV_RECONCILED_FAIL) != AA_ST_INVALID;
+        CHECK(ok);
+    }
+    for (int s = 0; s < AA_ST__COUNT; s++) CHECK(aa_state_parse(aa_state_name((aa_state)s)) == s);
+}
+
+static int n_recs; static char last[64]; static int snap_seen;
+static int rec_cb(void *c, uint64_t seq, const char *p, size_t n) { (void)c; (void)seq; n_recs++; snprintf(last, sizeof last, "%.*s", (int)n, p); return 0; }
+static int snap_cb(void *c, uint64_t seq, const char *p, size_t n) { (void)c; (void)n; snap_seen = (int)seq; snprintf(last, sizeof last, "snap:%s", p); return 0; }
+
+static void t_journal(void) {
+    char dir[] = "/tmp/aa_jt_XXXXXX"; CHECK(mkdtemp(dir) != NULL);
+    const char *err;
+    aa_journal *j = aa_journal_open(dir, true, &err);
+    CHECK(j != NULL);
+    CHECK(aa_journal_replay(j, snap_cb, rec_cb, NULL) == 0);
+    uint64_t seq;
+    for (int i = 0; i < 5; i++) { char b[32]; int k = snprintf(b, sizeof b, "{\"i\":%d}", i); CHECK(aa_journal_append(j, b, (size_t)k, &seq) == 0); }
+    CHECK(seq == 5);
+    /* torn write at every boundary of a 6th record: never acknowledged, never replayed */
+    for (long cut = 0; cut < 28; cut += 3) {
+        aa_journal_inject_tear(j, cut);
+        CHECK(aa_journal_append(j, "{\"torn\":1}", 10, NULL) != 0);
+        aa_journal_close(j);
+        j = aa_journal_open(dir, true, &err);
+        n_recs = 0;
+        CHECK(aa_journal_replay(j, snap_cb, rec_cb, NULL) == 0);
+        CHECK(n_recs == 5);
+        CHECK_STR(last, "{\"i\":4}");
+        CHECK(aa_journal_quarantined(j) == (uint64_t)cut);
+    }
+    /* recovery is idempotent */
+    aa_journal_close(j); j = aa_journal_open(dir, true, &err); n_recs = 0;
+    CHECK(aa_journal_replay(j, snap_cb, rec_cb, NULL) == 0 && n_recs == 5 && aa_journal_quarantined(j) == 0);
+    /* corrupt a byte in record 3 -> records 1..2 survive, rest quarantined */
+    aa_journal_close(j);
+    char path[256]; snprintf(path, sizeof path, "%s/journal.aaj", dir);
+    int fd = open(path, O_RDWR); off_t off = 2 * (20 + 7) + 22; char x = 'Z'; CHECK(pwrite(fd, &x, 1, off) == 1); close(fd);
+    j = aa_journal_open(dir, true, &err); n_recs = 0;
+    CHECK(aa_journal_replay(j, snap_cb, rec_cb, NULL) == 0);
+    CHECK(n_recs == 2 && aa_journal_last_seq(j) == 2);
+    CHECK(aa_journal_quarantined(j) > 0);
+    /* checkpoint then suffix */
+    CHECK(aa_journal_append(j, "{\"i\":9}", 7, &seq) == 0 && seq == 3);
+    CHECK(aa_journal_checkpoint(j, "S", 1) == 0);
+    CHECK(aa_journal_append(j, "{\"i\":10}", 8, &seq) == 0 && seq == 4);
+    aa_journal_close(j); j = aa_journal_open(dir, true, &err); n_recs = 0; snap_seen = 0;
+    CHECK(aa_journal_replay(j, snap_cb, rec_cb, NULL) == 0);
+    CHECK(snap_seen == 3 && n_recs == 1 && aa_journal_last_seq(j) == 4);
+    aa_journal_close(j);
+    char cmd[300]; snprintf(cmd, sizeof cmd, "rm -rf %s", dir); CHECK(system(cmd) == 0);
+}
+
+static void t_sched(void) {
+    /* F042: four slots, twenty tasks -> 4 running, 16 queued, no ids dropped */
+    aa_sched *s = aa_sched_new(4, 1000);
+    for (int i = 0; i < 20; i++) CHECK(aa_sched_add(s, 0, i, NULL, 0, true) == i);
+    int out[32]; size_t k = aa_sched_dispatch(s, out, 32);
+    CHECK(k == 4 && aa_sched_count(s, SJ_READY) == 16);
+    CHECK(out[0] == 0 && out[3] == 3); /* FIFO among equal priority */
+    CHECK(aa_sched_check(s) == NULL);
+    aa_sched_set_capacity(s, 20);
+    CHECK(aa_sched_dispatch(s, out, 32) == 16 && aa_sched_running(s) == 20);
+    aa_sched_free(s);
+    /* F045: failure blocks fail-fast dependents; independent branch finishes; waiting parent frees slot */
+    s = aa_sched_new(1, 1000);
+    int a = aa_sched_add(s, 0, 0, NULL, 0, true);
+    int b = aa_sched_add(s, 0, 0, &a, 1, true);
+    int c = aa_sched_add(s, 0, 0, &b, 1, true);
+    int d = aa_sched_add(s, 0, 0, &a, 1, false);  /* independent: runs even if a fails */
+    int e = aa_sched_add(s, 0, 0, NULL, 0, true);
+    CHECK(aa_sched_dispatch(s, out, 8) == 1 && out[0] == a);
+    CHECK(aa_sched_wait(s, a) == 0);                  /* parent waits -> slot freed */
+    CHECK(aa_sched_dispatch(s, out, 8) == 1 && out[0] == e);
+    CHECK(aa_sched_finish(s, e, true) == 0);
+    CHECK(aa_sched_unwait(s, a, 5) == 0);
+    CHECK(aa_sched_dispatch(s, out, 8) == 1 && out[0] == a);
+    CHECK(aa_sched_finish(s, a, false) == 0);
+    CHECK(aa_sched_state(s, b) == SJ_SKIPPED && aa_sched_state(s, c) == SJ_SKIPPED);
+    CHECK(aa_sched_state(s, d) == SJ_READY);
+    CHECK(aa_sched_check(s) == NULL);
+    /* cycles are rejected */
+    int x = aa_sched_add(s, 0, 0, NULL, 0, true), y = aa_sched_add(s, 0, 0, &x, 1, true);
+    CHECK(aa_sched_add_dep(s, x, y) == -1);
+    CHECK(aa_sched_add_dep(s, x, x) == -1);
+    aa_sched_free(s);
+    /* aging: an old low-priority job eventually beats new high-priority ones */
+    s = aa_sched_new(1, 1000); /* +1 priority per second waited */
+    int old = aa_sched_add(s, 0, 0, NULL, 0, true);
+    int young = aa_sched_add(s, 2, 3000, NULL, 0, true); /* arrives 3 s later with +2 */
+    CHECK(aa_sched_dispatch(s, out, 1) == 1 && out[0] == old);
+    (void)young;
+    aa_sched_free(s);
+    aa_timers t = {0};
+    int64_t ats[] = { 50, 10, 30, 10, 20 };
+    for (int i = 0; i < 5; i++) aa_timers_push(&t, ats[i], (uint64_t)i, 0);
+    aa_timer tm; int64_t prev = -1; int cnt = 0;
+    while (aa_timers_pop(&t, &tm)) { CHECK(tm.at >= prev); prev = tm.at; cnt++; }
+    CHECK(cnt == 5);
+    aa_timers_free(&t);
+}
+
+static void t_cron(void) {
+    aa_spec sp; const char *err;
+    const char *Z = "Europe/Bucharest";
+    /* 2026-03-27 00:00 UTC (Fri). DST starts in Bucharest 2026-03-29 03:00 -> 04:00. */
+    int64_t now = 1774569600000LL;
+    CHECK(aa_spec_parse("every weekday at 09:00", now, Z, &sp, &err) == 0);
+    int64_t f = aa_spec_next(&sp, now, Z);
+    char buf[64]; aa_fmt_time(f, Z, buf, sizeof buf);
+    CHECK_STR(buf, "2026-03-27 09:00 EET");
+    f = aa_spec_next(&sp, f, Z); aa_fmt_time(f, Z, buf, sizeof buf);
+    CHECK_STR(buf, "2026-03-30 09:00 EEST"); /* skips the weekend, crosses DST */
+    /* gap: 03:30 on 2026-03-29 does not exist -> skipped */
+    CHECK(aa_spec_parse("30 3 * * *", now, Z, &sp, &err) == 0);
+    int64_t a1 = aa_spec_next(&sp, now, Z), a2 = aa_spec_next(&sp, a1, Z), a3 = aa_spec_next(&sp, a2, Z);
+    aa_fmt_time(a2, Z, buf, sizeof buf); CHECK_STR(buf, "2026-03-28 03:30 EET");
+    aa_fmt_time(a3, Z, buf, sizeof buf); CHECK_STR(buf, "2026-03-30 03:30 EEST");
+    /* fall-back 2026-10-25 04:00 -> 03:00: 03:30 repeats; fires once */
+    int64_t oct = 1792800000000LL; /* 2026-10-24 00:00 UTC */
+    a1 = aa_spec_next(&sp, oct, Z); a2 = aa_spec_next(&sp, a1, Z); a3 = aa_spec_next(&sp, a2, Z);
+    aa_fmt_time(a2, Z, buf, sizeof buf); CHECK_STR(buf, "2026-10-25 03:30 EEST");
+    CHECK(a3 - a2 == 25LL * 3600 * 1000); /* next day's 03:30 EET, the repeat was not fired */
+    CHECK(aa_spec_parse("every 5 minutes", now, Z, &sp, &err) == 0);
+    CHECK(aa_spec_next(&sp, now, Z) == now + 300000);
+    CHECK(aa_spec_parse("in 30 minutes", now, Z, &sp, &err) == 0 && aa_spec_next(&sp, now, Z) == now + 1800000);
+    CHECK(aa_spec_parse("every monday and friday at 7:15 pm", now, Z, &sp, &err) == 0);
+    f = aa_spec_next(&sp, now, Z); aa_fmt_time(f, Z, buf, sizeof buf); CHECK_STR(buf, "2026-03-27 19:15 EET");
+    /* ambiguity / garbage is a question, not a guess */
+    CHECK(aa_spec_parse("every day", now, Z, &sp, &err) == -1 && strstr(err, "what time"));
+    CHECK(aa_spec_parse("sometimes", now, Z, &sp, &err) == -1);
+    CHECK(aa_spec_parse("61 * * * *", now, Z, &sp, &err) == -1);
+    CHECK(aa_spec_parse("every day at 9:00", now, "Mars/Olympus", &sp, &err) == -1);
+}
+
+static void t_decision(void) {
+    aa_decision d;
+    aa_dec_init(&d, "dec1", "exec:make test", "local", "user", "/p", 7, "abc", 1000, 0, false);
+    CHECK(d.expires_ms == 1000 + AA_DEFAULT_DECISION_TTL_MS);
+    uint32_t rev = d.revision;
+    /* two clients race: one wins, the other is told it was already resolved */
+    CHECK(aa_dec_resolve(&d, AD_DENIED, rev, "phone", "not now", 2000) == AD_OK);
+    CHECK(aa_dec_resolve(&d, AD_ALLOWED, rev, "desktop", "", 2001) == AD_E_RESOLVED);
+    CHECK(d.st == AD_DENIED);
+    CHECK(aa_dec_use(&d, "exec:make test", "local", "user", "/p", 7, "abc", 2002) == AD_E_NOT_ALLOWED);
+    /* allow once: binding must match, consumed once */
+    aa_dec_init(&d, "dec2", "exec:make test", "local", "user", "/p", 7, "abc", 1000, 0, false);
+    CHECK(aa_dec_resolve(&d, AD_ALLOWED, d.revision + 1, "x", "", 1100) == AD_E_STALE);
+    CHECK(aa_dec_resolve(&d, AD_ALLOWED, d.revision, "x", "", 1100) == AD_OK);
+    CHECK(aa_dec_use(&d, "exec:make test", "local", "user", "/p", 8, "abc", 1200) == AD_E_STALE);
+    CHECK(aa_dec_use(&d, "exec:make test", "local", "user", "/p", 7, "abd", 1200) == AD_E_MISMATCH);
+    CHECK(aa_dec_use(&d, "exec:make test", "local", "user", "/p", 7, "abc", 1200) == AD_OK);
+    CHECK(aa_dec_use(&d, "exec:make test", "local", "user", "/p", 7, "abc", 1201) == AD_E_NOT_ALLOWED);
+    /* expiry denies */
+    aa_dec_init(&d, "dec3", "exec:x", "h", "u", "/p", 1, "d", 0, 10, false);
+    CHECK(aa_dec_resolve(&d, AD_ALLOWED, d.revision, "late", "", 10) == AD_E_EXPIRED && d.st == AD_EXPIRED);
+    /* grants */
+    aa_grant g; aa_dec_init(&d, "dec4", "exec:npm test", "h", "u", "/p", 1, "d", 0, 0, false);
+    aa_dec_resolve(&d, AD_ALLOWED, d.revision, "c", "", 1);
+    CHECK(aa_grant_from(&d, "exec:npm", 0, &g) == AD_OK);
+    CHECK(aa_grant_from(&d, "exec:rm", 0, &g) == AD_E_ARG); /* may only narrow */
+    aa_grant_from(&d, "exec:npm", 0, &g);
+    CHECK(aa_grant_covers(&g, "exec:npm run lint", "h", "/p", 5));
+    CHECK(!aa_grant_covers(&g, "exec:npm run lint", "other", "/p", 5));
+    aa_grant parent = { .op_prefix = "exec:npm run", .host = "", .project = "/p" }, out;
+    CHECK(aa_grant_intersect(&g, &parent, &out) && !strcmp(out.op_prefix, "exec:npm run") && !strcmp(out.host, "h"));
+    aa_grant other = { .op_prefix = "exec:git" };
+    CHECK(!aa_grant_intersect(&g, &other, &out));
+    const char *rm[] = { "rm", "-rf", "x", NULL }, *fp[] = { "git", "push", "--force", NULL }, *ok[] = { "git", "status", NULL };
+    CHECK(aa_op_destructive(rm) && aa_op_destructive(fp) && !aa_op_destructive(ok));
+    aa_dec_init(&d, "dec5", "exec:rm -rf x", "h", "u", "/p", 1, "d", 0, 0, true);
+    aa_dec_resolve(&d, AD_ALLOWED, d.revision, "c", "", 1);
+    CHECK(aa_grant_from(&d, "exec:rm", 0, &g) == AD_E_PERSIST_DESTRUCTIVE);
+}
+
+int main(void) {
+    t_json(); t_fsm(); t_journal(); t_sched(); t_cron(); t_decision();
+    return T_DONE();
+}
