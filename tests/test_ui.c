@@ -161,5 +161,18 @@ int main(void) {
     char *o = NULL; aer_ai_call(cl, "host.stop", "{}", 10, &o); aer_ai_free(o);
     aer_ai_disconnect(cl);
     snprintf(cmd, sizeof cmd, "rm -rf '%s'", root); (void)system(cmd);
+    { /* scanned pairing links only fill the form; malformed or injected ones are refused */
+        aa_ui *r = aa_ui_new_remote("", "", true, true, true, NULL, NULL);
+        CHECK(r != NULL);
+        CHECK(aa_ui_pair_link(r, "aerai://pair?h=100.64.1.2:8765&c=ABCDE-FGHJK"));
+        char d[2048]; aa_ui_describe(r, d, sizeof d);
+        CHECK(strstr(d, "100.64.1.2:8765 ABCDE-FGHJK") != NULL);
+        CHECK(aa_ui_pair_link(r, "aerai://pair?c=ABCDE-FGHJK&h=%5Bfd7a%3A115c%3Aa1e0%3A%3A1%5D%3A8765"));
+        CHECK(!aa_ui_pair_link(r, "aerai://pair?h=evil.com/x&c=A"));
+        CHECK(!aa_ui_pair_link(r, "aerai://pair?h=1.2.3.4:1%20rm&c=A"));
+        CHECK(!aa_ui_pair_link(r, "aerai://pair?h=1.2.3.4:1"));
+        CHECK(!aa_ui_pair_link(r, "https://pair?h=1.2.3.4:1&c=A"));
+        aa_ui_free(r);
+    }
     return T_DONE();
 }

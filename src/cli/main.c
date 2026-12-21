@@ -4,6 +4,7 @@
 #include "aer_ai/aer_ai.h"
 #include "api/cmd.h"
 #include "core/json.h"
+#include "core/qr.h"
 #include "host/host.h"
 #include "host/server.h"
 #include "remote/remote.h"
@@ -73,7 +74,23 @@ typedef struct { aj *o; } A;
 static A args_new(void) { return (A){ aj_new(AJ_OBJ) }; }
 static char *args_take(A *a) { char *s = aj_dump(a->o); aj_free(a->o); a->o = NULL; return s; }
 
+/* QR in the terminal: two modules per character cell with explicit black/white colours, so it scans
+ * on dark and light terminal themes alike; 4-module quiet zone. */
+static void print_qr(const char *text) {
+    aa_qr q;
+    if (!isatty(1) || !aa_qr_encode(text, strlen(text), &q)) return;
+    int s = q.size, z = 4;
+    for (int y = -z; y < s + z; y += 2) {
+        printf("  ");
+        for (int x = -z; x < s + z; x++) {
+            int t = y >= 0 && y < s && x >= 0 && x < s && q.m[y][x], b = y + 1 >= 0 && y + 1 < s && x >= 0 && x < s && q.m[y + 1][x];
+            printf("\033[%d;%dm\xE2\x96\x80", t ? 30 : 97, b ? 40 : 107);
+        }
+        printf("\033[0m\n");
+    }
+}
 static void h_pair(const aj *r) {
+    if (*aj_str(r, "pair_link", "")) { print_qr(aj_str(r, "pair_link", "")); printf("Scan with the phone's camera to open aer ai, or type the code.\n"); }
     printf("Pairing code: %s  (works once, for 10 minutes)\n", aj_str(r, "code", ""));
     const char *url = aj_str(r, "url", "");
     if (*url) printf("On the phone or tablet, open %s or the aer ai app, and enter the code.\n", url);

@@ -4,6 +4,7 @@
 #include "aer_ai/aer_ai.h"
 #include "core/json.h"
 #include "policy/decision.h"
+#include <ctype.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -544,7 +545,7 @@ static void pair_view(aa_ui *u, aa_canvas *cv, double x, double y, double w, dou
         "1. On the computer, start the host for devices on its Tailscale address:\n"
         "   aer-ai host serve --listen 100.x.y.z:8765\n"
         "2. Then run: aer-ai devices pair\n"
-        "3. Type the address and the code below, e.g. 100.101.102.103:8765 ABCDE-FGHIJ\n\n"
+        "3. Scan the QR code it shows with the camera, or type the address and the code below, e.g. 100.101.102.103:8765 ABCDE-FGHIJ\n\n"
         "Codes work once, for 10 minutes. The token stays in this device's keychain; remove the device on the computer with aer-ai devices revoke.";
     yy += wrap(cv, x + pad, yy, iw, steps, strlen(steps), AA_FONT_UI, u->th.muted, true) + 16;
     composer(u, cv, x + pad, yy, iw, cv->line * 2 + 24, "Address and code");
@@ -730,12 +731,40 @@ bool aa_ui_text(aa_ui *u, const char *t) {
     return true;
 }
 bool aa_ui_input_focused(const aa_ui *u) { return u->input_focus; }
+static bool link_param(const char *q, const char *key, char *out, size_t cap) {
+    size_t kl = strlen(key), n = 0;
+    for (const char *p = q; p && *p; p = strchr(p, '&') ? strchr(p, '&') + 1 : NULL) {
+        if (strncmp(p, key, kl) || p[kl] != '=') continue;
+        for (const char *s = p + kl + 1; *s && *s != '&'; s++) {
+            int c = (unsigned char)*s;
+            if (c == '%' && isxdigit((unsigned char)s[1]) && isxdigit((unsigned char)s[2])) { char hx[3] = { s[1], s[2], 0 }; c = (int)strtol(hx, NULL, 16); s += 2; }
+            if (!(isalnum(c) || c == '.' || c == ':' || c == '[' || c == ']' || c == '-')) return false; /* addresses and codes only */
+            if (n + 1 >= cap) return false;
+            out[n++] = (char)c;
+        }
+        out[n] = 0;
+        return n > 0;
+    }
+    return false;
+}
+bool aa_ui_pair_link(aa_ui *u, const char *link) {
+    static const char pre[] = "aerai://pair?";
+    char h[160], c[32];
+    if (!u->remote || !link || strncmp(link, pre, sizeof pre - 1)) return false;
+    if (!link_param(link + sizeof pre - 1, "h", h, sizeof h) || !link_param(link + sizeof pre - 1, "c", c, sizeof c)) return false;
+    u->view = V_PAIR;
+    int n = snprintf(u->input, sizeof u->input, "%s %s", h, c);
+    u->in_len = u->caret = n > 0 ? (size_t)n : 0;
+    snprintf(u->status, sizeof u->status, "Check that %s is your computer, then tap Pair.", h);
+    return true;
+}
 void aa_ui_set_window_controls(aa_ui *u, bool on) { u->wm = on; }
 int aa_ui_take_wm_action(aa_ui *u) { int a = u->wm_action; u->wm_action = AA_WM_NONE; return a; }
 bool aa_ui_is_drag_area(aa_ui *u, double x, double y) { return y < 36 && u->view != V_PAIR && hit_at(u, x, y) < 0; }
 size_t aa_ui_describe(aa_ui *u, char *out, size_t n) {
     size_t k = 0;
     #define AP(...) do { int w_ = snprintf(out + k, n > k ? n - k : 0, __VA_ARGS__); if (w_ > 0) k += (size_t)w_; if (k >= n) k = n ? n - 1 : 0; } while (0)
+    if (u->view == V_PAIR) AP("Pair with a computer. Field: %.*s. ", (int)u->in_len, u->input);
     AP("%d sessions, %d need you. ", u->nss, u->nds);
     sess_t *s = sel_sess(u);
     if (s) AP("Selected: %s, %s, %s. ", s->title, s->agent, state_label(s->state));

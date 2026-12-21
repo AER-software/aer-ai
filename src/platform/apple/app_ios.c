@@ -197,6 +197,15 @@ static BOOL did_finish(id self, SEL _c, id app, id opts) {
     if (!g_watching) { g_watching = true; pthread_t th; pthread_create(&th, NULL, watch_thread, &g_watch); pthread_detach(th); }
     return YES;
 }
+/* aerai://pair links (from scanning the host's QR with the camera) only fill the form */
+static BOOL open_url(id self, SEL _c, id app, id url, id opts) {
+    (void)self; (void)_c; (void)app; (void)opts;
+    id str = MSG(id (*)(id, SEL), url, S("absoluteString"));
+    const char *u = str ? MSG(const char *(*)(id, SEL), str, S("UTF8String")) : NULL;
+    if (!u || !aa_ui_pair_link(g_ui, u)) return NO;
+    MSG(void (*)(id, SEL), g_view, S("setNeedsDisplay"));
+    return YES;
+}
 static id g_win_keep;
 static void set_window(id self, SEL _c, id w) { (void)self; (void)_c; g_win_keep = w; }
 
@@ -226,6 +235,7 @@ int main(int argc, char *argv[]) {
     Class del = objc_allocateClassPair((Class)objc_getClass("UIResponder"), "AAAppDelegate", 0);
     class_addMethod(del, S("application:didFinishLaunchingWithOptions:"), (IMP)did_finish, "c@:@@");
     class_addMethod(del, S("setAaWindow:"), (IMP)set_window, "v@:@");
+    class_addMethod(del, S("application:openURL:options:"), (IMP)open_url, "c@:@@@");
     class_addProtocol(del, objc_getProtocol("UIApplicationDelegate"));
     objc_registerClassPair(del);
 

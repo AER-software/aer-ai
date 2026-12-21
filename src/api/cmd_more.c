@@ -1035,7 +1035,10 @@ CMD(c_device_pair_code) {
     char code[16]; aa_remote_new_code(h, aj_str(a, "name", ""), sc, code);
     jw_kstr(w, "code", code); jw_kint(w, "expires_in_ms", 600000); jw_kstr(w, "scopes", sc);
     const char *ad = aa_remote_addr();
-    if (*ad) { char u[200]; snprintf(u, sizeof u, "http://%s/", ad); jw_kstr(w, "url", u); }
+    if (*ad) {
+        char u[200]; snprintf(u, sizeof u, "http://%s/", ad); jw_kstr(w, "url", u);
+        snprintf(u, sizeof u, "aerai://pair?h=%s&c=%s", ad, code); jw_kstr(w, "pair_link", u); /* shown as a QR code */
+    }
     return 0;
 }
 CMD(c_device_list) {
