@@ -1,0 +1,107 @@
+ID,Workstream,Status,Platform,Test ID,Evidence path,Verified revision,Gap or notes
+F001,01 First session and native shell,partial,macOS arm64; Linux aarch64 (container),,,,project.open / project.clone exist; offline non-Git folder flow not tested
+F002,01 First session and native shell,partial,macOS arm64; Linux aarch64 (container),test_host#10c; test_cli#doctor,tests/ ; docs/screens,cfa315d,"PATH probe, version, probe cache; guided install/sign-in/rescan UX missing"
+F003,01 First session and native shell,pending,,,,,not implemented yet
+F004,01 First session and native shell,pending,,,,,not implemented yet
+F005,01 First session and native shell,pending,,,,,not implemented yet
+F006,01 First session and native shell,partial,macOS arm64; Linux aarch64 (container),test_core:t_fsm; test_host#1-6,tests/ ; docs/screens,cfa315d,states running/awaiting/finished/failed/stopped/interrupted; disconnected/idle display partial
+F007,01 First session and native shell,partial,macOS arm64; Linux aarch64 (container),test_ui; test_host#2,tests/ ; docs/screens,cfa315d,"inbox view + decision deep link by id; no dock badge, desktop alerts or sounds"
+F008,01 First session and native shell,pending,,,,,not implemented yet
+F009,01 First session and native shell,pending,,,,,not implemented yet
+F010,01 First session and native shell,partial,macOS arm64; Linux aarch64 (container),,,,pill tabs (aer style); single window only
+F011,01 First session and native shell,pending,,,,,not implemented yet
+F012,01 First session and native shell,pending,,,,,not implemented yet
+F013,01 First session and native shell,partial,macOS arm64; Linux aarch64 (container),test_ui:contrast,tests/ ; docs/screens,cfa315d,light/dark aer themes; iOS follows system; macOS/Linux via AER_AI_THEME; no font scale/focus mode
+F014,01 First session and native shell,pending,,,,,not implemented yet
+F015,01 First session and native shell,pending,,,,,not implemented yet
+F016,02 Real agent sessions,partial,macOS arm64; Linux aarch64 (container),test_host; test_cli,tests/ ; docs/screens,cfa315d,"registry, custom profiles (agents.create), version probes; capability matrix by host missing"
+F017,02 Real agent sessions,pending,,,,,not implemented yet
+F018,02 Real agent sessions,pending,,,,,not implemented yet
+F019,02 Real agent sessions,partial,macOS arm64; Linux aarch64 (container),test_host#8,tests/ ; docs/screens,cfa315d,plan/ask/auto/full; agents cannot raise mode; per-adapter capability display missing
+F020,02 Real agent sessions,partial,macOS arm64; Linux aarch64 (container),"test_host#2,#3; test_ui; test_core:t_shown_request; test_remote",tests/ ; docs/screens,cfa315d,"exact argv, cwd, allow once, deny with feedback, scoped remember, stale-revision refusal; changed-path preview partial"
+F021,02 Real agent sessions,partial,macOS arm64; Linux aarch64 (container),test_host#4; test_ui,tests/ ; docs/screens,cfa315d,question cards with number keys and free text; child-question routing untested
+F022,02 Real agent sessions,pending,,,,,not implemented yet
+F023,02 Real agent sessions,partial,macOS arm64; Linux aarch64 (container),,,,send while running queues; edit/reorder queue not implemented
+F024,02 Real agent sessions,pending,,,,,not implemented yet
+F025,02 Real agent sessions,pending,,,,,not implemented yet
+F026,02 Real agent sessions,pending,,,,,not implemented yet
+F027,02 Real agent sessions,pending,,,,,not implemented yet
+F028,02 Real agent sessions,partial,macOS arm64; Linux aarch64 (container),test_host#7,tests/ ; docs/screens,cfa315d,file revert to checkpoint with conflict guard and force for people only; conversation revert missing
+F029,02 Real agent sessions,pending,,,,,not implemented yet
+F030,02 Real agent sessions,pending,,,,,not implemented yet
+F031,02 Real agent sessions,pending,,,,,not implemented yet
+F032,02 Real agent sessions,partial,macOS arm64; Linux aarch64 (container),,,,usage command over journal; quota windows and cost estimates missing
+F033,02 Real agent sessions,pending,,,,,not implemented yet
+F034,"03 Terminal, persistence and recovery",partial,macOS arm64; Linux aarch64 (container),,,,terminals.create spawns PTY job; no terminal emulator UI in aer ai (aer terminal is separate)
+F035,"03 Terminal, persistence and recovery",pending,,,,,not implemented yet
+F036,"03 Terminal, persistence and recovery",pending,,,,,not implemented yet
+F037,"03 Terminal, persistence and recovery",pending,,,,,not implemented yet
+F038,"03 Terminal, persistence and recovery",partial,macOS arm64; Linux aarch64 (container),test_cli#lazy-host; test_host#11,tests/ ; docs/screens,cfa315d,host runs detached from UI; reattach via socket
+F039,"03 Terminal, persistence and recovery",partial,macOS arm64; Linux aarch64 (container),test_host#11,tests/ ; docs/screens,cfa315d,"restart recovery marks interrupted, never succeeded; screen/layout restore missing"
+F040,"03 Terminal, persistence and recovery",pending,,,,,not implemented yet
+F041,04 Delegation and coordination,pending,,,,,not implemented yet
+F042,04 Delegation and coordination,partial,macOS arm64; Linux aarch64 (container),test_core,tests/ ; docs/screens,cfa315d,session.open_many up to 20
+F043,04 Delegation and coordination,partial,macOS arm64; Linux aarch64 (container),test_host#8,tests/ ; docs/screens,cfa315d,"parent tree, set_parent with ancestry checks, children, report; cross-project scope partial"
+F044,04 Delegation and coordination,partial,macOS arm64; Linux aarch64 (container),test_host,tests/ ; docs/screens,cfa315d,"session.wait, report, submit_result; durable mailbox via journal"
+F045,04 Delegation and coordination,partial,macOS arm64; Linux aarch64 (container),test_core:t_sched,tests/ ; docs/screens,cfa315d,"dependencies, capacity, priority aging, retries, deadlines in scheduler core"
+F046,04 Delegation and coordination,pending,,,,,not implemented yet
+F047,04 Delegation and coordination,pending,,,,,not implemented yet
+F048,04 Delegation and coordination,partial,macOS arm64; Linux aarch64 (container),test_core:t_journal,tests/ ; docs/screens,cfa315d,"append-only journal timeline, checkpoints, decision history"
+F049,"05 Projects, worktrees and delivery",partial,macOS arm64; Linux aarch64 (container),test_host#7,tests/ ; docs/screens,cfa315d,isolated worktree per session; from issue/PR missing
+F050,"05 Projects, worktrees and delivery",pending,,,,,not implemented yet
+F051,"05 Projects, worktrees and delivery",pending,,,,,not implemented yet
+F052,"05 Projects, worktrees and delivery",pending,,,,,not implemented yet
+F053,"05 Projects, worktrees and delivery",pending,,,,,not implemented yet
+F054,"05 Projects, worktrees and delivery",pending,,,,,not implemented yet
+F055,"05 Projects, worktrees and delivery",pending,,,,,not implemented yet
+F056,"05 Projects, worktrees and delivery",partial,macOS arm64; Linux aarch64 (container),,,,worktrees.cleanup checks ownership/dirtiness/active jobs; untested end to end
+F057,"05 Projects, worktrees and delivery",pending,,,,,not implemented yet
+F058,"05 Projects, worktrees and delivery",partial,macOS arm64; Linux aarch64 (container),test_host#7,tests/ ; docs/screens,cfa315d,checkpoint and live diffs; staged/unstaged split views missing
+F059,"05 Projects, worktrees and delivery",pending,,,,,not implemented yet
+F060,"05 Projects, worktrees and delivery",pending,,,,,not implemented yet
+F061,"05 Projects, worktrees and delivery",pending,,,,,not implemented yet
+F062,"05 Projects, worktrees and delivery",partial,macOS arm64; Linux aarch64 (container),test_host#7,tests/ ; docs/screens,cfa315d,per-turn checkpoints without rewriting commits; attribution UI missing
+F063,"05 Projects, worktrees and delivery",pending,,,,,not implemented yet
+F064,"05 Projects, worktrees and delivery",pending,,,,,not implemented yet
+F065,"05 Projects, worktrees and delivery",pending,,,,,not implemented yet
+F066,"05 Projects, worktrees and delivery",pending,,,,,not implemented yet
+F067,"05 Projects, worktrees and delivery",pending,,,,,not implemented yet
+F068,"05 Projects, worktrees and delivery",pending,,,,,not implemented yet
+F069,"06 Notes, editing, previews and interaction",partial,macOS arm64; Linux aarch64 (container),test_host#10,tests/ ; docs/screens,cfa315d,notes create/read/list/append/blocks with ids; Markdown import/export UI missing
+F070,"06 Notes, editing, previews and interaction",pending,,,,,not implemented yet
+F071,"06 Notes, editing, previews and interaction",partial,macOS arm64; Linux aarch64 (container),test_host#10,tests/ ; docs/screens,cfa315d,agents list/read/create/append/update/replace/delete blocks via MCP
+F072,"06 Notes, editing, previews and interaction",pending,,,,,not implemented yet
+F073,"06 Notes, editing, previews and interaction",pending,,,,,not implemented yet
+F074,"06 Notes, editing, previews and interaction",pending,,,,,publishing team pages not built (publication needs explicit approval)
+F075,"06 Notes, editing, previews and interaction",pending,,,,,not implemented yet
+F076,"06 Notes, editing, previews and interaction",pending,,,,,not implemented yet
+F077,"06 Notes, editing, previews and interaction",pending,,,,,not implemented yet
+F078,"06 Notes, editing, previews and interaction",pending,,,,,not implemented yet
+F079,"06 Notes, editing, previews and interaction",pending,,,,,not implemented yet
+F080,07 Scheduling and integrations,partial,macOS arm64; Linux aarch64 (container),"test_core:t_cron,t_tz; test_host#10",tests/ ; docs/screens,cfa315d,"natural language, delay, interval, weekdays, timezone, 5-field cron, preview"
+F081,07 Scheduling and integrations,partial,macOS arm64; Linux aarch64 (container),test_host#8,tests/ ; docs/screens,cfa315d,create/pause/resume/edit/delete/run-now-even-if-paused/logs; agent-ownership rules; duplicate/replay UI missing
+F082,07 Scheduling and integrations,partial,macOS arm64; Linux aarch64 (container),,,,missed-tick dedup and overlap skip in scheduler; wake-host missing
+F083,07 Scheduling and integrations,untested-integration,,,,,events.ingest/routes exist; no live GitHub/Slack/Linear/Sentry/Vercel run (needs the user's accounts)
+F084,07 Scheduling and integrations,pending,,,,,not implemented yet
+F085,07 Scheduling and integrations,pending,,,,,not implemented yet
+F086,07 Scheduling and integrations,partial,macOS arm64; Linux aarch64 (container),,,,"named sources, routes, event log, selective replay"
+F087,07 Scheduling and integrations,pending,,,,,not implemented yet
+F088,07 Scheduling and integrations,pending,,,,,not implemented yet
+F089,07 Scheduling and integrations,partial,macOS arm64; Linux aarch64 (container),test_host#9; test_cli#mcp,tests/ ; docs/screens,cfa315d,MCP server with 36 diri_* tools over stdio; MCP client missing
+F090,07 Scheduling and integrations,partial,macOS arm64; Linux aarch64 (container),test_cli; test_remote,tests/ ; docs/screens,cfa315d,"C SDK (local + remote), CLI with exit codes, JSON control over the same command table"
+F091,07 Scheduling and integrations,partial,macOS arm64; Linux aarch64 (container),,,,org scoping on callers; organization.members; policy management missing
+F092,"08 Remote, mobile, collaboration and cloud",pending,,,,,not implemented yet
+F093,"08 Remote, mobile, collaboration and cloud",pending,,,,,not implemented yet
+F094,"08 Remote, mobile, collaboration and cloud",pending,,,,,not implemented yet
+F095,"08 Remote, mobile, collaboration and cloud",partial,macOS arm64; Linux aarch64 (container),test_remote#long-poll,tests/ ; docs/screens,cfa315d,changes.wait monotonically increasing seq cursor; bounded replay/snapshot recovery partial
+F096,"08 Remote, mobile, collaboration and cloud",pending,,,,,not implemented yet
+F097,"08 Remote, mobile, collaboration and cloud",pending,,,,,not implemented yet
+F098,"08 Remote, mobile, collaboration and cloud",partial,macOS arm64; Linux aarch64 (container),test_remote; docs/screens/ios-*.png,tests/ ; docs/screens,cfa315d,"10-char single-use code, TTL, throttle, scopes, device list/revoke, Tailscale/loopback only; QR missing"
+F099,"08 Remote, mobile, collaboration and cloud",partial,macOS arm64; Linux aarch64 (container),test_ui; docs/screens/ios-*.png,tests/ ; docs/screens,cfa315d,"iOS/iPadOS: inbox, approvals with exact argv, answer, start chat; photos/dictation/PR review missing"
+F100,"08 Remote, mobile, collaboration and cloud",partial,macOS arm64; Linux aarch64 (container),docs/screens/ios-ipad-approval.png,tests/ ; docs/screens,cfa315d,"touch targets 44 px, tablet split layout, on-screen keyboard; no touch terminal"
+F101,"08 Remote, mobile, collaboration and cloud",pending,,,,,not implemented yet
+F102,"08 Remote, mobile, collaboration and cloud",partial,macOS arm64; Linux aarch64 (container),test_remote,tests/ ; docs/screens,cfa315d,"no-JS web companion (CSRF, Origin, CSP, Host checks) and remote SDK clients"
+F103,"08 Remote, mobile, collaboration and cloud",pending,,,,,not implemented yet
+F104,"08 Remote, mobile, collaboration and cloud",blocked,,,,,needs provisioning billable cloud VMs: not allowed without the user's approval
+F105,"08 Remote, mobile, collaboration and cloud",blocked,,,,,depends on F104
+F106,"08 Remote, mobile, collaboration and cloud",blocked,,,,,depends on F104

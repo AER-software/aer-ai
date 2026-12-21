@@ -6,9 +6,10 @@ Revision: 38ba14b · Platform: Apple M2 Pro, macOS 26.6.2, Apple clang 21 + gcc-
 ```
 make sanitize && make verify && packaging/ios/build.sh
 ```
-Then, in order: Linux build + Wayland client (needs a Linux VM/container: colima/docker) →
-docs/parity.csv, docs/agents.csv, docs/architecture.md → QR code for pairing → B14 companion
-benchmark → Android (blocked: NDK not installed; installing needs the user's approval).
+Linux: `colima start` then build in the `aer-linux` image (see docs/architecture.md).
+Then, in order: QR code for pairing (F098) → B14 companion benchmark → pending features in
+docs/parity.csv (63 pending, 39 partial, 0 fully verified) → Android (blocked: NDK not installed;
+installing needs the user's approval).
 
 ## Done (verified on this machine)
 - Core, host, server, SDK, MCP, CLI, authorization, git hardening (see git log; earlier entries kept below)
@@ -21,15 +22,19 @@ benchmark → Android (blocked: NDK not installed; installing needs the user's a
 - SDK remote transport (aer_ai_connect_remote, aer_ai_pair) with the same address policy
 - iPhone/iPad app in C (app_ios.c): built with packaging/ios/build.sh; run in iOS 26.5 Simulator
   (iPhone 16 Pro, iPad Pro 11) paired to a real host; screenshots docs/screens/
+- Linux desktop app in C (src/platform/linux): Wayland xdg-shell, software canvas, FreeType;
+  ran under headless weston; all suites pass on Linux aarch64 gcc-14 incl. ASan+UBSan
+- TSan rerun after UI/remote work: 5/5 pass, 0 reports
+- docs/parity.csv, docs/agents.csv (25 profiles, probed), docs/architecture.md
 - Tests: test_core 281, test_host 60, test_cli 19, test_ui 55, test_remote 63 — all pass under
-  ASan+UBSan and gcc-14 -O3 (TSan last run before the UI/remote work: rerun pending)
+  ASan+UBSan and gcc-14 -O3 
 
 ## Pending gates / blockers
 - B-NDK: Android NDK missing → Android companion not built (needs approval to install).
-- B-LINUX: no Linux machine/VM run yet (Wayland client not written).
+- Linux: only a container + headless compositor; no interactive desktop session or input test yet.
 - B-DIRI-BIN: no Diri binary → no comparative claims.
 - Real-agent runs (Claude/Codex) not executed: would use the user's accounts.
 - iOS on a physical device: needs the user's signing identity; not done.
 - No TLS of our own (by design, no custom crypto): remote use relies on Tailscale/WireGuard.
 - Pairing QR code not implemented (code + typed address only).
-- Docs not yet written: parity.csv, agents.csv, architecture.md, models/*. Fuzzing not run.
+- docs/models/* not written. Fuzzing not run.
