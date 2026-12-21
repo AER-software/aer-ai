@@ -2,7 +2,9 @@
 #include "platform/proc.h"
 #include <stdio.h>
 #include <stdlib.h>
+#include <pthread.h>
 #include <string.h>
+#include <sys/stat.h>
 
 #define FULLC (AC_MODEL | AC_EFFORT | AC_APPROVAL | AC_RESUME | AC_FORK | AC_STEER | AC_QUESTIONS | AC_USAGE | AC_REMOTE | AC_PLAN | AC_STATUS)
 #define CHATC (AC_STATUS | AC_PLAN)
@@ -81,6 +83,12 @@ int aa_mode_parse(const char *s) {
     return -1;
 }
 
+#define PROBE_MAX 64
+typedef struct { char path[1024], flag[32], version[128]; dev_t dev; ino_t ino; off_t size; time_t mtime, ctime; } probe_ent;
+static probe_ent probe_cache[PROBE_MAX]; static int probe_n;
+static pthread_mutex_t probe_mu = PTHREAD_MUTEX_INITIALIZER;
+void aa_probe_flush(void) { pthread_mutex_lock(&probe_mu); probe_n = 0; pthread_mutex_unlock(&probe_mu); }
+
 void aa_probe_profile(const aa_profile *p, const char *checkout, const char *override, aa_probe *o) {
     memset(o, 0, sizeof *o);
     int r;
@@ -89,6 +97,23 @@ void aa_probe_profile(const aa_profile *p, const char *checkout, const char *ove
     else r = aa_which(p->exe, checkout, o->path, sizeof o->path);
     if (r == -2) { o->st = PS_BLOCKED_IN_CHECKOUT; snprintf(o->fix, sizeof o->fix, "`%s` was only found inside the project folder; aer ai never runs a binary from the checkout. Install it system-wide or choose an executable outside the project.", p->exe); return; }
     if (r) { o->st = PS_MISSING; snprintf(o->fix, sizeof o->fix, "Install %s (%s), then Rescan.", p->name, p->install_hint); return; }
+    /* a successful version probe is reused while the binary is unchanged (identity + times), so a
+     * spawn does not pay another process start (57 ms for Claude); a replaced binary re-probes */
+    struct stat sb;
+    bool have = stat(o->path, &sb) == 0;
+    pthread_mutex_lock(&probe_mu);
+    for (int i = 0; have && i < probe_n; i++) {
+        probe_ent *e = &probe_cache[i];
+        if (!strcmp(e->path, o->path) && !strcmp(e->flag, p->version_flag) && e->dev == sb.st_dev && e->ino == sb.st_ino && e->size == sb.st_size &&
+            e->mtime == sb.st_mtime && e->ctime == sb.st_ctime) {
+            snprintf(o->version, sizeof o->version, "%s", e->version);
+            pthread_mutex_unlock(&probe_mu);
+            o->st = PS_READY;
+            snprintf(o->fix, sizeof o->fix, "%s", p->login_hint && *p->login_hint ? p->login_hint : "");
+            return;
+        }
+    }
+    pthread_mutex_unlock(&probe_mu);
     const char *argv[] = { o->path, p->version_flag, NULL };
     char out[512]; int code = -1;
     r = aa_run_capture(argv, NULL, 5000, out, sizeof out, &code);
@@ -100,6 +125,14 @@ void aa_probe_profile(const aa_profile *p, const char *checkout, const char *ove
     out[strcspn(out, "\n")] = 0;
     snprintf(o->version, sizeof o->version, "%s", out);
     o->st = PS_READY;
+    if (have) {
+        pthread_mutex_lock(&probe_mu);
+        probe_ent *e = &probe_cache[probe_n < PROBE_MAX ? probe_n++ : (int)(sb.st_ino % PROBE_MAX)];
+        snprintf(e->path, sizeof e->path, "%s", o->path); snprintf(e->flag, sizeof e->flag, "%s", p->version_flag);
+        snprintf(e->version, sizeof e->version, "%s", o->version);
+        e->dev = sb.st_dev; e->ino = sb.st_ino; e->size = sb.st_size; e->mtime = sb.st_mtime; e->ctime = sb.st_ctime;
+        pthread_mutex_unlock(&probe_mu);
+    }
     snprintf(o->fix, sizeof o->fix, "%s", p->login_hint && *p->login_hint ? p->login_hint : "");
 }
 

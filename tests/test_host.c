@@ -5,6 +5,7 @@
 #include "api/cmd.h"
 #include "host/host.h"
 #include "git/git.h"
+#include "agents/agents.h"
 #include "platform/proc.h"
 #include <signal.h>
 #include <stdlib.h>
@@ -232,6 +233,19 @@ int main(void) {
         CHECK(sh(cmd) == 0);
         aa_git_checkpoint(g, cp);
         CHECK(access(pw, F_OK) != 0);
+    }
+    /* 10c. version probe cache: reused while unchanged, re-probed when the binary is replaced */
+    {
+        char ag[600], old[1100]; snprintf(ag, sizeof ag, "%s/agentbin", root); snprintf(old, sizeof old, "%s", fa);
+        snprintf(cmd, sizeof cmd, "cp '%s' '%s'", fa, ag); CHECK(sh(cmd) == 0);
+        setenv("AA_FAKE_AGENT", ag, 1);
+        const aa_profile *fp = aa_profile_find("fixture"); aa_probe p1, p2, p3;
+        aa_probe_profile(fp, NULL, NULL, &p1); aa_probe_profile(fp, NULL, NULL, &p2);
+        CHECK(p1.st == PS_READY && !strcmp(p1.version, p2.version));
+        snprintf(cmd, sizeof cmd, "sleep 1; printf '#!/bin/sh\\necho replaced 9.9\\n' > '%s.new' && chmod +x '%s.new' && mv '%s.new' '%s'", ag, ag, ag, ag); CHECK(sh(cmd) == 0);
+        aa_probe_profile(fp, NULL, NULL, &p3);
+        CHECK(p3.st == PS_READY && strstr(p3.version, "replaced 9.9") != NULL);
+        setenv("AA_FAKE_AGENT", old, 1);
     }
     /* 11. crash recovery: a running agent whose host dies becomes uncertain/interrupted, never succeeded */
     snprintf(q, sizeof q, "{\"cwd\":\"%s\",\"agent\":\"fixture\",\"prompt\":\"hang\",\"fixture_scenario\":\"hang\"}", proj);

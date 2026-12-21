@@ -19,6 +19,7 @@ CMD(c_version) {
 CMD(c_agents_list) {
     (void)c; (void)err;
     bool probe = aj_bool(a, "probe", false);
+    if (probe) aa_probe_flush(); /* an explicit probe is a rescan */
     size_t n; const aa_profile *p = aa_profiles(&n);
     jw_key(w, "agents"); jw_arr(w);
     for (size_t i = 0; i < n; i++) {
@@ -69,6 +70,7 @@ CMD(c_doctor) {
 #else
     jw_kstr(w, "platform", "linux");
 #endif
+    aa_probe_flush(); /* doctor is an explicit rescan */
     size_t n; const aa_profile *p = aa_profiles(&n);
     jw_key(w, "agents"); jw_arr(w);
     int ready = 0;

@@ -40,6 +40,8 @@ typedef struct {
 } aa_probe;
 /* Probes a profile: trusted-path lookup (never inside `checkout`), then `exe --version` with a
  * timeout. exe_override: user-chosen executable (absolute path). */
+/* Forget cached version probes (explicit Rescan). */
+void aa_probe_flush(void);
 void aa_probe_profile(const aa_profile *p, const char *checkout, const char *exe_override, aa_probe *out);
 const char *aa_probe_state_name(aa_probe_state s);
 
