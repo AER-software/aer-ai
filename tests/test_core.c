@@ -215,14 +215,23 @@ static void t_decision(void) {
     CHECK(aa_grant_from(&d, "exec:npm", 0, &g) == AD_OK);
     CHECK(aa_grant_from(&d, "exec:rm", 0, &g) == AD_E_ARG); /* may only narrow */
     aa_grant_from(&d, "exec:npm", 0, &g);
-    CHECK(aa_grant_covers(&g, "exec:npm run lint", "h", "/p", 5));
-    CHECK(!aa_grant_covers(&g, "exec:npm run lint", "other", "/p", 5));
+    CHECK(aa_grant_covers(&g, "exec:npm run lint", "h", "u", "/p", false, 5));
+    CHECK(!aa_grant_covers(&g, "exec:npm run lint", "other", "u", "/p", false, 5));
+    CHECK(!aa_grant_covers(&g, "exec:npm run lint", "h", "mallory", "/p", false, 5)); /* principal bound */
+    CHECK(!aa_grant_covers(&g, "exec:npmx evil", "h", "u", "/p", false, 5));         /* token boundary */
+    CHECK(!aa_grant_covers(&g, "exec:npm run x", "h", "u", "/p", true, 5));          /* never destructive */
     aa_grant parent = { .op_prefix = "exec:npm run", .host = "", .project = "/p" }, out;
     CHECK(aa_grant_intersect(&g, &parent, &out) && !strcmp(out.op_prefix, "exec:npm run") && !strcmp(out.host, "h"));
     aa_grant other = { .op_prefix = "exec:git" };
     CHECK(!aa_grant_intersect(&g, &other, &out));
     const char *rm[] = { "rm", "-rf", "x", NULL }, *fp[] = { "git", "push", "--force", NULL }, *ok[] = { "git", "status", NULL };
     CHECK(aa_op_destructive(rm) && aa_op_destructive(fp) && !aa_op_destructive(ok));
+    const char *rmU[] = { "/bin/RM", "x", NULL }, *envw[] = { "env", "rm", "x", NULL }, *shc[] = { "sh", "-c", "rm -rf /", NULL },
+               *gd[] = { "git", "push", "origin", ":main", NULL }, *gbd[] = { "git", "branch", "-d", "x", NULL },
+               *gC[] = { "git", "-C", "/x", "status", NULL }, *mk[] = { "make", "test", NULL }, *mkc[] = { "make", "clean", NULL },
+               *npt[] = { "npm", "test", NULL }, *npi[] = { "npm", "install", NULL }, *gout[] = { "git", "diff", "--output=/etc/x", NULL };
+    CHECK(aa_op_destructive(rmU) && aa_op_destructive(envw) && aa_op_destructive(shc) && aa_op_destructive(gd) && aa_op_destructive(gbd));
+    CHECK(!aa_op_destructive(gC) && !aa_op_destructive(mk) && aa_op_destructive(mkc) && !aa_op_destructive(npt) && aa_op_destructive(npi) && aa_op_destructive(gout));
     aa_dec_init(&d, "dec5", "exec:rm -rf x", "h", "u", "/p", 1, "d", 0, 0, true);
     aa_dec_resolve(&d, AD_ALLOWED, d.revision, "c", "", 1);
     CHECK(aa_grant_from(&d, "exec:rm", 0, &g) == AD_E_PERSIST_DESTRUCTIVE);

@@ -1,6 +1,7 @@
 #include "decision.h"
 #include <stdio.h>
 #include <string.h>
+#include <strings.h>
 
 static const char *nz(const char *s) { return s ? s : ""; }
 #define CPY(dst, src) snprintf((dst), sizeof(dst), "%s", nz(src))
@@ -54,11 +55,19 @@ const char *aa_dec_err_name(aa_dec_err e) {
     return (unsigned)e < 8 ? n[e] : "invalid";
 }
 
-bool aa_grant_covers(const aa_grant *g, const char *op, const char *host, const char *project, int64_t now) {
-    if (g->revoked || !g->op_prefix[0]) return false;
+static bool prefix_at_boundary(const char *op, const char *prefix) {
+    size_t n = strlen(prefix);
+    if (strncmp(op, prefix, n)) return false;
+    /* "exec:npm" covers "exec:npm test" but not "exec:npmx" */
+    return op[n] == 0 || op[n] == ' ' || op[n] == ':' || prefix[n - 1] == ' ' || prefix[n - 1] == ':';
+}
+bool aa_grant_covers(const aa_grant *g, const char *op, const char *host, const char *principal,
+                     const char *project, bool destructive, int64_t now) {
+    if (destructive || g->revoked || !g->op_prefix[0]) return false;
     if (g->expires_ms && now >= g->expires_ms) return false;
-    if (strncmp(op, g->op_prefix, strlen(g->op_prefix))) return false;
+    if (!prefix_at_boundary(op, g->op_prefix)) return false;
     if (g->host[0] && strcmp(g->host, host)) return false;
+    if (g->principal[0] && strcmp(g->principal, principal)) return false;
     if (g->project[0] && strcmp(g->project, project)) return false;
     return true;
 }
@@ -73,10 +82,11 @@ bool aa_grant_intersect(const aa_grant *a, const aa_grant *b, aa_grant *o) {
     /* op prefixes: the longer one must extend the shorter one */
     const char *la = a->op_prefix, *lb = b->op_prefix;
     if (!la[0] || !lb[0]) return false;
-    if (!strncmp(la, lb, strlen(lb))) CPY(o->op_prefix, la);
-    else if (!strncmp(lb, la, strlen(la))) CPY(o->op_prefix, lb);
+    if (prefix_at_boundary(la, lb)) CPY(o->op_prefix, la);
+    else if (prefix_at_boundary(lb, la)) CPY(o->op_prefix, lb);
     else return false;
     if (!meet(a->host, b->host, o->host, sizeof o->host)) return false;
+    if (!meet(a->principal, b->principal, o->principal, sizeof o->principal)) return false;
     if (!meet(a->project, b->project, o->project, sizeof o->project)) return false;
     o->expires_ms = !a->expires_ms ? b->expires_ms : !b->expires_ms ? a->expires_ms : a->expires_ms < b->expires_ms ? a->expires_ms : b->expires_ms;
     return true;
@@ -84,27 +94,40 @@ bool aa_grant_intersect(const aa_grant *a, const aa_grant *b, aa_grant *o) {
 aa_dec_err aa_grant_from(const aa_decision *d, const char *prefix, int64_t exp, aa_grant *out) {
     if (d->destructive) return AD_E_PERSIST_DESTRUCTIVE;
     if (d->st != AD_ALLOWED && d->st != AD_USED) return AD_E_NOT_ALLOWED;
-    if (!prefix || !prefix[0] || strncmp(d->op, prefix, strlen(prefix))) return AD_E_ARG; /* may only narrow */
+    if (!prefix || !prefix[0] || !prefix_at_boundary(d->op, prefix)) return AD_E_ARG; /* may only narrow */
     memset(out, 0, sizeof *out);
-    CPY(out->op_prefix, prefix); CPY(out->host, d->host); CPY(out->project, d->project);
+    CPY(out->op_prefix, prefix); CPY(out->host, d->host); CPY(out->principal, d->principal); CPY(out->project, d->project);
     out->expires_ms = exp;
     return AD_OK;
 }
 
+/* Allowlist (fail closed). Launchers (env, sudo, sh -c, xargs, ...) are not on it, so wrapped
+ * commands are always treated as destructive. Names compare case-insensitively (APFS default). */
+static bool in(const char *s, const char *const *list) { for (; *list; list++) if (!strcasecmp(s, *list)) return true; return false; }
 bool aa_op_destructive(const char *const *argv) {
-    if (!argv || !argv[0]) return false;
+    if (!argv || !argv[0]) return true;
     const char *p = strrchr(argv[0], '/');
     const char *cmd = p ? p + 1 : argv[0];
-    if (!strcmp(cmd, "rm") || !strcmp(cmd, "rmdir") || !strcmp(cmd, "dd") || !strcmp(cmd, "mkfs") ||
-        !strcmp(cmd, "shred") || !strcmp(cmd, "sudo") || !strcmp(cmd, "chmod") || !strcmp(cmd, "chown")) return true;
-    if (!strcmp(cmd, "git")) {
-        for (int i = 1; argv[i]; i++) {
-            const char *a = argv[i];
-            if (!strcmp(a, "--force") || !strcmp(a, "-f") || !strncmp(a, "--force-with-lease", 18) ||
-                !strcmp(a, "--hard") || !strcmp(a, "clean") || (a[0] == '+' && i > 1)) return true;
-            if (!strcmp(a, "branch") && argv[i + 1] && !strcmp(argv[i + 1], "-D")) return true;
-            if (!strcmp(a, "push") && argv[i + 1] && !strcmp(argv[i + 1], "--delete")) return true;
-        }
+    static const char *const readonly[] = { "ls", "cat", "pwd", "echo", "grep", "rg", "head", "tail", "wc", "diff", "true", "false", "which", "stat", "file", NULL };
+    static const char *const builders[] = { "make", "ctest", "pytest", "jest", "vitest", "tsc", "eslint", NULL };
+    static const char *const pm[] = { "npm", "pnpm", "yarn", "bun", "cargo", "go", "swift", "mvn", "gradle", "dotnet", NULL };
+    static const char *const pm_sub[] = { "test", "build", "check", "lint", "vet", "run", NULL };
+    static const char *const git_ro[] = { "status", "diff", "log", "show", "blame", "rev-parse", "ls-files", "fetch", "describe", "shortlog", NULL };
+    if (in(cmd, readonly)) return false;
+    if (in(cmd, builders)) {
+        for (int i = 1; argv[i]; i++) if (!strcasecmp(argv[i], "clean") || !strcasecmp(argv[i], "install") || !strcasecmp(argv[i], "uninstall") || !strcasecmp(argv[i], "distclean")) return true;
+        return false;
     }
-    return false;
+    if (in(cmd, pm)) return !(argv[1] && in(argv[1], pm_sub));
+    if (!strcasecmp(cmd, "git")) {
+        int i = 1;
+        while (argv[i] && argv[i][0] == '-') { /* global options like -C dir */
+            if (!strcmp(argv[i], "-C") || !strcmp(argv[i], "-c")) { if (!argv[i + 1]) return true; i++; }
+            i++;
+        }
+        if (!argv[i] || !in(argv[i], git_ro)) return true;
+        for (int k = i + 1; argv[k]; k++) if (!strncmp(argv[k], "--output", 8) || !strcmp(argv[k], "--ext-diff")) return true;
+        return false;
+    }
+    return true;
 }

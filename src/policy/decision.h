@@ -50,17 +50,21 @@ const char *aa_dec_err_name(aa_dec_err e);
 
 /* Reusable grants: scope is the intersection of parent, task, host and org scopes. */
 typedef struct {
-    char op_prefix[128];  /* "" = none; matching is by prefix on the canonical op */
+    char op_prefix[128];  /* "" = none; prefix on the canonical op, ending at a token boundary */
     char host[64];        /* "" = any */
+    char principal[64];   /* "" = any */
     char project[256];    /* "" = any */
     int64_t expires_ms;   /* 0 = never */
     bool revoked;
 } aa_grant;
-bool aa_grant_covers(const aa_grant *g, const char *op, const char *host, const char *project, int64_t now);
+/* destructive: the caller's aa_op_destructive verdict for this exact argv; grants never cover it */
+bool aa_grant_covers(const aa_grant *g, const char *op, const char *host, const char *principal,
+                     const char *project, bool destructive, int64_t now);
 /* Intersect a and b into out. Returns false if the intersection is empty. */
 bool aa_grant_intersect(const aa_grant *a, const aa_grant *b, aa_grant *out);
 /* Creates a reusable grant from an allowed decision; refuses destructive operations. */
 aa_dec_err aa_grant_from(const aa_decision *d, const char *op_prefix, int64_t expires_ms, aa_grant *out);
-/* Heuristic classification of destructive operations (rm, force-push, reset --hard, ...). */
+/* Fail-closed: true unless argv is on a small allowlist of known non-destructive commands
+ * (test runners, builds, read-only git). Only allowlisted operations may get reusable grants. */
 bool aa_op_destructive(const char *const *argv);
 #endif
