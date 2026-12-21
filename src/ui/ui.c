@@ -30,7 +30,7 @@ typedef struct {
 } dec_t;
 
 enum { V_WORK, V_INBOX, V_NEW, V_PAIR };
-enum { H_TAB = 1, H_SESSION, H_ALLOW, H_DENY, H_CHOICE, H_NEW, H_SEND, H_PROJECT, H_AGENT, H_MODE, H_BACK, H_STOP, H_INPUT };
+enum { H_WM = 100, H_TAB = 1, H_SESSION, H_ALLOW, H_DENY, H_CHOICE, H_NEW, H_SEND, H_PROJECT, H_AGENT, H_MODE, H_BACK, H_STOP, H_INPUT };
 typedef struct { double x, y, w, h; int kind, idx; char ref[48]; int rev; } hit_t; /* ref/rev: the object drawn */
 
 #define MAXS 512
@@ -48,7 +48,7 @@ struct aa_ui {
     char projects[32][512]; int nproj, proj_sel;
     char agents[24][32]; int nag, ag_sel; int mode_sel;
     double list_scroll, tr_scroll;
-    bool stale, shown_drawn, input_focus;                     /* model changed since the last frame: no approval actions */
+    bool stale, shown_drawn, input_focus, wm; int wm_action;                     /* model changed since the last frame: no approval actions */
     char shown_dec[48]; int shown_rev; int64_t shown_since; /* approval panel drawn in the last frame */
     hit_t hits[400]; int nhits, hover, pressed;
     double W, H;
@@ -290,7 +290,7 @@ static const char *state_label(const char *st) {
 static double titlebar(aa_ui *u, aa_canvas *cv, double w) {
     double h = 36;
     cv->fill(cv->ctx, 0, 0, w, h, 0, u->th.surface);
-    double x = u->compact || u->touch ? 12 : 84; /* macOS window buttons sit at the far left */
+    double x = u->compact || u->touch || u->wm ? 12 : 84; /* macOS window buttons sit at the far left */
     char lab[64];
     int waiting = u->nds;
     const char *names[2] = { "Sessions", "Inbox" };
@@ -301,7 +301,22 @@ static double titlebar(aa_ui *u, aa_canvas *cv, double w) {
         x += pw + 3;
     }
     pill(u, cv, x, 6, 28, 24, "+", u->view == V_NEW, hovered(u, H_NEW, 0), H_NEW, 0);
-    if (u->status[0]) tx_fit(cv, x + 40, 6 + (24 - cv->line) / 2 + cv->ascent, w - x - 52, u->status, AA_FONT_UI, u->th.muted);
+    double right = w;
+    if (u->wm) { /* window buttons: 40 wide each, geometric 1.2 px strokes, close turns accent on hover */
+        for (int i = 0; i < 3; i++) {
+            double bx = w - 40.0 * (3 - i), cy = h / 2;
+            bool hov = hovered(u, H_WM, i + 1);
+            if (hov) cv->fill(cv->ctx, bx, 0, 40, h, 0, i == 2 ? u->th.accent : u->th.raised);
+            aa_rgba k = hov && i == 2 ? u->th.accent_text : u->th.text;
+            double mx = bx + 20;
+            if (i == 0) cv->seg(cv->ctx, mx - 5, cy, mx + 5, cy, 1.2, k);
+            else if (i == 1) cv->stroke(cv->ctx, mx - 5, cy - 5, 10, 10, 1, 1.2, k);
+            else { cv->seg(cv->ctx, mx - 5, cy - 5, mx + 5, cy + 5, 1.2, k); cv->seg(cv->ctx, mx + 5, cy - 5, mx - 5, cy + 5, 1.2, k); }
+            hit(u, bx, 0, 40, h, H_WM, i + 1);
+        }
+        right = w - 120;
+    }
+    if (u->status[0]) tx_fit(cv, x + 40, 6 + (24 - cv->line) / 2 + cv->ascent, right - x - 52, u->status, AA_FONT_UI, u->th.muted);
     return h;
 }
 
@@ -639,6 +654,7 @@ static bool activate(aa_ui *u, const hit_t *t) {
     case H_STOP: { aa_buf a = {0}; aa_buf_puts(&a, "{\"session_id\":"); jesc(&a, u->sel); aa_buf_putc(&a, '}'); aj_free(call(u, "session.stop", a.p, true)); aa_buf_free(&a); aa_ui_refresh(u); return true; }
     case H_SEND: submit(u); return true;
     case H_INPUT: u->input_focus = true; return true;
+    case H_WM: u->wm_action = t->idx; return true;
     default: return false;
     }
 }
@@ -714,6 +730,9 @@ bool aa_ui_text(aa_ui *u, const char *t) {
     return true;
 }
 bool aa_ui_input_focused(const aa_ui *u) { return u->input_focus; }
+void aa_ui_set_window_controls(aa_ui *u, bool on) { u->wm = on; }
+int aa_ui_take_wm_action(aa_ui *u) { int a = u->wm_action; u->wm_action = AA_WM_NONE; return a; }
+bool aa_ui_is_drag_area(aa_ui *u, double x, double y) { return y < 36 && u->view != V_PAIR && hit_at(u, x, y) < 0; }
 size_t aa_ui_describe(aa_ui *u, char *out, size_t n) {
     size_t k = 0;
     #define AP(...) do { int w_ = snprintf(out + k, n > k ? n - k : 0, __VA_ARGS__); if (w_ > 0) k += (size_t)w_; if (k >= n) k = n ? n - 1 : 0; } while (0)

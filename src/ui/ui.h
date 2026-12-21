@@ -60,6 +60,11 @@ bool aa_ui_pointer(aa_ui *u, aa_ptr kind, double x, double y);
 bool aa_ui_scroll(aa_ui *u, double x, double y, double dy);
 bool aa_ui_key(aa_ui *u, aa_key k, int mods);
 bool aa_ui_text(aa_ui *u, const char *utf8); /* committed text input */
+/* Client-side window controls (Linux/Wayland): draws − □ × on the right of the title bar. */
+enum { AA_WM_NONE, AA_WM_MINIMIZE, AA_WM_MAXIMIZE, AA_WM_CLOSE };
+void aa_ui_set_window_controls(aa_ui *u, bool on);
+int aa_ui_take_wm_action(aa_ui *u);               /* the last window control activated, once */
+bool aa_ui_is_drag_area(aa_ui *u, double x, double y); /* title bar, not on a control */
 /* true after a tap on the message field: touch platforms show the on-screen keyboard */
 bool aa_ui_input_focused(const aa_ui *u);
 /* Accessibility: a plain-text description of what is on screen (VoiceOver/TalkBack labels). */

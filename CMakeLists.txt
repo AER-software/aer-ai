@@ -54,6 +54,33 @@ target_link_libraries(aer-ai PRIVATE aa_core)
 add_library(aa_ui STATIC src/ui/ui.c)
 target_link_libraries(aa_ui PUBLIC aa_core)
 
+# Linux desktop app (Wayland). Built when the Wayland, xkbcommon, FreeType and fontconfig dev files exist.
+if(UNIX AND NOT APPLE)
+  find_package(PkgConfig)
+  if(PKG_CONFIG_FOUND)
+    pkg_check_modules(AA_WL IMPORTED_TARGET wayland-client wayland-cursor xkbcommon freetype2 fontconfig zlib)
+    pkg_get_variable(AA_WLPROTO wayland-protocols pkgdatadir)
+    find_program(AA_WLSCANNER wayland-scanner)
+  endif()
+  if(AA_WL_FOUND AND AA_WLPROTO AND AA_WLSCANNER)
+    set(xdgxml ${AA_WLPROTO}/stable/xdg-shell/xdg-shell.xml)
+    set(xdggen ${CMAKE_BINARY_DIR}/gen)
+    add_custom_command(OUTPUT ${xdggen}/xdg-shell-client-protocol.h ${xdggen}/xdg-shell-protocol.c
+      COMMAND ${CMAKE_COMMAND} -E make_directory ${xdggen}
+      COMMAND ${AA_WLSCANNER} client-header ${xdgxml} ${xdggen}/xdg-shell-client-protocol.h
+      COMMAND ${AA_WLSCANNER} private-code ${xdgxml} ${xdggen}/xdg-shell-protocol.c
+      DEPENDS ${xdgxml})
+    add_library(aa_sw STATIC src/platform/linux/sw_canvas.c)
+    target_link_libraries(aa_sw PUBLIC aa_ui PkgConfig::AA_WL m)
+    add_executable(aer-ai-app src/platform/linux/app_wayland.c ${xdggen}/xdg-shell-protocol.c)
+    set_source_files_properties(${xdggen}/xdg-shell-protocol.c PROPERTIES COMPILE_OPTIONS "-Wno-missing-variable-declarations;-Wno-pedantic")
+    target_include_directories(aer-ai-app PRIVATE ${xdggen})
+    target_link_libraries(aer-ai-app PRIVATE aa_sw Threads::Threads)
+  else()
+    message(STATUS "aer-ai-app (Wayland): dev packages not found, skipped")
+  endif()
+endif()
+
 if(APPLE AND CMAKE_C_COMPILER_ID MATCHES "Clang")
   # Apple framework headers need clang blocks; gcc builds check the portable core only.
   # macOS app in C: AppKit via the Objective-C runtime, CoreGraphics/CoreText drawing.
