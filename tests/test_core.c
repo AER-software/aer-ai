@@ -232,6 +232,10 @@ static void t_decision(void) {
                *npt[] = { "npm", "test", NULL }, *npi[] = { "npm", "install", NULL }, *gout[] = { "git", "diff", "--output=/etc/x", NULL };
     CHECK(aa_op_destructive(rmU) && aa_op_destructive(envw) && aa_op_destructive(shc) && aa_op_destructive(gd) && aa_op_destructive(gbd));
     CHECK(!aa_op_destructive(gC) && !aa_op_destructive(mk) && aa_op_destructive(mkc) && !aa_op_destructive(npt) && aa_op_destructive(npi) && aa_op_destructive(gout));
+    const char *gc[] = { "git", "-c", "core.pager=sh", "log", NULL }, *rgp[] = { "rg", "--pre", "x", "y", NULL }, *mf[] = { "make", "-f", "evil.mk", NULL },
+               *mev[] = { "make", "--eval=x", NULL }, *mv[] = { "make", "CC=sh", NULL }, *nr[] = { "npm", "run", "x", NULL }, *gf[] = { "git", "fetch", NULL }, *lsl[] = { "ls", "-la", "src", NULL };
+    CHECK(aa_op_destructive(gc) && aa_op_destructive(rgp) && aa_op_destructive(mf) && aa_op_destructive(mev) && aa_op_destructive(mv) && aa_op_destructive(nr) && aa_op_destructive(gf));
+    CHECK(!aa_op_destructive(lsl));
     aa_dec_init(&d, "dec5", "exec:rm -rf x", "h", "u", "/p", 1, "d", 0, 0, true);
     aa_dec_resolve(&d, AD_ALLOWED, d.revision, "c", "", 1);
     CHECK(aa_grant_from(&d, "exec:rm", 0, &g) == AD_E_PERSIST_DESTRUCTIVE);

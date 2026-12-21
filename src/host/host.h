@@ -1,0 +1,89 @@
+/* The aer ai host: one per user and trust domain. Owns the durable model (journal-backed
+ * collections), agent processes, decisions, timers and schedules. Every surface (native UI, CLI,
+ * MCP, SDK, mobile, web companion) calls the same command registry, aa_host_call. */
+#ifndef AA_HOST_H
+#define AA_HOST_H
+#include "core/json.h"
+#include "store/journal.h"
+#include "sched/sched.h"
+#include "policy/decision.h"
+#include "platform/proc.h"
+#include "agents/agents.h"
+#include <stdbool.h>
+#include <stdint.h>
+
+typedef enum { AC_COLL_PROJECTS, AC_COLL_SESSIONS, AC_COLL_DECISIONS, AC_COLL_NOTES, AC_COLL_SCHEDULES,
+               AC_COLL_ROUTES, AC_COLL_SOURCES, AC_COLL_EVLOG, AC_COLL_HOSTS, AC_COLL_DEVICES, AC_COLL_GRANTS,
+               AC_COLL_MAIL, AC_COLL_TASKS, AC_COLL_ORG, AC_COLL_SETTINGS, AC_COLL__COUNT } aa_coll_id;
+
+typedef struct { char id[48]; aj *v; } aa_obj;
+typedef struct { aa_obj *o; size_t n, cap; } aa_coll;
+
+typedef struct { int64_t seq; char *json; } aa_tev;              /* transcript event */
+typedef struct { char sid[48]; aa_tev *e; size_t n, cap; } aa_transcript;
+
+typedef struct aa_run {
+    char sid[48];
+    aa_proc proc;
+    const aa_profile *prof;
+    aa_buf line;          /* partial output line (never rendered as complete text) */
+    int attempt;
+    uint64_t gen;         /* fencing generation for this attempt */
+    bool cancel_requested;
+    int64_t cancel_at;
+    int sched_job;
+    bool done;
+} aa_run;
+
+typedef struct {
+    const char *kind;      /* "ui" "cli" "mcp" "sdk" "mobile" "web" "agent" */
+    const char *client_id;
+    const char *session_id;/* calling agent's session (MCP from inside an agent), or NULL */
+    const char *principal; /* authenticated principal */
+    const char *org;       /* organization scope ("" = personal) */
+} aa_caller;
+
+typedef struct aa_host aa_host;
+typedef void (*aa_host_listener)(void *ctx, int64_t seq, const char *sid, const char *json);
+
+typedef struct {
+    bool durable;          /* fsync journal (default true) */
+    unsigned capacity;     /* concurrent agent runs (default 4) */
+    bool fixture_only;     /* offline deterministic mode: only the fixture agent may start */
+    const char *self_exe;  /* path to aer-ai (for the MCP approval bridge) */
+} aa_host_opts;
+
+aa_host *aa_host_open(const char *state_dir, const aa_host_opts *o, const char **err);
+void aa_host_close(aa_host *h);       /* detaches: running children keep running only under serve */
+void aa_host_shutdown(aa_host *h);    /* stops all owned children (explicit termination) */
+/* Executes a command; writes a JSON object to out ({"ok":true,...} or {"ok":false,"error":{...}}).
+ * Returns 0 on success, or a positive error class. */
+int aa_host_call(aa_host *h, const aa_caller *c, const char *cmd, const aj *args, aa_buf *out);
+/* One loop iteration: read agent output, reap, fire timers, expire decisions, dispatch queued
+ * work. Blocks at most timeout_ms (sleeps on OS readiness; no busy polling). */
+int aa_host_step(aa_host *h, int timeout_ms);
+bool aa_host_busy(const aa_host *h);  /* any running/queued/waiting work or pending timers */
+void aa_host_listen(aa_host *h, aa_host_listener fn, void *ctx);
+int64_t aa_host_now(aa_host *h);
+void aa_host_set_clock(aa_host *h, int64_t (*now)(void)); /* deterministic tests */
+const char *aa_host_dir(const aa_host *h);
+/* Model access for the command layer. */
+aa_coll *aa_host_coll(aa_host *h, aa_coll_id c);
+aa_obj *aa_coll_get(aa_coll *c, const char *id);
+aa_transcript *aa_host_transcript(aa_host *h, const char *sid);
+/* Durable mutation: journal first, then apply. Takes ownership of v. */
+int aa_host_put(aa_host *h, aa_coll_id c, const char *id, aj *v);
+int aa_host_del(aa_host *h, aa_coll_id c, const char *id);
+int64_t aa_host_event(aa_host *h, const char *sid, aj *ev); /* append transcript event; returns seq */
+void aa_host_new_id(aa_host *h, const char *prefix, char out[48]);
+/* agent runtime */
+int aa_host_start_run(aa_host *h, const char *sid, const char *prompt, aa_buf *err);
+int aa_host_send_input(aa_host *h, const char *sid, const char *kind, const char *id, bool allow, const char *text);
+int aa_host_stop_run(aa_host *h, const char *sid);
+aa_run *aa_host_find_run(aa_host *h, const char *sid);
+int aa_host_transition(aa_host *h, const char *sid, aa_event e); /* FSM-checked state change */
+const char *aa_coll_name(aa_coll_id c);
+int aa_host_checkpoint(aa_host *h);
+/* Hook used by the command layer to (re)compute schedule timers. */
+void aa_host_arm_timer(aa_host *h, int64_t at, const char *sched_id);
+#endif

@@ -239,3 +239,57 @@ void jw_value(aa_jw *w, const aj *v) {
 void jw_kstr(aa_jw *w, const char *k, const char *s) { jw_key(w, k); jw_str(w, s); }
 void jw_kint(aa_jw *w, const char *k, long long v) { jw_key(w, k); jw_int(w, v); }
 void jw_kbool(aa_jw *w, const char *k, bool v) { jw_key(w, k); jw_bool(w, v); }
+
+/* ---------------- mutation ---------------- */
+aj *aj_new(aj_type t) { return mk(t); }
+aj *aj_new_str(const char *s) { aj *v = mk(AJ_STR); if (v) { v->s = strdup(s ? s : ""); v->sn = strlen(v->s); } return v; }
+aj *aj_new_num(double d) { aj *v = mk(AJ_NUM); if (v) v->num = d; return v; }
+aj *aj_clone(const aj *v) {
+    if (!v) return NULL;
+    aj *c = mk(v->t);
+    if (!c) return NULL;
+    c->num = v->num; c->len = v->len;
+    if (v->s) { c->s = malloc(v->sn + 1); if (c->s) { memcpy(c->s, v->s, v->sn + 1); c->sn = v->sn; } }
+    aj **tail = &c->child;
+    for (const aj *ch = v->child; ch; ch = ch->next) {
+        aj *k = aj_clone(ch);
+        if (!k) break;
+        if (ch->key) k->key = strdup(ch->key);
+        *tail = k; tail = &k->next;
+    }
+    return c;
+}
+void aj_del(aj *o, const char *key) {
+    if (!o || o->t != AJ_OBJ) return;
+    for (aj **pp = &o->child; *pp; pp = &(*pp)->next)
+        if (!strcmp((*pp)->key, key)) { aj *x = *pp; *pp = x->next; x->next = NULL; aj_free(x); o->len--; return; }
+}
+void aj_set(aj *o, const char *key, aj *val) {
+    if (!o || o->t != AJ_OBJ || !val) { aj_free(val); return; }
+    free(val->key); val->key = strdup(key);
+    for (aj **pp = &o->child; *pp; pp = &(*pp)->next)
+        if (!strcmp((*pp)->key, key)) { aj *x = *pp; val->next = x->next; *pp = val; x->next = NULL; aj_free(x); return; }
+    aj **tail = &o->child; while (*tail) tail = &(*tail)->next;
+    *tail = val; val->next = NULL; o->len++;
+}
+void aj_set_str(aj *o, const char *k, const char *s) { aj_set(o, k, aj_new_str(s)); }
+void aj_set_num(aj *o, const char *k, double d) { aj_set(o, k, aj_new_num(d)); }
+void aj_set_bool(aj *o, const char *k, bool b) { aj_set(o, k, mk(b ? AJ_TRUE : AJ_FALSE)); }
+void aj_push(aj *a, aj *val) {
+    if (!a || a->t != AJ_ARR || !val) { aj_free(val); return; }
+    aj **tail = &a->child; while (*tail) tail = &(*tail)->next;
+    *tail = val; val->next = NULL; a->len++;
+}
+aj *aj_detach_at(aj *a, size_t i) {
+    if (!a || a->t != AJ_ARR) return NULL;
+    for (aj **pp = &a->child; *pp; pp = &(*pp)->next, i--)
+        if (!i) { aj *x = *pp; *pp = x->next; x->next = NULL; a->len--; return x; }
+    return NULL;
+}
+void aj_insert_at(aj *a, size_t i, aj *val) {
+    if (!a || a->t != AJ_ARR || !val) { aj_free(val); return; }
+    aj **pp = &a->child;
+    while (*pp && i--) pp = &(*pp)->next;
+    val->next = *pp; *pp = val; a->len++;
+}
+char *aj_dump(const aj *v) { aa_buf b = {0}; aa_jw w; jw_init(&w, &b); jw_value(&w, v); return aa_buf_take(&b); }

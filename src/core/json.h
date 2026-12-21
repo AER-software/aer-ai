@@ -55,4 +55,19 @@ void jw_kstr(aa_jw *w, const char *k, const char *s);
 void jw_kint(aa_jw *w, const char *k, long long v);
 void jw_kbool(aa_jw *w, const char *k, bool v);
 void aa_json_escape(aa_buf *b, const char *s, size_t n);
+
+/* mutation helpers (owned trees) */
+aj *aj_new(aj_type t);
+aj *aj_new_str(const char *s);
+aj *aj_new_num(double d);
+aj *aj_clone(const aj *v);
+void aj_set(aj *obj, const char *key, aj *val);   /* replaces existing key; takes ownership */
+void aj_set_str(aj *obj, const char *key, const char *s);
+void aj_set_num(aj *obj, const char *key, double d);
+void aj_set_bool(aj *obj, const char *key, bool b);
+void aj_del(aj *obj, const char *key);
+void aj_push(aj *arr, aj *val);                    /* takes ownership */
+aj *aj_detach_at(aj *arr, size_t i);               /* removes and returns element i */
+void aj_insert_at(aj *arr, size_t i, aj *val);
+char *aj_dump(const aj *v);                         /* malloc'd JSON text */
 #endif

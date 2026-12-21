@@ -2,6 +2,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <strings.h>
+#include <ctype.h>
 
 static const char *nz(const char *s) { return s ? s : ""; }
 #define CPY(dst, src) snprintf((dst), sizeof(dst), "%s", nz(src))
@@ -104,29 +105,57 @@ aa_dec_err aa_grant_from(const aa_decision *d, const char *prefix, int64_t exp, 
 /* Allowlist (fail closed). Launchers (env, sudo, sh -c, xargs, ...) are not on it, so wrapped
  * commands are always treated as destructive. Names compare case-insensitively (APFS default). */
 static bool in(const char *s, const char *const *list) { for (; *list; list++) if (!strcasecmp(s, *list)) return true; return false; }
+/* Only exact, vetted forms qualify. Anything with options that can load code (git -c, rg --pre,
+ * make -f/--eval/VAR=, npm run ...) is "destructive" for grant purposes: it can still be allowed
+ * once, but never by a reusable grant. */
+static bool plain_word(const char *a) { /* target/path-like, not an option or assignment */
+    if (!*a || *a == '-') return false;
+    for (const char *p = a; *p; p++) if (!(isalnum((unsigned char)*p) || strchr("_./+@", *p))) return false;
+    return true;
+}
+static bool short_flags(const char *a, const char *ok) { /* "-la" style with letters from ok */
+    if (a[0] != '-' || a[1] == '-' || !a[1]) return false;
+    for (const char *p = a + 1; *p; p++) if (!strchr(ok, *p)) return false;
+    return true;
+}
 bool aa_op_destructive(const char *const *argv) {
     if (!argv || !argv[0]) return true;
     const char *p = strrchr(argv[0], '/');
     const char *cmd = p ? p + 1 : argv[0];
-    static const char *const readonly[] = { "ls", "cat", "pwd", "echo", "grep", "rg", "head", "tail", "wc", "diff", "true", "false", "which", "stat", "file", NULL };
-    static const char *const builders[] = { "make", "ctest", "pytest", "jest", "vitest", "tsc", "eslint", NULL };
-    static const char *const pm[] = { "npm", "pnpm", "yarn", "bun", "cargo", "go", "swift", "mvn", "gradle", "dotnet", NULL };
-    static const char *const pm_sub[] = { "test", "build", "check", "lint", "vet", "run", NULL };
-    static const char *const git_ro[] = { "status", "diff", "log", "show", "blame", "rev-parse", "ls-files", "fetch", "describe", "shortlog", NULL };
-    if (in(cmd, readonly)) return false;
-    if (in(cmd, builders)) {
-        for (int i = 1; argv[i]; i++) if (!strcasecmp(argv[i], "clean") || !strcasecmp(argv[i], "install") || !strcasecmp(argv[i], "uninstall") || !strcasecmp(argv[i], "distclean")) return true;
+    static const struct { const char *cmd, *flags; } ro[] = {
+        { "ls", "1aAlhRtSr" }, { "cat", "n" }, { "pwd", "" }, { "echo", "n" }, { "head", "n" }, { "tail", "n" },
+        { "wc", "lwc" }, { "grep", "inrlvwcE" }, { "true", "" }, { "false", "" }, { "stat", "" }, { "diff", "uq" },
+    };
+    for (size_t k = 0; k < sizeof ro / sizeof *ro; k++) {
+        if (strcmp(cmd, ro[k].cmd)) continue;
+        for (int i = 1; argv[i]; i++) if (argv[i][0] == '-' && !short_flags(argv[i], ro[k].flags)) return true;
         return false;
     }
-    if (in(cmd, pm)) return !(argv[1] && in(argv[1], pm_sub));
-    if (!strcasecmp(cmd, "git")) {
-        int i = 1;
-        while (argv[i] && argv[i][0] == '-') { /* global options like -C dir */
-            if (!strcmp(argv[i], "-C") || !strcmp(argv[i], "-c")) { if (!argv[i + 1]) return true; i++; }
-            i++;
+    if (!strcmp(cmd, "make") || !strcmp(cmd, "ctest")) { /* targets only */
+        for (int i = 1; argv[i]; i++) {
+            if (!plain_word(argv[i])) return true;
+            if (!strcmp(argv[i], "clean") || !strcmp(argv[i], "install") || !strcmp(argv[i], "uninstall") || !strcmp(argv[i], "distclean")) return true;
         }
+        return false;
+    }
+    static const char *const pm[] = { "npm", "pnpm", "yarn", "bun", "cargo", "go", NULL };
+    static const char *const pm_sub[] = { "test", "build", "check", "lint", "vet", NULL };
+    for (int k = 0; pm[k]; k++) {
+        if (strcmp(cmd, pm[k])) continue;
+        if (!argv[1] || !in(argv[1], pm_sub)) return true;
+        for (int i = 2; argv[i]; i++) if (!plain_word(argv[i])) return true;
+        return false;
+    }
+    if (!strcmp(cmd, "git")) {
+        static const char *const git_ro[] = { "status", "diff", "log", "show", "blame", "rev-parse", "ls-files", "describe", "shortlog", NULL };
+        int i = 1;
+        if (argv[i] && !strcmp(argv[i], "-C")) { if (!argv[i + 1]) return true; i += 2; } /* only global option allowed */
         if (!argv[i] || !in(argv[i], git_ro)) return true;
-        for (int k = i + 1; argv[k]; k++) if (!strncmp(argv[k], "--output", 8) || !strcmp(argv[k], "--ext-diff")) return true;
+        for (int k = i + 1; argv[k]; k++) {
+            const char *a = argv[k];
+            if (!strncmp(a, "--output", 8) || !strcmp(a, "--ext-diff") || !strncmp(a, "--textconv", 10) ||
+                !strncmp(a, "--exec", 6) || !strncmp(a, "--upload-pack", 13) || !strncmp(a, "--config", 8)) return true;
+        }
         return false;
     }
     return true;
