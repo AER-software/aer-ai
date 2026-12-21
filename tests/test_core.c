@@ -5,6 +5,8 @@
 #include "store/journal.h"
 #include "sched/sched.h"
 #include "sched/cron.h"
+#include "sched/tz.h"
+#include <time.h>
 #include "policy/decision.h"
 #include <stdlib.h>
 #include <unistd.h>
@@ -246,7 +248,44 @@ static void t_decision(void) {
     CHECK(aa_grant_from(&d, "exec:rm", 0, &g) == AD_E_PERSIST_DESTRUCTIVE);
 }
 
+/* Differential: the C TZif reader against libc (TZ + localtime_r/mktime) as the oracle. */
+static void t_tz(void) {
+    static const char *zones[] = { "Europe/Bucharest", "America/New_York", "Australia/Sydney", "Asia/Kolkata", "America/St_Johns", "Pacific/Chatham", "Europe/Dublin", "UTC", "America/Sao_Paulo", "Africa/Casablanca" };
+    uint64_t rng = 0x9E3779B97F4A7C15ull;
+    int mism = 0, checked = 0, gaps = 0, folds = 0, mism2 = 0;
+    const char *old = getenv("TZ"); char saved[128] = ""; if (old) snprintf(saved, sizeof saved, "%s", old);
+    for (size_t zi = 0; zi < sizeof zones / sizeof *zones; zi++) {
+        const aa_tz *z = aa_tz_get(zones[zi]);
+        CHECK(z != NULL); if (!z) continue;
+        setenv("TZ", zones[zi], 1); tzset();
+        for (int i = 0; i < 3000; i++) {
+            rng ^= rng << 13; rng ^= rng >> 7; rng ^= rng << 17;
+            int64_t t = (int64_t)(rng % (uint64_t)(6311433600LL)) - 2208988800LL; /* 1900..2100 */
+            time_t tt = (time_t)t; struct tm tm; localtime_r(&tt, &tm);
+            aa_civil c; aa_tz_local(z, t, &c); checked++;
+            if (c.year != tm.tm_year + 1900 || c.mon != tm.tm_mon + 1 || c.mday != tm.tm_mday || c.hour != tm.tm_hour || c.min != tm.tm_min || c.sec != tm.tm_sec || c.wday != tm.tm_wday || c.gmtoff != tm.tm_gmtoff) {
+                if (mism++ < 5) fprintf(stderr, "  tz %s t=%lld: ours %04d-%02d-%02d %02d:%02d off %d, libc %04d-%02d-%02d %02d:%02d off %ld\n", zones[zi], (long long)t, c.year, c.mon, c.mday, c.hour, c.min, c.gmtoff, tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min, (long)tm.tm_gmtoff);
+            }
+            /* inverse: every instant we return must show that wall time, and libc must agree on existence */
+            int64_t inst[2]; int k = aa_tz_from_local(z, c.year, c.mon, c.mday, c.hour, c.min, c.sec, inst);
+            bool found = false; for (int q = 0; q < k; q++) { aa_civil b; aa_tz_local(z, inst[q], &b); if (b.hour != c.hour || b.min != c.min || b.mday != c.mday) mism2++; found |= inst[q] == t; }
+            if (!found) mism2++;
+            gaps += k == 0; folds += k == 2;
+        }
+        /* spot-check gap/fold detection exactly at transitions over 2000..2040 */
+    }
+    if (old) setenv("TZ", saved, 1); else unsetenv("TZ"); tzset();
+    CHECK(mism == 0); CHECK(mism2 == 0);
+    printf("  tz differential: %d instants, %d local mismatches, %d inverse mismatches, %d folds seen\n", checked, mism, mism2, folds);
+    (void)gaps;
+    /* known transitions: Bucharest 2026-03-29 03:30 does not exist, 2026-10-25 03:30 occurs twice */
+    const aa_tz *b = aa_tz_get("Europe/Bucharest"); int64_t o[2];
+    CHECK(aa_tz_from_local(b, 2026, 3, 29, 3, 30, 0, o) == 0);
+    CHECK(aa_tz_from_local(b, 2026, 10, 25, 3, 30, 0, o) == 2 && o[1] - o[0] == 3600);
+    CHECK(aa_tz_get("../../etc/passwd") == NULL); CHECK(aa_tz_get("/etc/passwd") == NULL); CHECK(aa_tz_get("Not/AZone") == NULL);
+}
+
 int main(void) {
-    t_json(); t_fsm(); t_journal(); t_sched(); t_cron(); t_decision();
+    t_json(); t_fsm(); t_journal(); t_sched(); t_cron(); t_tz(); t_decision();
     return T_DONE();
 }

@@ -1,46 +1,24 @@
 #include "cron.h"
+#include "tz.h"
 #include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
 
-/* Zone switching uses TZ + tzset. The host is single-threaded for scheduling, so this is safe
- * there. shortcut: process-global TZ; move to a tz database reader if threads need zones. */
-static char saved_tz[128]; static bool had_tz;
-static void zone_push(const char *zone) {
-    const char *t = getenv("TZ");
-    had_tz = t != NULL;
-    if (t) snprintf(saved_tz, sizeof saved_tz, "%s", t);
-    if (zone && *zone) setenv("TZ", zone, 1); else unsetenv("TZ");
-    tzset();
-}
-static void zone_pop(void) {
-    if (had_tz) setenv("TZ", saved_tz, 1); else unsetenv("TZ");
-    tzset();
-}
+/* Zones come from the C TZif reader (tz.c): no process-global TZ, no tzset. */
 bool aa_zone_valid(const char *zone) {
     if (!zone || !*zone) return true;
-    if (strstr(zone, "..") || zone[0] == '/') return false;
-    char p[256];
-    const char *dirs[] = { "/usr/share/zoneinfo", "/var/db/timezone/zoneinfo", "/etc/zoneinfo" };
-    for (int i = 0; i < 3; i++) {
-        snprintf(p, sizeof p, "%s/%s", dirs[i], zone);
-        FILE *f = fopen(p, "rb");
-        if (f) { char m[4]; size_t k = fread(m, 1, 4, f); fclose(f); if (k == 4 && !memcmp(m, "TZif", 4)) return true; }
-    }
-    return !strcmp(zone, "UTC");
+    return aa_tz_get(zone) != NULL;
 }
 
 void aa_fmt_time(int64_t ms, const char *zone, char *out, int n) {
-    zone_push(zone);
-    time_t t = (time_t)(ms / 1000);
-    struct tm tm; localtime_r(&t, &tm);
-    strftime(out, (size_t)n, "%Y-%m-%d %H:%M %Z", &tm);
-    zone_pop();
+    const aa_tz *z = aa_tz_get(zone);
+    if (!z) z = aa_tz_get("UTC");
+    aa_civil c; aa_tz_local(z, ms / 1000 - (ms % 1000 < 0), &c);
+    snprintf(out, (size_t)n, "%04d-%02d-%02d %02d:%02d %s", c.year, c.mon, c.mday, c.hour, c.min, c.abbr);
 }
 
-/* ---- five-field cron ---- */
 static int field(const char *s, int lo, int hi, uint64_t *bits, bool *star) {
     *bits = 0; if (star) *star = false;
     char buf[128]; snprintf(buf, sizeof buf, "%s", s);
@@ -174,11 +152,12 @@ int aa_spec_parse(const char *in0, int64_t now, const char *zone, aa_spec *sp, c
     if (!nt) { *err = "expected a time"; return -1; }
     if (tomorrow || today) {
         if (nt != 1) { *err = "give one time for a one-off run"; return -1; }
-        zone_push(zone);
-        time_t t = (time_t)(now / 1000); struct tm tm; localtime_r(&t, &tm);
-        tm.tm_mday += tomorrow; tm.tm_hour = H; tm.tm_min = M; tm.tm_sec = 0; tm.tm_isdst = -1;
-        time_t f = mktime(&tm);
-        zone_pop();
+        const aa_tz *z = aa_tz_get(zone);
+        if (!z) { *err = "unknown time zone"; return -1; }
+        aa_civil c; aa_tz_local(z, now / 1000, &c);
+        int64_t inst[2];
+        if (!aa_tz_from_local(z, c.year, c.mon, c.mday + tomorrow, H, M, 0, inst)) { *err = "that time does not exist that day (clock change); pick another time"; return -1; }
+        time_t f = (time_t)inst[0]; /* a repeated wall time runs at its first occurrence */
         if (today && (int64_t)f * 1000 <= now) { *err = "that time has already passed today; say \"tomorrow at ...\""; return -1; }
         sp->kind = AA_SPEC_ONCE; sp->once_ms = (int64_t)f * 1000;
         snprintf(sp->text, sizeof sp->text, "once, %s at %02d:%02d", tomorrow ? "tomorrow" : "today", H, M);
@@ -193,9 +172,9 @@ int aa_spec_parse(const char *in0, int64_t now, const char *zone, aa_spec *sp, c
     return 0;
 }
 
-static bool day_ok(const aa_spec *sp, const struct tm *tm) {
-    if (!(sp->mon >> (tm->tm_mon + 1) & 1)) return false;
-    bool d = sp->dom >> tm->tm_mday & 1, w = sp->dow >> tm->tm_wday & 1;
+static bool day_ok(const aa_spec *sp, int mon, int mday, int wday) {
+    if (!(sp->mon >> mon & 1)) return false;
+    bool d = sp->dom >> mday & 1, w = sp->dow >> wday & 1;
     if (sp->dom_star && sp->dow_star) return true;
     if (sp->dom_star) return w;
     if (sp->dow_star) return d;
@@ -209,37 +188,28 @@ int64_t aa_spec_next(const aa_spec *sp, int64_t after, const char *zone) {
         int64_t k = (after - sp->anchor_ms) / sp->interval_ms + 1;
         return sp->anchor_ms + k * sp->interval_ms;
     }
-    zone_push(zone);
-    time_t t0 = (time_t)(after / 1000);
-    struct tm day; localtime_r(&t0, &day);
+    const aa_tz *z = aa_tz_get(zone);
+    if (!z) return -1;
+    aa_civil today; aa_tz_local(z, after / 1000 - (after % 1000 < 0), &today);
+    int64_t day0 = aa_days_from_civil(today.year, today.mon, today.mday);
     int64_t best = -1;
     /* walk calendar days (<= 5 years, 1827 iterations worst case); inside a day only the set
      * hour/minute bits are visited, so the cost is O(days + fires) not O(minutes) */
     for (int dd = 0; dd < 1827 && best < 0; dd++) {
-        struct tm d = day; d.tm_mday += dd; d.tm_hour = 12; d.tm_min = 0; d.tm_sec = 0; d.tm_isdst = -1;
-        mktime(&d); /* normalise date */
-        if (!day_ok(sp, &d)) continue;
+        aa_civil d; aa_tz_local(aa_tz_get("UTC"), (day0 + dd) * 86400, &d); /* civil date of that day */
+        if (!day_ok(sp, d.mon, d.mday, d.wday)) continue;
         for (int h = 0; h < 24 && best < 0; h++) {
             if (!(sp->hour >> h & 1)) continue;
             for (int m = 0; m < 60; m++) {
                 if (!(sp->min >> m & 1)) continue;
                 /* A wall time has 0 (gap), 1 or 2 (fall-back) real instants. It fires once, at the
                  * first instant, so the repeated hour never fires twice. */
-                int64_t first = -1;
-                for (int isdst = 0; isdst <= 1; isdst++) {
-                    struct tm c = d; c.tm_hour = h; c.tm_min = m; c.tm_sec = 0; c.tm_isdst = isdst;
-                    time_t f = mktime(&c);
-                    struct tm back; localtime_r(&f, &back);
-                    if (back.tm_hour != h || back.tm_min != m || back.tm_mday != d.tm_mday) continue; /* gap */
-                    if (back.tm_isdst != isdst) continue; /* this interpretation does not exist */
-                    int64_t ms = (int64_t)f * 1000;
-                    if (first < 0 || ms < first) first = ms;
-                }
-                if (first > after && (best < 0 || first < best)) best = first;
+                int64_t inst[2];
+                int k = aa_tz_from_local(z, d.year, d.mon, d.mday, h, m, 0, inst);
+                for (int i = 0; i < k; i++) { int64_t ms = inst[i] * 1000; if (i == 0 && ms > after && (best < 0 || ms < best)) best = ms; }
                 if (best >= 0) break;
             }
         }
     }
-    zone_pop();
     return best;
 }

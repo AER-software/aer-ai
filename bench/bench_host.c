@@ -219,6 +219,7 @@ int main(int argc, char **argv) {
     char os[64] = ""; p = popen("sw_vers -productVersion 2>/dev/null || uname -r", "r"); if (p) { if (fgets(os, sizeof os, p)) os[strcspn(os, "\n")] = 0; pclose(p); }
     snprintf(platform_id, sizeof platform_id, "%s/%s", hw, os);
     for (char *c = platform_id; *c; c++) if (*c == ',' || *c == ' ') *c = '_';
+    setvbuf(stdout, NULL, _IOLBF, 0); /* progress is visible when piped */
     mkdir(dir, 0755);
     char path[1200]; snprintf(path, sizeof path, "%s/%s-l0.csv", dir, build_id);
     out = fopen(path, "w");
