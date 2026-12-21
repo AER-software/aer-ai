@@ -1,0 +1,48 @@
+/* Internal helpers shared by the command implementation files. */
+#ifndef AA_CMD_INT_H
+#define AA_CMD_INT_H
+#include "api/cmd.h"
+#include "git/git.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+/* every handler has the same signature; not all use every parameter */
+#pragma GCC diagnostic ignored "-Wunused-parameter"
+#define ARGS aa_host *h, const aa_caller *c, const aj *a, aa_jw *w, aa_buf *err
+#define FAIL(code, ...) do { aa_buf_printf(err, __VA_ARGS__); return (code); } while (0)
+enum { E_INVALID = 1, E_NOT_FOUND = 2, E_DENIED = 3, E_CONFLICT = 4, E_UNAVAILABLE = 5, E_INTERNAL = 6, E_TIMEOUT = 7 };
+
+static inline aj *obj_get(aa_host *h, aa_coll_id cid, const char *id) { aa_obj *o = aa_coll_get(aa_host_coll(h, cid), id ? id : ""); return o ? o->v : NULL; }
+static inline aj *obj_copy(aa_host *h, aa_coll_id cid, const char *id) { aj *v = obj_get(h, cid, id); return v ? aj_clone(v) : NULL; }
+static inline const char *sarg(const aj *a, const char *k) { const char *s = aj_str(a, k, NULL); return s && *s ? s : NULL; }
+
+/* defined in cmd_session.c */
+void cmd_write_session(aa_jw *w, aa_host *h, const char *sid, const aj *s);
+int cmd_open_session(aa_host *h, const aa_caller *c, const aj *a, char sid_out[48], aa_buf *err);
+const char *cmd_caller_session(const aa_caller *c, const aj *a, const char *key);
+bool cmd_visible(aa_host *h, const aa_caller *c, const aj *session);
+
+#define CMD(n) int n(ARGS)
+/* sessions & delegation */
+CMD(c_version); CMD(c_doctor); CMD(c_agents_list); CMD(c_agents_create); CMD(c_project_open); CMD(c_projects_list); CMD(c_clone);
+CMD(c_session_open); CMD(c_session_open_many); CMD(c_session_list); CMD(c_session_read); CMD(c_session_send);
+CMD(c_session_wait); CMD(c_session_stop); CMD(c_session_close); CMD(c_session_tag); CMD(c_session_update);
+CMD(c_whoami); CMD(c_children); CMD(c_report_to_parent); CMD(c_submit_result); CMD(c_set_parent);
+CMD(c_session_diff); CMD(c_session_revert); CMD(c_session_follow); CMD(c_split_pane); CMD(c_open_browser);
+CMD(c_inbox); CMD(c_decision_resolve); CMD(c_question_answer); CMD(c_grants_list); CMD(c_grant_revoke);
+CMD(c_approval_request); CMD(c_decision_wait);
+CMD(c_host_stop); CMD(c_hosts_list); CMD(c_terminals_create); CMD(c_worktree_cleanup); CMD(c_usage);
+/* notes */
+CMD(c_notes_list); CMD(c_notes_read); CMD(c_notes_create); CMD(c_notes_append); CMD(c_notes_update_block);
+CMD(c_notes_delete_block); CMD(c_notes_replace);
+/* schedules / automations */
+CMD(c_schedule_preview); CMD(c_schedule_create); CMD(c_schedule_list); CMD(c_schedule_delete); CMD(c_schedule_pause);
+CMD(c_schedule_resume); CMD(c_schedule_run); CMD(c_schedule_logs); CMD(c_schedule_get_prompt); CMD(c_schedule_set_prompt); CMD(c_schedule_retrieve);
+/* events */
+CMD(c_sources_list); CMD(c_source_connect); CMD(c_route_create); CMD(c_route_update); CMD(c_routes_list);
+CMD(c_route_delete); CMD(c_route_runs); CMD(c_events_log); CMD(c_events_replay); CMD(c_events_reply); CMD(c_events_ingest);
+/* tasks / workspaces / org */
+CMD(c_tasks_create); CMD(c_tasks_list); CMD(c_tasks_retrieve); CMD(c_tasks_update); CMD(c_tasks_delete); CMD(c_task_statuses);
+CMD(c_workspaces_list); CMD(c_workspaces_create); CMD(c_workspaces_update); CMD(c_workspaces_delete); CMD(c_org_members);
+#endif

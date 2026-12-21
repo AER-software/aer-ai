@@ -1,0 +1,978 @@
+/* Projects, doctor, notes, schedules, event sources/routes, tasks, workspaces, organization. */
+#include "cmd_int.h"
+#include "platform/proc.h"
+#include "platform/digest.h"
+#include "sched/cron.h"
+#include <dirent.h>
+#include <limits.h>
+#include <sys/stat.h>
+#include <sys/statvfs.h>
+#include <unistd.h>
+
+/* ---------------- basics ---------------- */
+CMD(c_version) {
+    (void)h; (void)c; (void)a; (void)err;
+    jw_kstr(w, "version", AA_VERSION); jw_kint(w, "api", 1); jw_kint(w, "journal_format", 1);
+    jw_kstr(w, "language", "C17");
+    return 0;
+}
+CMD(c_agents_list) {
+    (void)c; (void)err;
+    bool probe = aj_bool(a, "probe", false);
+    size_t n; const aa_profile *p = aa_profiles(&n);
+    jw_key(w, "agents"); jw_arr(w);
+    for (size_t i = 0; i < n; i++) {
+        if (p[i].level == AL_CATALOG && !aj_bool(a, "include_catalog", false)) continue;
+        jw_obj(w);
+        jw_kstr(w, "id", p[i].id); jw_kstr(w, "name", p[i].name); jw_kstr(w, "command", p[i].exe);
+        jw_kstr(w, "level", aa_level_name(p[i].level)); jw_kstr(w, "protocol", aa_proto_name(p[i].proto)); jw_kstr(w, "evidence", p[i].evidence);
+        jw_key(w, "capabilities"); jw_arr(w);
+        static const char *const cn[] = { "model", "effort", "approval", "resume", "fork", "steer", "questions", "usage", "remote", "plan", "status" };
+        for (int b = 0; b < 11; b++) if (p[i].caps & (1u << b)) jw_str(w, cn[b]);
+        jw_end_arr(w);
+        if (probe) {
+            aa_probe pr; aa_probe_profile(&p[i], NULL, NULL, &pr);
+            jw_kstr(w, "status", aa_probe_state_name(pr.st)); jw_kstr(w, "path", pr.path); jw_kstr(w, "version", pr.version); jw_kstr(w, "fix", pr.fix);
+        }
+        jw_end_obj(w);
+    }
+    aa_coll *st = aa_host_coll(h, AC_COLL_SETTINGS);
+    for (size_t i = 0; i < st->n; i++) if (!strncmp(st->o[i].id, "agent:", 6)) { jw_value(w, st->o[i].v); }
+    jw_end_arr(w);
+    return 0;
+}
+CMD(c_agents_create) { /* custom profile: user names a trusted executable */
+    (void)c;
+    const char *name = sarg(a, "name"), *exe = sarg(a, "command");
+    if (!name || !exe) FAIL(E_INVALID, "name and command are required");
+    char path[PATH_MAX];
+    int r = aa_which(exe, NULL, path, sizeof path);
+    if (r) FAIL(E_INVALID, "command '%s' not found in trusted locations (absolute path or PATH, never the project folder)", exe);
+    aj *v = aj_new(AJ_OBJ);
+    aj_set_str(v, "id", name); aj_set_str(v, "name", name); aj_set_str(v, "command", path); aj_set_str(v, "level", "custom");
+    aj_set_str(v, "protocol", aj_str(a, "protocol", "pty"));
+    if (aj_get(a, "args")) aj_set(v, "args", aj_clone(aj_get(a, "args")));
+    aj_set_str(v, "evidence", "user-declared");
+    char id[80]; snprintf(id, sizeof id, "agent:%s", name);
+    aa_host_put(h, AC_COLL_SETTINGS, id, v);
+    jw_kstr(w, "id", name); jw_kstr(w, "command", path);
+    return 0;
+}
+CMD(c_doctor) {
+    (void)a; (void)c; (void)err;
+    jw_kstr(w, "version", AA_VERSION);
+    jw_kstr(w, "state_dir", aa_host_dir(h));
+    jw_kbool(w, "state_writable", access(aa_host_dir(h), W_OK) == 0);
+    char g[PATH_MAX]; jw_kbool(w, "git", aa_which("git", NULL, g, sizeof g) == 0);
+#ifdef __APPLE__
+    jw_kstr(w, "platform", "macos");
+#else
+    jw_kstr(w, "platform", "linux");
+#endif
+    size_t n; const aa_profile *p = aa_profiles(&n);
+    jw_key(w, "agents"); jw_arr(w);
+    int ready = 0;
+    for (size_t i = 0; i < n; i++) {
+        if (p[i].level == AL_CATALOG) continue;
+        aa_probe pr; aa_probe_profile(&p[i], NULL, NULL, &pr);
+        if (pr.st == PS_READY) ready++;
+        jw_obj(w); jw_kstr(w, "id", p[i].id); jw_kstr(w, "status", aa_probe_state_name(pr.st));
+        if (pr.version[0]) jw_kstr(w, "version", pr.version);
+        jw_kstr(w, "fix", pr.fix); jw_end_obj(w);
+    }
+    jw_end_arr(w);
+    jw_kint(w, "agents_ready", ready);
+    return 0;
+}
+
+CMD(c_project_open) {
+    (void)c;
+    const char *path = sarg(a, "path");
+    char real[PATH_MAX];
+    if (!path || !realpath(path, real)) FAIL(E_INVALID, "folder not found: %s", path ? path : "(none)");
+    struct stat st; if (stat(real, &st) || !S_ISDIR(st.st_mode)) FAIL(E_INVALID, "not a folder");
+    aa_repo r; aa_git_inspect(real, &r);
+    const char *root = r.is_git ? r.root : real;
+    aa_coll *ps = aa_host_coll(h, AC_COLL_PROJECTS);
+    char pid[48] = "";
+    for (size_t i = 0; i < ps->n; i++) if (!strcmp(aj_str(ps->o[i].v, "path", ""), root)) snprintf(pid, sizeof pid, "%s", ps->o[i].id);
+    if (!pid[0]) aa_host_new_id(h, "p", pid);
+    aj *v = aj_new(AJ_OBJ);
+    const char *base = strrchr(root, '/');
+    aj_set_str(v, "path", root); aj_set_str(v, "name", sarg(a, "name") ? sarg(a, "name") : base ? base + 1 : root);
+    aj_set_bool(v, "git", r.is_git); aj_set_num(v, "opened", (double)aa_host_now(h));
+    aa_host_put(h, AC_COLL_PROJECTS, pid, v);
+    jw_kstr(w, "project_id", pid); jw_kstr(w, "path", root); jw_kbool(w, "git", r.is_git);
+    if (r.is_git) { jw_kstr(w, "branch", r.branch); jw_kbool(w, "dirty", r.dirty); }
+    else jw_kstr(w, "note", "Plain folder: chat and edits work; branches, separate copies and diffs need Git (run `git init` to enable them).");
+    return 0;
+}
+CMD(c_projects_list) {
+    (void)a; (void)c; (void)err;
+    aa_coll *ps = aa_host_coll(h, AC_COLL_PROJECTS);
+    jw_key(w, "projects"); jw_arr(w);
+    for (size_t i = ps->n; i-- > 0;) { jw_obj(w); jw_kstr(w, "id", ps->o[i].id); for (aj *x = ps->o[i].v->child; x; x = x->next) { jw_key(w, x->key); jw_value(w, x); } jw_end_obj(w); }
+    jw_end_arr(w);
+    return 0;
+}
+CMD(c_clone) {
+    const char *url = sarg(a, "url"), *dest = sarg(a, "dest");
+    if (!url || !dest) FAIL(E_INVALID, "url and dest are required");
+    if (url[0] == '-' || dest[0] == '-') FAIL(E_INVALID, "invalid url or destination");
+    if (strncmp(url, "https://", 8) && strncmp(url, "ssh://", 6) && strncmp(url, "git@", 4) && strncmp(url, "file://", 7)) FAIL(E_INVALID, "use an https, ssh or file URL");
+    const char *args[] = { "clone", "--", url, dest, NULL };
+    aa_buf o = {0};
+    int r = aa_git(NULL, args, &o, 600000);
+    aa_buf_free(&o);
+    if (r) FAIL(E_UNAVAILABLE, "git clone failed (exit %d)", r);
+    aj *b = aj_new(AJ_OBJ); aj_set_str(b, "path", dest);
+    r = c_project_open(h, c, b, w, err); aj_free(b);
+    return r;
+}
+CMD(c_hosts_list) {
+    (void)a; (void)err;
+    char hn[256] = "localhost"; gethostname(hn, sizeof hn);
+    jw_key(w, "hosts"); jw_arr(w);
+    jw_obj(w); jw_kstr(w, "id", "local"); jw_kstr(w, "name", hn); jw_kstr(w, "status", "connected");
+    jw_kint(w, "cpus", sysconf(_SC_NPROCESSORS_ONLN));
+    struct statvfs sv; if (!statvfs(aa_host_dir(h), &sv)) jw_kint(w, "disk_free_bytes", (long long)sv.f_bavail * (long long)sv.f_frsize);
+    aa_coll *ss = aa_host_coll(h, AC_COLL_SESSIONS); int nch = 0;
+    for (size_t i = 0; i < ss->n; i++) if (!strcmp(aj_str(ss->o[i].v, "host", "local"), "local") && cmd_visible(h, c, ss->o[i].v)) nch++;
+    jw_kint(w, "chats", nch);
+    jw_end_obj(w);
+    aa_coll *hs = aa_host_coll(h, AC_COLL_HOSTS);
+    for (size_t i = 0; i < hs->n; i++) { jw_obj(w); jw_kstr(w, "id", hs->o[i].id); for (aj *x = hs->o[i].v->child; x; x = x->next) { jw_key(w, x->key); jw_value(w, x); } jw_end_obj(w); }
+    jw_end_arr(w);
+    return 0;
+}
+
+/* ---------------- notes (F069-F071, F101) ---------------- */
+static void block_new(aa_host *h, aj *arr, const char *type, const char *text, int indent) {
+    char id[48]; aa_host_new_id(h, "blk", id);
+    aj *b = aj_new(AJ_OBJ);
+    aj_set_str(b, "id", id); aj_set_str(b, "type", type); aj_set_str(b, "text", text); aj_set_num(b, "rev", 1);
+    if (indent) aj_set_num(b, "indent", indent);
+    aj_push(arr, b);
+}
+static aj *md_to_blocks(aa_host *h, const char *md) {
+    aj *arr = aj_new(AJ_ARR);
+    const char *p = md;
+    while (p && *p) {
+        const char *e = strchr(p, '\n'); size_t n = e ? (size_t)(e - p) : strlen(p);
+        char line[4096]; if (n >= sizeof line) n = sizeof line - 1;
+        memcpy(line, p, n); line[n] = 0;
+        p = e ? e + 1 : NULL;
+        int ind = 0; char *l = line; while (l[0] == ' ' && l[1] == ' ') { ind++; l += 2; }
+        if (!strncmp(l, "```", 3)) { /* fenced code until closing fence */
+            aa_buf code = {0}; char lang[32]; snprintf(lang, sizeof lang, "%s", l + 3);
+            while (p && *p) {
+                const char *e2 = strchr(p, '\n'); size_t n2 = e2 ? (size_t)(e2 - p) : strlen(p);
+                if (n2 >= 3 && !strncmp(p, "```", 3)) { p = e2 ? e2 + 1 : NULL; break; }
+                if (code.n) aa_buf_putc(&code, '\n');
+                aa_buf_put(&code, p, n2); p = e2 ? e2 + 1 : NULL;
+            }
+            block_new(h, arr, "code_block", aa_buf_cstr(&code), ind);
+            aj_set_str(aj_at(arr, arr->len - 1), "lang", lang);
+            aa_buf_free(&code); continue;
+        }
+        if (!*l) continue;
+        if (!strncmp(l, "### ", 4)) block_new(h, arr, "heading_3", l + 4, ind);
+        else if (!strncmp(l, "## ", 3)) block_new(h, arr, "heading_2", l + 3, ind);
+        else if (!strncmp(l, "# ", 2)) block_new(h, arr, "heading_1", l + 2, ind);
+        else if (!strncmp(l, "- [ ] ", 6) || !strncmp(l, "- [x] ", 6) || !strncmp(l, "- [X] ", 6)) { block_new(h, arr, "todo_item", l + 6, ind); aj_set_bool(aj_at(arr, arr->len - 1), "checked", l[3] != ' '); }
+        else if (!strncmp(l, "- ", 2) || !strncmp(l, "* ", 2)) block_new(h, arr, "bulleted_item", l + 2, ind);
+        else if (l[0] >= '0' && l[0] <= '9' && strstr(l, ". ") && strstr(l, ". ") - l <= 3) block_new(h, arr, "numbered_item", strstr(l, ". ") + 2, ind);
+        else if (!strncmp(l, "> [!", 4) && strchr(l, ']')) block_new(h, arr, "callout", strchr(l, ']') + 1 + (strchr(l, ']')[1] == ' '), ind);
+        else if (!strncmp(l, "> ", 2)) block_new(h, arr, "quote", l + 2, ind);
+        else if (!strcmp(l, "---") || !strcmp(l, "***")) block_new(h, arr, "divider", "", ind);
+        else if (!strncmp(l, "$$", 2)) block_new(h, arr, "equation", l + 2, ind);
+        else if (l[0] == '|') {
+            if (strspn(l, "|-: ") == strlen(l)) continue; /* separator row */
+            aj *last = arr->len ? aj_at(arr, arr->len - 1) : NULL;
+            aj *row = aj_new(AJ_ARR);
+            char *save = NULL, tmp[4096]; snprintf(tmp, sizeof tmp, "%s", l + 1);
+            for (char *cell = strtok_r(tmp, "|", &save); cell; cell = strtok_r(NULL, "|", &save)) {
+                while (*cell == ' ') cell++;
+                size_t cl = strlen(cell); while (cl && cell[cl - 1] == ' ') cell[--cl] = 0;
+                aj_push(row, aj_new_str(cell));
+            }
+            if (last && !strcmp(aj_str(last, "type", ""), "table")) aj_push(aj_get(last, "rows"), row);
+            else { block_new(h, arr, "table", "", ind); aj *t = aj_at(arr, arr->len - 1); aj_set(t, "rows", aj_new(AJ_ARR)); aj_push(aj_get(t, "rows"), row); }
+        } else block_new(h, arr, "paragraph", l, ind);
+    }
+    return arr;
+}
+static void blocks_to_md(const aj *blocks, aa_buf *o, int *lossy) {
+    int num = 0;
+    for (const aj *b = blocks ? blocks->child : NULL; b; b = b->next) {
+        const char *t = aj_str(b, "type", "paragraph"), *x = aj_str(b, "text", "");
+        for (int i = 0; i < (int)aj_num(b, "indent", 0); i++) aa_buf_puts(o, "  ");
+        if (strcmp(t, "numbered_item")) num = 0;
+        if (!strcmp(t, "heading_1")) aa_buf_printf(o, "# %s\n", x);
+        else if (!strcmp(t, "heading_2")) aa_buf_printf(o, "## %s\n", x);
+        else if (!strcmp(t, "heading_3")) aa_buf_printf(o, "### %s\n", x);
+        else if (!strcmp(t, "todo_item")) aa_buf_printf(o, "- [%c] %s\n", aj_bool(b, "checked", false) ? 'x' : ' ', x);
+        else if (!strcmp(t, "bulleted_item")) aa_buf_printf(o, "- %s\n", x);
+        else if (!strcmp(t, "numbered_item")) aa_buf_printf(o, "%d. %s\n", ++num, x);
+        else if (!strcmp(t, "quote")) aa_buf_printf(o, "> %s\n", x);
+        else if (!strcmp(t, "callout")) aa_buf_printf(o, "> [!NOTE] %s\n", x);
+        else if (!strcmp(t, "divider")) aa_buf_puts(o, "---\n");
+        else if (!strcmp(t, "equation")) aa_buf_printf(o, "$$%s\n", x);
+        else if (!strcmp(t, "code_block")) aa_buf_printf(o, "```%s\n%s\n```\n", aj_str(b, "lang", ""), x);
+        else if (!strcmp(t, "toggle")) { aa_buf_printf(o, "- %s\n", x); if (lossy) (*lossy)++; } /* Markdown has no toggle */
+        else if (!strcmp(t, "table")) {
+            aj *rows = aj_get(b, "rows"); size_t ri = 0;
+            for (aj *r = rows ? rows->child : NULL; r; r = r->next, ri++) {
+                aa_buf_putc(o, '|'); for (aj *cl = r->child; cl; cl = cl->next) aa_buf_printf(o, " %s |", cl->s ? cl->s : "");
+                aa_buf_putc(o, '\n');
+                if (ri == 0) { aa_buf_putc(o, '|'); for (aj *cl = r->child; cl; cl = cl->next) aa_buf_puts(o, " --- |"); aa_buf_putc(o, '\n'); }
+            }
+        } else aa_buf_printf(o, "%s\n", x);
+    }
+}
+static aj *note_vis(aa_host *h, const aa_caller *c, const char *id) {
+    aj *n = id ? obj_get(h, AC_COLL_NOTES, id) : NULL;
+    if (!n || strcmp(aj_str(n, "org", ""), c && c->org ? c->org : "")) return NULL;
+    /* a worker may only read notes of its own project (F071) */
+    if (c && c->session_id && *aj_str(n, "project_path", "")) {
+        aj *s = obj_get(h, AC_COLL_SESSIONS, c->session_id);
+        if (s && strcmp(aj_str(s, "project", ""), aj_str(n, "project_path", ""))) return NULL;
+    }
+    return n;
+}
+static void note_out(aa_jw *w, const char *id, const aj *n) {
+    jw_key(w, "note"); jw_obj(w); jw_kstr(w, "id", id);
+    for (aj *x = n->child; x; x = x->next) { jw_key(w, x->key); jw_value(w, x); }
+    aa_buf md = {0}; int lossy = 0; blocks_to_md(aj_get(n, "blocks"), &md, &lossy);
+    jw_kstr(w, "markdown", aa_buf_cstr(&md)); if (lossy) jw_kint(w, "markdown_loss_warnings", lossy);
+    aa_buf_free(&md); jw_end_obj(w);
+}
+static void note_save(aa_host *h, const char *id, aj *n, const aa_caller *c, const char *what) {
+    aj_set_num(n, "rev", aj_num(n, "rev", 0) + 1);
+    aj_set_num(n, "updated", (double)aa_host_now(h));
+    aj_set_str(n, "last_editor", c && c->session_id ? c->session_id : c && c->kind ? c->kind : "user");
+    aa_host_put(h, AC_COLL_NOTES, id, n);
+    aj *ev = aj_new(AJ_OBJ); aj_set_str(ev, "k", "note"); aj_set_str(ev, "note", id); aj_set_str(ev, "t", what);
+    aa_host_event(h, "_notes", ev);
+}
+CMD(c_notes_list) {
+    (void)err;
+    const char *pp = sarg(a, "project_path");
+    aa_coll *ns = aa_host_coll(h, AC_COLL_NOTES);
+    jw_key(w, "notes"); jw_arr(w);
+    for (size_t i = ns->n; i-- > 0;) {
+        aj *n = note_vis(h, c, ns->o[i].id);
+        if (!n || (aj_bool(n, "archived", false) && !aj_bool(a, "include_archived", false))) continue;
+        if (pp && !strstr(aj_str(n, "project_path", ""), pp) && !strstr(aj_str(n, "title", ""), pp)) continue;
+        jw_obj(w); jw_kstr(w, "id", ns->o[i].id); jw_kstr(w, "title", aj_str(n, "title", "")); jw_kstr(w, "icon", aj_str(n, "icon", ""));
+        jw_kstr(w, "project_path", aj_str(n, "project_path", "")); jw_kint(w, "rev", (long long)aj_num(n, "rev", 0)); jw_end_obj(w);
+    }
+    jw_end_arr(w);
+    return 0;
+}
+CMD(c_notes_read) { aj *n = note_vis(h, c, sarg(a, "note_id")); if (!n) FAIL(E_NOT_FOUND, "note not found"); note_out(w, sarg(a, "note_id"), n); return 0; }
+CMD(c_notes_create) {
+    const char *title = sarg(a, "title");
+    if (!title) FAIL(E_INVALID, "title is required");
+    char id[48]; aa_host_new_id(h, "n", id);
+    aj *n = aj_new(AJ_OBJ);
+    aj_set_str(n, "title", title); aj_set_str(n, "icon", aj_str(a, "icon", "")); aj_set_str(n, "project_path", aj_str(a, "project_path", ""));
+    aj_set_str(n, "org", c && c->org ? c->org : ""); aj_set_num(n, "created", (double)aa_host_now(h));
+    aj *blocks = sarg(a, "markdown") ? md_to_blocks(h, sarg(a, "markdown")) : aj_new(AJ_ARR);
+    for (aj *b = aj_get(a, "blocks") ? aj_get(a, "blocks")->child : NULL; b; b = b->next) block_new(h, blocks, aj_str(b, "type", "paragraph"), aj_str(b, "text", ""), (int)aj_num(b, "indent", 0));
+    aj_set(n, "blocks", blocks);
+    note_save(h, id, n, c, "created");
+    note_out(w, id, obj_get(h, AC_COLL_NOTES, id));
+    return 0;
+}
+CMD(c_notes_append) {
+    const char *id = sarg(a, "note_id");
+    aj *n0 = note_vis(h, c, id); if (!n0) FAIL(E_NOT_FOUND, "note not found");
+    aj *n = aj_clone(n0);
+    aj *blocks = aj_get(n, "blocks"); if (!blocks) { aj_set(n, "blocks", aj_new(AJ_ARR)); blocks = aj_get(n, "blocks"); }
+    aj *add = sarg(a, "markdown") ? md_to_blocks(h, sarg(a, "markdown")) : aj_new(AJ_ARR);
+    for (aj *b = aj_get(a, "blocks") ? aj_get(a, "blocks")->child : NULL; b; b = b->next) block_new(h, add, aj_str(b, "type", "paragraph"), aj_str(b, "text", ""), (int)aj_num(b, "indent", 0));
+    size_t at = blocks->len;
+    if (sarg(a, "after_block_id")) {
+        size_t i = 0; bool found = false;
+        for (aj *b = blocks->child; b; b = b->next, i++) if (!strcmp(aj_str(b, "id", ""), sarg(a, "after_block_id"))) { at = i + 1; found = true; break; }
+        if (!found) { aj_free(add); aj_free(n); FAIL(E_NOT_FOUND, "block not found"); }
+    }
+    while (add->len) aj_insert_at(blocks, at++, aj_detach_at(add, 0));
+    aj_free(add);
+    note_save(h, id, n, c, "appended");
+    note_out(w, id, obj_get(h, AC_COLL_NOTES, id));
+    return 0;
+}
+CMD(c_notes_update_block) {
+    const char *id = sarg(a, "note_id"), *bid = sarg(a, "block_id");
+    aj *n0 = note_vis(h, c, id); if (!n0) FAIL(E_NOT_FOUND, "note not found");
+    aj *n = aj_clone(n0);
+    if (sarg(a, "title")) aj_set_str(n, "title", sarg(a, "title"));
+    aj *blk = NULL;
+    for (aj *b = aj_get(n, "blocks") ? aj_get(n, "blocks")->child : NULL; b && bid; b = b->next) if (!strcmp(aj_str(b, "id", ""), bid)) blk = b;
+    if (bid && !blk) { aj_free(n); FAIL(E_NOT_FOUND, "block not found"); }
+    if (blk) {
+        /* optimistic concurrency per block: a stale base revision keeps both versions */
+        if (aj_get(a, "base_rev") && aj_num(a, "base_rev", 0) != aj_num(blk, "rev", 1)) {
+            aj *conf = aj_new(AJ_OBJ); aj_set_str(conf, "text", aj_str(a, "text", "")); aj_set_str(conf, "by", c && c->session_id ? c->session_id : "user");
+            aj_set_num(conf, "base_rev", aj_num(a, "base_rev", 0));
+            aj_set(blk, "conflict", conf);
+            note_save(h, id, n, c, "conflict");
+            FAIL(E_CONFLICT, "block changed since revision %d; both versions are kept on the block (choose one to resolve)", (int)aj_num(a, "base_rev", 0));
+        }
+        static const char *const sf[] = { "type", "text", "lang", "detail", "icon", NULL };
+        for (int i = 0; sf[i]; i++) if (aj_get(a, sf[i])) aj_set_str(blk, sf[i], aj_str(a, sf[i], ""));
+        if (aj_get(a, "checked")) aj_set_bool(blk, "checked", aj_bool(a, "checked", false));
+        if (aj_get(a, "indent")) aj_set_num(blk, "indent", aj_num(a, "indent", 0));
+        aj_del(blk, "conflict");
+        aj_set_num(blk, "rev", aj_num(blk, "rev", 1) + 1);
+    }
+    note_save(h, id, n, c, "block updated");
+    note_out(w, id, obj_get(h, AC_COLL_NOTES, id));
+    return 0;
+}
+CMD(c_notes_delete_block) {
+    const char *id = sarg(a, "note_id"), *bid = sarg(a, "block_id");
+    aj *n0 = note_vis(h, c, id); if (!n0) FAIL(E_NOT_FOUND, "note not found");
+    aj *n = aj_clone(n0); aj *blocks = aj_get(n, "blocks"); size_t i = 0;
+    for (aj *b = blocks ? blocks->child : NULL; b; b = b->next, i++) if (bid && !strcmp(aj_str(b, "id", ""), bid)) {
+        aj *gone = aj_detach_at(blocks, i);
+        aj *trash = aj_clone(aj_get(n, "trash")); if (!trash) trash = aj_new(AJ_ARR); /* recoverable */
+        aj_push(trash, gone); aj_set(n, "trash", trash);
+        note_save(h, id, n, c, "block deleted");
+        jw_kbool(w, "deleted", true);
+        return 0;
+    }
+    aj_free(n);
+    FAIL(E_NOT_FOUND, "block not found");
+}
+CMD(c_notes_replace) {
+    const char *id = sarg(a, "note_id");
+    aj *n0 = note_vis(h, c, id); if (!n0) FAIL(E_NOT_FOUND, "note not found");
+    if (!aj_get(a, "markdown")) FAIL(E_INVALID, "markdown is required");
+    aj *n = aj_clone(n0);
+    aj *hist = aj_clone(aj_get(n, "history")); if (!hist) hist = aj_new(AJ_ARR);
+    aj_push(hist, aj_clone(aj_get(n, "blocks"))); /* previous content stays recoverable */
+    while (hist->len > 20) aj_free(aj_detach_at(hist, 0));
+    aj_set(n, "history", hist);
+    aj_set(n, "blocks", md_to_blocks(h, aj_str(a, "markdown", "")));
+    if (sarg(a, "title")) aj_set_str(n, "title", sarg(a, "title"));
+    note_save(h, id, n, c, "replaced");
+    note_out(w, id, obj_get(h, AC_COLL_NOTES, id));
+    return 0;
+}
+
+/* ---------------- schedules / automations (F080-F082) ---------------- */
+static int spec_of(aa_host *h, const aj *s, aa_spec *sp, const char **e) {
+    (void)h;
+    return aa_spec_parse(aj_str(s, "when", ""), (int64_t)aj_num(s, "anchor", 0), aj_str(s, "zone", ""), sp, e);
+}
+static void sched_out(aa_host *h, aa_jw *w, const char *id, const aj *s) {
+    jw_obj(w); jw_kstr(w, "id", id);
+    for (aj *x = s->child; x; x = x->next) if (strcmp(x->key, "runs")) { jw_key(w, x->key); jw_value(w, x); }
+    aa_spec sp; const char *e;
+    if (!spec_of(h, s, &sp, &e)) {
+        int64_t nx = aa_spec_next(&sp, aa_host_now(h), aj_str(s, "zone", ""));
+        jw_kint(w, "next_run", nx);
+        char b[64]; if (nx > 0) { aa_fmt_time(nx, aj_str(s, "zone", ""), b, sizeof b); jw_kstr(w, "next_run_text", b); }
+        jw_kstr(w, "description", sp.text);
+    }
+    aj *runs = aj_get(s, "runs");
+    jw_key(w, "recent_runs"); jw_arr(w);
+    size_t skip = runs && runs->len > 5 ? runs->len - 5 : 0, i = 0;
+    for (aj *r = runs ? runs->child : NULL; r; r = r->next, i++) if (i >= skip) jw_value(w, r);
+    jw_end_arr(w);
+    jw_end_obj(w);
+}
+static void arm(aa_host *h, const char *id) {
+    aj *s = obj_get(h, AC_COLL_SCHEDULES, id);
+    aa_spec sp; const char *e;
+    if (!s || spec_of(h, s, &sp, &e)) return;
+    int64_t nx = aa_spec_next(&sp, aa_host_now(h), aj_str(s, "zone", ""));
+    if (nx > 0) aa_host_arm_timer(h, aj_bool(s, "wake", false) ? nx - 120000 : nx, id); /* optional wake 2 min early */
+}
+CMD(c_schedule_preview) {
+    (void)c;
+    const char *when = sarg(a, "when") ? sarg(a, "when") : sarg(a, "cron");
+    if (!when) FAIL(E_INVALID, "when is required");
+    const char *zone = aj_str(a, "zone", "");
+    aa_spec sp; const char *e;
+    int64_t now = aa_host_now(h);
+    if (aa_spec_parse(when, now, zone, &sp, &e)) { jw_kbool(w, "needs_clarification", true); jw_kstr(w, "question", e); return 0; }
+    jw_kstr(w, "description", sp.text);
+    int count = (int)aj_num(a, "count", 5); if (count < 1 || count > 50) count = 5;
+    jw_key(w, "next"); jw_arr(w);
+    int64_t t = now;
+    for (int i = 0; i < count; i++) {
+        t = aa_spec_next(&sp, t, zone);
+        if (t < 0) break;
+        char lz[64], tz[64]; aa_fmt_time(t, NULL, lz, sizeof lz); aa_fmt_time(t, zone, tz, sizeof tz);
+        jw_obj(w); jw_kint(w, "at_ms", t); jw_kstr(w, "local", lz); jw_kstr(w, "target_zone", tz); jw_end_obj(w);
+    }
+    jw_end_arr(w);
+    return 0;
+}
+CMD(c_schedule_create) {
+    const char *sid0 = sarg(a, "schedule_id");
+    aj *s = sid0 ? obj_copy(h, AC_COLL_SCHEDULES, sid0) : aj_new(AJ_OBJ);
+    if (sid0 && !s) FAIL(E_NOT_FOUND, "schedule not found");
+    char when[160] = "";
+    if (sarg(a, "when")) snprintf(when, sizeof when, "%s", sarg(a, "when"));
+    else if (sarg(a, "cron")) snprintf(when, sizeof when, "%s", sarg(a, "cron"));
+    else if (aj_get(a, "in_minutes")) snprintf(when, sizeof when, "in %ld minutes", (long)aj_num(a, "in_minutes", 1));
+    else if (aj_get(a, "at_ms")) { long long d = (long long)aj_num(a, "at_ms", 0) - aa_host_now(h); if (d <= 0) { aj_free(s); FAIL(E_INVALID, "at_ms is in the past"); } snprintf(when, sizeof when, "in %lld seconds", d / 1000 + 1); }
+    if (when[0]) {
+        aa_spec sp; const char *e;
+        if (aa_spec_parse(when, aa_host_now(h), aj_str(a, "zone", ""), &sp, &e)) { aj_free(s); FAIL(E_INVALID, "%s", e); }
+        aj_set_str(s, "when", when); aj_set_num(s, "anchor", (double)aa_host_now(h)); aj_set_str(s, "zone", aj_str(a, "zone", ""));
+    } else if (!sid0) { aj_free(s); FAIL(E_INVALID, "say when: when, cron, in_minutes or at_ms"); }
+    const char *prompt = sarg(a, "prompt");
+    if (!prompt && !sid0) { aj_free(s); FAIL(E_INVALID, "prompt is required"); }
+    if (prompt) aj_set_str(s, "prompt", prompt);
+    char nm[64]; snprintf(nm, sizeof nm, "%.60s", prompt ? prompt : aj_str(s, "name", "schedule"));
+    aj_set_str(s, "name", sarg(a, "name") ? sarg(a, "name") : aj_str(s, "name", nm));
+    static const char *const sf[] = { "cwd", "model_id", "host", "agent", "mode", "fixture_scenario", NULL };
+    for (int i = 0; sf[i]; i++) if (sarg(a, sf[i])) aj_set_str(s, sf[i], sarg(a, sf[i]));
+    if (!aj_get(s, "cwd") && c && c->session_id) { aj *cs = obj_get(h, AC_COLL_SESSIONS, c->session_id); if (cs) aj_set_str(s, "cwd", aj_str(cs, "cwd", "")); }
+    if (!aj_get(s, "cwd")) { aj_free(s); FAIL(E_INVALID, "cwd is required (which project should it run in?)"); }
+    if (aj_get(a, "wake_mac")) aj_set_bool(s, "wake", aj_bool(a, "wake_mac", false));
+    if (aj_get(a, "paused")) aj_set_bool(s, "paused", aj_bool(a, "paused", false));
+    if (aj_get(a, "reuse")) aj_set_bool(s, "reuse", aj_bool(a, "reuse", true));
+    aj_set_str(s, "org", c && c->org ? c->org : "");
+    aj_set_num(s, "gen", aj_num(s, "gen", 0) + 1); /* invalidates armed timers of the old version */
+    char id[48]; if (sid0) snprintf(id, sizeof id, "%s", sid0); else aa_host_new_id(h, "sch", id);
+    aa_host_put(h, AC_COLL_SCHEDULES, id, s);
+    arm(h, id);
+    jw_key(w, "schedule"); sched_out(h, w, id, obj_get(h, AC_COLL_SCHEDULES, id));
+    return 0;
+}
+static aj *sched_vis(aa_host *h, const aa_caller *c, const char *id) {
+    aj *s = id ? obj_get(h, AC_COLL_SCHEDULES, id) : NULL;
+    return s && !strcmp(aj_str(s, "org", ""), c && c->org ? c->org : "") ? s : NULL;
+}
+CMD(c_schedule_list) {
+    (void)a; (void)err;
+    aa_coll *sc = aa_host_coll(h, AC_COLL_SCHEDULES);
+    jw_key(w, "schedules"); jw_arr(w);
+    for (size_t i = 0; i < sc->n; i++) if (sched_vis(h, c, sc->o[i].id)) sched_out(h, w, sc->o[i].id, sc->o[i].v);
+    jw_end_arr(w);
+    return 0;
+}
+CMD(c_schedule_retrieve) { const char *id = sarg(a, "schedule_id"); aj *s = sched_vis(h, c, id); if (!s) FAIL(E_NOT_FOUND, "schedule not found"); jw_key(w, "schedule"); sched_out(h, w, id, s); return 0; }
+CMD(c_schedule_delete) {
+    const char *id = sarg(a, "schedule_id");
+    if (!sched_vis(h, c, id)) FAIL(E_NOT_FOUND, "schedule not found");
+    aa_host_del(h, AC_COLL_SCHEDULES, id);
+    jw_kbool(w, "deleted", true); jw_kstr(w, "note", "sessions it opened remain");
+    return 0;
+}
+static int set_paused(aa_host *h, const aa_caller *c, const aj *a, aa_jw *w, aa_buf *err, bool p) {
+    const char *id = sarg(a, "schedule_id");
+    aj *s0 = sched_vis(h, c, id); if (!s0) FAIL(E_NOT_FOUND, "schedule not found");
+    aj *s = aj_clone(s0); aj_set_bool(s, "paused", p);
+    aa_host_put(h, AC_COLL_SCHEDULES, id, s);
+    if (!p) arm(h, id);
+    jw_kbool(w, "paused", p);
+    return 0;
+}
+CMD(c_schedule_pause) { return set_paused(h, c, a, w, err, true); }
+CMD(c_schedule_resume) { return set_paused(h, c, a, w, err, false); }
+CMD(c_schedule_get_prompt) { aj *s = sched_vis(h, c, sarg(a, "schedule_id")); if (!s) FAIL(E_NOT_FOUND, "schedule not found"); jw_kstr(w, "prompt", aj_str(s, "prompt", "")); return 0; }
+CMD(c_schedule_set_prompt) {
+    const char *id = sarg(a, "schedule_id");
+    aj *s0 = sched_vis(h, c, id); if (!s0) FAIL(E_NOT_FOUND, "schedule not found");
+    if (!sarg(a, "prompt")) FAIL(E_INVALID, "prompt is required");
+    aj *s = aj_clone(s0); aj_set_str(s, "prompt", sarg(a, "prompt")); aa_host_put(h, AC_COLL_SCHEDULES, id, s);
+    jw_kbool(w, "updated", true);
+    return 0;
+}
+CMD(c_schedule_logs) {
+    aj *s = sched_vis(h, c, sarg(a, "schedule_id")); if (!s) FAIL(E_NOT_FOUND, "schedule not found");
+    jw_key(w, "runs"); jw_value(w, aj_get(s, "runs") ? aj_get(s, "runs") : NULL);
+    return 0;
+}
+static void run_schedule(aa_host *h, const char *id, int64_t now, bool manual) {
+    aj *s = obj_copy(h, AC_COLL_SCHEDULES, id);
+    if (!s) return;
+    aj *runs = aj_clone(aj_get(s, "runs")); if (!runs) runs = aj_new(AJ_ARR);
+    aj *rec = aj_new(AJ_OBJ); aj_set_num(rec, "ts", (double)now); aj_set_bool(rec, "manual", manual);
+    const char *prev = aj_str(s, "session", "");
+    aj *ps = *prev ? obj_get(h, AC_COLL_SESSIONS, prev) : NULL;
+    bool reuse = aj_bool(s, "reuse", true) && ps && !strcmp(aj_str(ps, "cwd", ""), aj_str(s, "cwd", "")) &&
+                 (!aj_get(s, "agent") || !strcmp(aj_str(ps, "agent", ""), aj_str(s, "agent", "")));
+    if (ps && aa_host_find_run(h, prev)) {
+        aj_set_str(rec, "outcome", "skipped: previous run still going"); /* no overlapping runs */
+    } else {
+        aa_buf e2 = {0}; aa_caller sys = { .kind = "schedule", .client_id = id, .principal = "scheduler", .org = aj_str(s, "org", "") };
+        char sid[48];
+        int r;
+        if (reuse) {
+            snprintf(sid, sizeof sid, "%s", prev);
+            aj *s2 = aj_clone(ps); aj_set_bool(s2, "resume_native", aj_get(s2, "native_id") != NULL); aa_host_put(h, AC_COLL_SESSIONS, sid, s2);
+            r = aa_host_start_run(h, sid, aj_str(s, "prompt", ""), &e2);
+        } else {
+            aj *oa = aj_new(AJ_OBJ);
+            aj_set_str(oa, "cwd", aj_str(s, "cwd", "")); aj_set_str(oa, "prompt", aj_str(s, "prompt", ""));
+            aj_set_str(oa, "title", aj_str(s, "name", "Scheduled task"));
+            static const char *const pass[] = { "agent", "mode", "fixture_scenario", "host", NULL };
+            for (int i = 0; pass[i]; i++) if (aj_get(s, pass[i])) aj_set_str(oa, pass[i], aj_str(s, pass[i], ""));
+            if (aj_get(s, "model_id")) aj_set_str(oa, "model_id", aj_str(s, "model_id", ""));
+            r = cmd_open_session(h, &sys, oa, sid, &e2);
+            aj_free(oa);
+            if (!r) aj_set_str(s, "session", sid);
+        }
+        aj_set_str(rec, "session", r ? "" : sid);
+        aj_set_str(rec, "outcome", r ? aa_buf_cstr(&e2) : "started");
+        if (r) { aj *ev = aj_new(AJ_OBJ); aj_set_str(ev, "k", "schedule_failed"); aj_set_str(ev, "schedule", id); aj_set_str(ev, "t", aa_buf_cstr(&e2)); aa_host_event(h, "_notify", ev); }
+        aa_buf_free(&e2);
+    }
+    aj_push(runs, rec);
+    while (runs->len > 50) aj_free(aj_detach_at(runs, 0));
+    aj_set(s, "runs", runs);
+    if (!manual) aj_set_num(s, "last_fire", (double)now);
+    aa_host_put(h, AC_COLL_SCHEDULES, id, s);
+}
+CMD(c_schedule_run) {
+    const char *id = sarg(a, "schedule_id");
+    if (!sched_vis(h, c, id)) FAIL(E_NOT_FOUND, "schedule not found");
+    run_schedule(h, id, aa_host_now(h), true); /* runs even if paused; does not unpause (F081) */
+    jw_key(w, "schedule"); sched_out(h, w, id, obj_get(h, AC_COLL_SCHEDULES, id));
+    return 0;
+}
+void aa_cmd_fire_schedule(aa_host *h, const char *id, int64_t now, int64_t due);
+void aa_cmd_fire_schedule(aa_host *h, const char *id, int64_t now, int64_t due) {
+    aj *s = obj_get(h, AC_COLL_SCHEDULES, id);
+    if (!s) return;
+    if (aj_num(s, "last_due", 0) >= (double)due) return; /* duplicate timer for an already handled tick */
+    aj *s2 = aj_clone(s); aj_set_num(s2, "last_due", (double)due); aa_host_put(h, AC_COLL_SCHEDULES, id, s2);
+    s = obj_get(h, AC_COLL_SCHEDULES, id);
+    if (!aj_bool(s, "paused", false)) run_schedule(h, id, now, false);
+    arm(h, id);
+}
+/* Missed ticks after sleep/closed app: run only the newest, and only if within 12 hours. */
+static void catch_up(aa_host *h) {
+    aa_coll *sc = aa_host_coll(h, AC_COLL_SCHEDULES);
+    int64_t now = aa_host_now(h);
+    for (size_t i = 0; i < sc->n; i++) {
+        aj *s = sc->o[i].v;
+        char id[48]; snprintf(id, sizeof id, "%s", sc->o[i].id);
+        aa_spec sp; const char *e;
+        if (spec_of(h, s, &sp, &e)) continue;
+        int64_t last = (int64_t)aj_num(s, "last_fire", aj_num(s, "anchor", 0));
+        int64_t nx = aa_spec_next(&sp, last, aj_str(s, "zone", "")), newest = -1;
+        int guard = 0;
+        while (nx > 0 && nx <= now && guard++ < 100000) { newest = nx; nx = aa_spec_next(&sp, nx, aj_str(s, "zone", "")); }
+        if (newest > 0 && !aj_bool(s, "paused", false)) {
+            if (now - newest <= 12LL * 3600 * 1000) run_schedule(h, id, now, false);
+            else { aj *s2 = aj_clone(s); aj_set_num(s2, "last_fire", (double)now); aa_host_put(h, AC_COLL_SCHEDULES, id, s2); }
+        }
+        arm(h, id);
+    }
+}
+
+/* ---------------- events, sources, routes (F083-F086) ---------------- */
+static aj *src_find(aa_host *h, const char *name) {
+    aa_coll *sc = aa_host_coll(h, AC_COLL_SOURCES);
+    for (size_t i = 0; i < sc->n; i++) if (!strcmp(sc->o[i].id, name) || !strcmp(aj_str(sc->o[i].v, "name", ""), name)) return sc->o[i].v;
+    return NULL;
+}
+CMD(c_sources_list) {
+    (void)a; (void)c; (void)err;
+    aa_coll *sc = aa_host_coll(h, AC_COLL_SOURCES);
+    jw_key(w, "sources"); jw_arr(w);
+    for (size_t i = 0; i < sc->n; i++) {
+        aj *s = sc->o[i].v;
+        jw_obj(w); jw_kstr(w, "id", sc->o[i].id); jw_kstr(w, "name", aj_str(s, "name", "")); jw_kstr(w, "kind", aj_str(s, "kind", ""));
+        jw_kstr(w, "path", aj_str(s, "path", ""));
+        const char *ref = aj_str(s, "secret_env", "");
+        bool works = !*ref || getenv(ref);
+        jw_kbool(w, "working", works);
+        if (!works) jw_kstr(w, "problem", "its secret is not available in this host's environment");
+        jw_end_obj(w); /* never returns tokens */
+    }
+    jw_end_arr(w);
+    return 0;
+}
+CMD(c_source_connect) {
+    (void)c;
+    const char *kind = sarg(a, "kind");
+    static const char *const kinds[] = { "folder", "git", "slack", "github", "linear", "sentry", "vercel", "webhook", "command", "teams", "notion", "gmail", "gcal", NULL };
+    bool ok = false; for (int i = 0; kinds[i] && kind; i++) ok |= !strcmp(kinds[i], kind);
+    if (!ok) FAIL(E_INVALID, "unknown source kind");
+    if ((!strcmp(kind, "folder") || !strcmp(kind, "git")) && !sarg(a, "path")) FAIL(E_INVALID, "path is required for %s sources", kind);
+    char real[PATH_MAX] = "";
+    if (sarg(a, "path") && !realpath(sarg(a, "path"), real)) FAIL(E_INVALID, "path not found");
+    char id[48]; aa_host_new_id(h, "src", id);
+    aj *s = aj_new(AJ_OBJ);
+    aj_set_str(s, "kind", kind); aj_set_str(s, "path", real);
+    aj_set_str(s, "pattern", aj_str(a, "pattern", ""));
+    const char *base = strrchr(real, '/');
+    aj_set_str(s, "name", sarg(a, "name") ? sarg(a, "name") : *real ? (base ? base + 1 : real) : kind);
+    if (sarg(a, "secret_env")) aj_set_str(s, "secret_env", sarg(a, "secret_env")); /* name of an env var; the secret itself is never stored */
+    if (aj_get(a, "argv")) aj_set(s, "argv", aj_clone(aj_get(a, "argv")));
+    aj_set_num(s, "interval_ms", aj_num(a, "interval_ms", 60000));
+    aj_set_num(s, "debounce_ms", aj_num(a, "debounce_ms", 2000));
+    aa_host_put(h, AC_COLL_SOURCES, id, s);
+    jw_kstr(w, "source_id", id);
+    return 0;
+}
+static void route_sentence(const aj *r, aa_buf *b) {
+    aa_buf_printf(b, "When %s sends %s%s, %s %s in %s", aj_str(r, "source", "?"), aj_str(r, "event", "*"),
+                  aj_get(r, "filter") && aj_get(r, "filter")->len ? " (filtered)" : "", aj_str(r, "agent", "the agent"),
+                  !strcmp(aj_str(r, "sessions", "per_conversation"), "one_session") ? "continues one session" : "handles each conversation in its own session",
+                  aj_str(r, "project", "?"));
+    if (!aj_bool(r, "on", true)) aa_buf_puts(b, " (off)");
+}
+CMD(c_route_create) {
+    (void)c;
+    const char *src = sarg(a, "source"), *ev = sarg(a, "event");
+    if (!src || !ev) FAIL(E_INVALID, "source and event are required");
+    if (!src_find(h, src)) FAIL(E_NOT_FOUND, "connect the source first");
+    if (!sarg(a, "project")) FAIL(E_INVALID, "project (folder) is required");
+    const char *ss = aj_str(a, "sessions", "per_conversation");
+    if (strcmp(ss, "per_conversation") && strcmp(ss, "one_session")) FAIL(E_INVALID, "sessions must be per_conversation or one_session");
+    char id[48]; aa_host_new_id(h, "rt", id);
+    aj *r = aj_clone(a); aj_del(r, "_deadline");
+    aj_set_str(r, "sessions", ss); if (!aj_get(r, "on")) aj_set_bool(r, "on", true);
+    if (!aj_get(r, "mode")) aj_set_str(r, "mode", "ask"); /* event text can never raise this */
+    aj_set(r, "threads", aj_new(AJ_OBJ));
+    aa_host_put(h, AC_COLL_ROUTES, id, r);
+    aa_buf b = {0}; route_sentence(r, &b); jw_kstr(w, "route_id", id); jw_kstr(w, "description", aa_buf_cstr(&b)); aa_buf_free(&b);
+    return 0;
+}
+CMD(c_route_update) {
+    (void)c;
+    const char *id = sarg(a, "route_id");
+    aj *r = id ? obj_copy(h, AC_COLL_ROUTES, id) : NULL; if (!r) FAIL(E_NOT_FOUND, "route not found");
+    for (const aj *x = a->child; x; x = x->next) if (strcmp(x->key, "route_id") && strcmp(x->key, "_deadline") && strcmp(x->key, "threads")) aj_set(r, x->key, aj_clone(x));
+    aa_host_put(h, AC_COLL_ROUTES, id, r);
+    aa_buf b = {0}; route_sentence(obj_get(h, AC_COLL_ROUTES, id), &b); jw_kstr(w, "description", aa_buf_cstr(&b)); aa_buf_free(&b);
+    return 0;
+}
+CMD(c_routes_list) {
+    (void)a; (void)c; (void)err;
+    aa_coll *rs = aa_host_coll(h, AC_COLL_ROUTES);
+    jw_key(w, "routes"); jw_arr(w);
+    for (size_t i = 0; i < rs->n; i++) {
+        aa_buf b = {0}; route_sentence(rs->o[i].v, &b);
+        jw_obj(w); jw_kstr(w, "id", rs->o[i].id); jw_kstr(w, "description", aa_buf_cstr(&b)); jw_kbool(w, "on", aj_bool(rs->o[i].v, "on", true)); jw_end_obj(w);
+        aa_buf_free(&b);
+    }
+    jw_end_arr(w);
+    return 0;
+}
+CMD(c_route_delete) { (void)c; const char *id = sarg(a, "route_id"); if (!id || !obj_get(h, AC_COLL_ROUTES, id)) FAIL(E_NOT_FOUND, "route not found"); aa_host_del(h, AC_COLL_ROUTES, id); jw_kbool(w, "deleted", true); return 0; }
+static void evlog_list(aa_host *h, aa_jw *w, const char *route, const char *source, const char *outcome, int limit) {
+    aa_coll *el = aa_host_coll(h, AC_COLL_EVLOG);
+    jw_arr(w);
+    int k = 0;
+    for (size_t i = el->n; i-- > 0 && k < limit;) {
+        aj *e = el->o[i].v;
+        if (route && strcmp(aj_str(e, "route", ""), route)) continue;
+        if (source && strcmp(aj_str(e, "source", ""), source)) continue;
+        if (outcome && strcmp(aj_str(e, "outcome", ""), outcome)) continue;
+        jw_obj(w); jw_kstr(w, "log_id", el->o[i].id);
+        for (aj *x = e->child; x; x = x->next) if (strcmp(x->key, "payload")) { jw_key(w, x->key); jw_value(w, x); }
+        jw_end_obj(w); k++;
+    }
+    jw_end_arr(w);
+}
+CMD(c_route_runs) { (void)c; (void)err; int lim = (int)aj_num(a, "limit", 10); if (lim > 50) lim = 50; if (lim < 1) lim = 1; jw_key(w, "runs"); evlog_list(h, w, sarg(a, "route_id"), NULL, NULL, lim); return 0; }
+CMD(c_events_log) { (void)c; (void)err; int lim = (int)aj_num(a, "limit", 30); if (lim < 1 || lim > 500) lim = 30; jw_key(w, "events"); evlog_list(h, w, NULL, sarg(a, "source"), sarg(a, "outcome"), lim); return 0; }
+
+static bool filter_ok(const aj *filters, const aj *payload) {
+    for (const aj *f = filters ? filters->child : NULL; f; f = f->next) {
+        const aj *v = aj_get(payload, aj_str(f, "field", ""));
+        const char *op = aj_str(f, "op", "eq"), *want = aj_str(f, "value", "");
+        char have[512] = "";
+        if (v && v->t == AJ_STR) snprintf(have, sizeof have, "%s", v->s); else if (v && v->t == AJ_NUM) snprintf(have, sizeof have, "%g", v->num); else if (v) snprintf(have, sizeof have, "%s", v->t == AJ_TRUE ? "true" : "false");
+        bool ok = !strcmp(op, "eq") ? !strcmp(have, want) : !strcmp(op, "ne") ? strcmp(have, want) != 0 : !strcmp(op, "contains") ? strstr(have, want) != NULL : !strcmp(op, "exists") ? v != NULL : false;
+        if (!ok) return false;
+    }
+    return true;
+}
+static bool event_match(const char *pat, const char *ev) {
+    size_t n = strlen(pat);
+    if (!strcmp(pat, "*")) return true;
+    if (n && pat[n - 1] == '*') return !strncmp(pat, ev, n - 1);
+    return !strcmp(pat, ev);
+}
+static void template(const char *t, const aj *p, const char *ev, aa_buf *o) {
+    for (const char *x = t; *x; x++) {
+        if (x[0] == '{' && x[1] == '{') {
+            const char *e = strstr(x, "}}");
+            if (e) { char key[32]; snprintf(key, sizeof key, "%.*s", (int)(e - x - 2), x + 2); aa_buf_puts(o, aj_str(p, key, "")); x = e + 1; continue; }
+        }
+        aa_buf_putc(o, *x);
+    }
+    if (!*t) aa_buf_printf(o, "Event %s:\n%s", ev, aj_str(p, "text", ""));
+}
+/* Routes an accepted event. External text is data: it only fills the prompt template. */
+static void dispatch_event(aa_host *h, const char *log_id, aj *log) {
+    aa_coll *rs = aa_host_coll(h, AC_COLL_ROUTES);
+    const aj *payload = aj_get(log, "payload");
+    const char *src = aj_str(log, "source", ""), *ev = aj_str(log, "event", "");
+    int matched = 0;
+    for (size_t i = 0; i < rs->n; i++) {
+        aj *r = rs->o[i].v;
+        aj *sv = src_find(h, aj_str(r, "source", ""));
+        if (!aj_bool(r, "on", true) || !sv || strcmp(aj_str(sv, "name", ""), src) || !event_match(aj_str(r, "event", "*"), ev) || !filter_ok(aj_get(r, "filter"), payload)) continue;
+        matched++;
+        char rid[48]; snprintf(rid, sizeof rid, "%s", rs->o[i].id);
+        aa_buf prompt = {0}; template(aj_str(r, "prompt", ""), payload, ev, &prompt);
+        const char *conv = aj_str(log, "conversation", "");
+        bool one = !strcmp(aj_str(r, "sessions", ""), "one_session");
+        const char *key = one ? "_one" : *conv ? conv : log_id;
+        aj *threads = aj_get(r, "threads");
+        const char *existing = aj_str(threads, key, NULL);
+        char sid[48] = ""; aa_buf e2 = {0}; int rc;
+        if (existing && obj_get(h, AC_COLL_SESSIONS, existing) && !aa_host_find_run(h, existing)) {
+            snprintf(sid, sizeof sid, "%s", existing);
+            aj *s2 = obj_copy(h, AC_COLL_SESSIONS, sid); aj_set_bool(s2, "resume_native", aj_get(s2, "native_id") != NULL); aa_host_put(h, AC_COLL_SESSIONS, sid, s2);
+            rc = aa_host_start_run(h, sid, aa_buf_cstr(&prompt), &e2);
+        } else if (existing && aa_host_find_run(h, existing)) {
+            snprintf(sid, sizeof sid, "%s", existing);
+            aj *s2 = obj_copy(h, AC_COLL_SESSIONS, sid); aj *q = aj_clone(aj_get(s2, "queue")); if (!q) q = aj_new(AJ_ARR);
+            aj_push(q, aj_new_str(aa_buf_cstr(&prompt))); aj_set(s2, "queue", q); aa_host_put(h, AC_COLL_SESSIONS, sid, s2); rc = 0;
+        } else {
+            aj *oa = aj_new(AJ_OBJ);
+            aj_set_str(oa, "cwd", aj_str(r, "project", "")); aj_set_str(oa, "prompt", aa_buf_cstr(&prompt));
+            aj_set_str(oa, "mode", aj_str(r, "mode", "ask"));
+            if (aj_get(r, "agent")) aj_set_str(oa, "agent", aj_str(r, "agent", ""));
+            if (aj_get(r, "fixture_scenario")) aj_set_str(oa, "fixture_scenario", aj_str(r, "fixture_scenario", ""));
+            char title[96]; snprintf(title, sizeof title, "%s: %.60s", src, aj_str(payload, "title", ev)); aj_set_str(oa, "title", title);
+            aa_caller sys = { .kind = "route", .client_id = rid, .principal = "router" };
+            rc = cmd_open_session(h, &sys, oa, sid, &e2);
+            aj_free(oa);
+            if (!rc) { aj *r2 = obj_copy(h, AC_COLL_ROUTES, rid); aj *t2 = aj_get(r2, "threads"); if (!t2) { aj_set(r2, "threads", aj_new(AJ_OBJ)); t2 = aj_get(r2, "threads"); } aj_set_str(t2, key, sid); aa_host_put(h, AC_COLL_ROUTES, rid, r2); }
+        }
+        aj_set_str(log, "route", rid); aj_set_str(log, "session", sid);
+        aj_set_str(log, "outcome", rc ? "failed" : "started"); if (rc) aj_set_str(log, "error", aa_buf_cstr(&e2));
+        aa_buf_free(&prompt); aa_buf_free(&e2);
+    }
+    if (!matched) aj_set_str(log, "outcome", "no matching route");
+}
+CMD(c_events_ingest) {
+    (void)c;
+    const char *src = sarg(a, "source"), *ev = sarg(a, "event"), *delivery = sarg(a, "delivery_id");
+    aj *sv = src ? src_find(h, src) : NULL;
+    if (!sv) FAIL(E_NOT_FOUND, "unknown source");
+    if (!ev) FAIL(E_INVALID, "event is required");
+    int64_t now = aa_host_now(h);
+    /* authenticated webhooks: HMAC-SHA256 over "<timestamp>.<body>", 5-minute window */
+    const char *senv = aj_str(sv, "secret_env", "");
+    if (*senv) {
+        const char *secret = getenv(senv);
+        const char *sig = aj_str(a, "signature", ""), *body = aj_str(a, "body", "");
+        double ts = aj_num(a, "timestamp_ms", 0);
+        if (!secret) FAIL(E_UNAVAILABLE, "source secret is not configured on this host");
+        if (ts < (double)(now - 300000) || ts > (double)(now + 300000)) FAIL(E_DENIED, "event rejected: timestamp outside the 5-minute window");
+        aa_buf msg = {0}; aa_buf_printf(&msg, "%lld.%s", (long long)ts, body);
+        char mac[65]; aa_hmac_sha256_hex(secret, strlen(secret), msg.p, msg.n, mac); aa_buf_free(&msg);
+        if (!aa_ct_equal(mac, sig)) FAIL(E_DENIED, "event rejected: bad signature");
+    }
+    char lid[48];
+    if (delivery) {
+        char d[48]; snprintf(d, sizeof d, "dl_%.40s", delivery);
+        for (char *p = d; *p; p++) if (!((*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') || (*p >= '0' && *p <= '9') || *p == '_' || *p == '-')) *p = '_';
+        if (obj_get(h, AC_COLL_EVLOG, d)) { jw_kbool(w, "duplicate", true); jw_kstr(w, "log_id", d); return 0; } /* duplicates collapse */
+        snprintf(lid, sizeof lid, "%s", d);
+    } else aa_host_new_id(h, "ev", lid);
+    aj *log = aj_new(AJ_OBJ);
+    aj_set_str(log, "source", aj_str(sv, "name", "")); aj_set_str(log, "event", ev); aj_set_num(log, "ts", (double)now);
+    aj_set_str(log, "conversation", aj_str(a, "conversation", ""));
+    aj *payload = aj_get(a, "payload"); aj_set(log, "payload", payload ? aj_clone(payload) : aj_new(AJ_OBJ));
+    dispatch_event(h, lid, log);
+    jw_kstr(w, "log_id", lid); jw_kstr(w, "outcome", aj_str(log, "outcome", "")); jw_kstr(w, "session", aj_str(log, "session", ""));
+    aa_host_put(h, AC_COLL_EVLOG, lid, log);
+    return 0;
+}
+CMD(c_events_replay) {
+    (void)c;
+    const char *id = sarg(a, "log_id");
+    aj *old = id ? obj_get(h, AC_COLL_EVLOG, id) : NULL; if (!old) FAIL(E_NOT_FOUND, "event not found");
+    char lid[48]; aa_host_new_id(h, "ev", lid); /* new run id; replies are never re-sent automatically */
+    aj *log = aj_new(AJ_OBJ);
+    aj_set_str(log, "source", aj_str(old, "source", "")); aj_set_str(log, "event", aj_str(old, "event", ""));
+    aj_set_str(log, "conversation", aj_str(old, "conversation", "")); aj_set_num(log, "ts", (double)aa_host_now(h));
+    aj_set(log, "payload", aj_clone(aj_get(old, "payload"))); aj_set_str(log, "replay_of", id);
+    dispatch_event(h, lid, log);
+    jw_kstr(w, "log_id", lid); jw_kstr(w, "outcome", aj_str(log, "outcome", ""));
+    aa_host_put(h, AC_COLL_EVLOG, lid, log);
+    return 0;
+}
+CMD(c_events_reply) {
+    const char *text = sarg(a, "text");
+    if (!text) FAIL(E_INVALID, "text is required");
+    const char *kind = aj_str(a, "action_kind", "webhook_post");
+    const char *sid = cmd_caller_session(c, a, "thread_id");
+    char did[48]; aa_host_new_id(h, "rep", did);
+    aj *d = aj_new(AJ_OBJ);
+    aj_set_str(d, "kind", "reply"); aj_set_str(d, "session", sid ? sid : ""); aj_set_str(d, "op", kind);
+    aj_set_str(d, "detail", aj_str(a, "target_label", aj_str(a, "channel_or_url", ""))); aj_set_str(d, "text", text);
+    aj_set_str(d, "channel_or_url", aj_str(a, "channel_or_url", "")); aj_set_str(d, "thread_ref", aj_str(a, "thread_ts_or_ref", ""));
+    aj_set_str(d, "source_name", aj_str(a, "source_name", ""));
+    aj_set_str(d, "state", "pending"); aj_set_num(d, "revision", 1); aj_set_num(d, "created", (double)aa_host_now(h));
+    aj_set_num(d, "expires", (double)(aa_host_now(h) + AA_DEFAULT_DECISION_TTL_MS));
+    aa_host_put(h, AC_COLL_DECISIONS, did, d);
+    jw_kstr(w, "decision_id", did);
+    jw_kstr(w, "status", "waiting for your OK");
+    jw_kstr(w, "delivery", "outbound posting needs a configured connector on this host; none is configured, so an approved reply is recorded but not sent");
+    return 0;
+}
+
+/* ---------------- tasks (SDK) ---------------- */
+static const char *const STATUSES[] = { "backlog", "todo", "in_progress", "in_review", "done", "cancelled", NULL };
+static bool status_ok(const char *s) { for (int i = 0; STATUSES[i]; i++) if (!strcmp(STATUSES[i], s)) return true; return false; }
+static aj *task_vis(aa_host *h, const aa_caller *c, const char *id) { aj *t = id ? obj_get(h, AC_COLL_TASKS, id) : NULL; return t && !strcmp(aj_str(t, "org", ""), c && c->org ? c->org : "") ? t : NULL; }
+static void task_out(aa_jw *w, const char *id, const aj *t) { jw_obj(w); jw_kstr(w, "id", id); for (aj *x = t->child; x; x = x->next) { jw_key(w, x->key); jw_value(w, x); } jw_end_obj(w); }
+CMD(c_task_statuses) { (void)h; (void)c; (void)a; (void)err; jw_key(w, "statuses"); jw_arr(w); for (int i = 0; STATUSES[i]; i++) jw_str(w, STATUSES[i]); jw_end_arr(w); return 0; }
+CMD(c_tasks_create) {
+    const char *title = sarg(a, "title");
+    if (!title) FAIL(E_INVALID, "title is required");
+    const char *st = aj_str(a, "status", "todo");
+    if (!status_ok(st)) FAIL(E_INVALID, "unknown status");
+    /* repeated open finds existing work: same external ref -> same task */
+    const char *ext = sarg(a, "external_ref");
+    aa_coll *ts = aa_host_coll(h, AC_COLL_TASKS);
+    for (size_t i = 0; ext && i < ts->n; i++) if (!strcmp(aj_str(ts->o[i].v, "external_ref", ""), ext) && task_vis(h, c, ts->o[i].id)) { jw_kbool(w, "existing", true); jw_key(w, "task"); task_out(w, ts->o[i].id, ts->o[i].v); return 0; }
+    char id[48]; aa_host_new_id(h, "t", id);
+    aj *t = aj_new(AJ_OBJ);
+    aj_set_str(t, "title", title); aj_set_str(t, "description", aj_str(a, "description", "")); aj_set_str(t, "status", st);
+    aj_set_num(t, "priority", aj_num(a, "priority", 0)); aj_set_str(t, "assignee", aj_str(a, "assignee", ""));
+    if (ext) aj_set_str(t, "external_ref", ext);
+    if (aj_get(a, "labels")) aj_set(t, "labels", aj_clone(aj_get(a, "labels")));
+    aj_set_str(t, "org", c && c->org ? c->org : ""); aj_set_num(t, "created", (double)aa_host_now(h));
+    aa_host_put(h, AC_COLL_TASKS, id, t);
+    if (aj_bool(a, "start", false) && sarg(a, "cwd")) {
+        aj *oa = aj_new(AJ_OBJ); aa_buf p = {0};
+        aa_buf_printf(&p, "Task: %s\n\n%s", title, aj_str(a, "description", ""));
+        aj_set_str(oa, "cwd", sarg(a, "cwd")); aj_set_str(oa, "prompt", aa_buf_cstr(&p)); aj_set_str(oa, "title", title);
+        aj_set_bool(oa, "worktree", aj_bool(a, "worktree", false));
+        if (sarg(a, "agent")) aj_set_str(oa, "agent", sarg(a, "agent"));
+        if (sarg(a, "fixture_scenario")) aj_set_str(oa, "fixture_scenario", sarg(a, "fixture_scenario"));
+        char sid[48]; aa_buf e2 = {0};
+        if (!cmd_open_session(h, c, oa, sid, &e2)) { aj *t2 = obj_copy(h, AC_COLL_TASKS, id); aj_set_str(t2, "session", sid); aj_set_str(t2, "status", "in_progress"); aa_host_put(h, AC_COLL_TASKS, id, t2); }
+        else jw_kstr(w, "start_error", aa_buf_cstr(&e2));
+        aj_free(oa); aa_buf_free(&p); aa_buf_free(&e2);
+    }
+    jw_key(w, "task"); task_out(w, id, obj_get(h, AC_COLL_TASKS, id));
+    return 0;
+}
+CMD(c_tasks_list) {
+    (void)err;
+    const char *st = sarg(a, "status");
+    aa_coll *ts = aa_host_coll(h, AC_COLL_TASKS);
+    jw_key(w, "tasks"); jw_arr(w);
+    for (size_t i = ts->n; i-- > 0;) { if (!task_vis(h, c, ts->o[i].id)) continue; if (st && strcmp(aj_str(ts->o[i].v, "status", ""), st)) continue; task_out(w, ts->o[i].id, ts->o[i].v); }
+    jw_end_arr(w);
+    return 0;
+}
+CMD(c_tasks_retrieve) { aj *t = task_vis(h, c, sarg(a, "task_id")); if (!t) FAIL(E_NOT_FOUND, "task not found"); jw_key(w, "task"); task_out(w, sarg(a, "task_id"), t); return 0; }
+CMD(c_tasks_update) {
+    const char *id = sarg(a, "task_id");
+    aj *t0 = task_vis(h, c, id); if (!t0) FAIL(E_NOT_FOUND, "task not found");
+    if (sarg(a, "status") && !status_ok(sarg(a, "status"))) FAIL(E_INVALID, "unknown status");
+    aj *t = aj_clone(t0);
+    static const char *const f[] = { "title", "description", "status", "assignee", NULL };
+    for (int i = 0; f[i]; i++) if (aj_get(a, f[i])) aj_set_str(t, f[i], aj_str(a, f[i], ""));
+    if (aj_get(a, "priority")) aj_set_num(t, "priority", aj_num(a, "priority", 0));
+    if (aj_get(a, "labels")) aj_set(t, "labels", aj_clone(aj_get(a, "labels")));
+    aa_host_put(h, AC_COLL_TASKS, id, t);
+    jw_key(w, "task"); task_out(w, id, obj_get(h, AC_COLL_TASKS, id));
+    return 0;
+}
+CMD(c_tasks_delete) { const char *id = sarg(a, "task_id"); if (!task_vis(h, c, id)) FAIL(E_NOT_FOUND, "task not found"); aa_host_del(h, AC_COLL_TASKS, id); jw_kbool(w, "deleted", true); return 0; }
+
+/* ---------------- workspaces: isolated checkouts without a running agent ---------------- */
+CMD(c_workspaces_list) {
+    (void)a; (void)err;
+    aa_coll *ss = aa_host_coll(h, AC_COLL_SESSIONS);
+    jw_key(w, "workspaces"); jw_arr(w);
+    for (size_t i = 0; i < ss->n; i++) {
+        aj *s = ss->o[i].v;
+        if (!cmd_visible(h, c, s) || !aj_bool(s, "worktree_managed", false) || aj_bool(s, "worktree_removed", false)) continue;
+        jw_obj(w); jw_kstr(w, "id", ss->o[i].id); jw_kstr(w, "name", aj_str(s, "title", "")); jw_kstr(w, "path", aj_str(s, "worktree", ""));
+        jw_kstr(w, "branch", aj_str(s, "branch", "")); jw_kstr(w, "project", aj_str(s, "project", "")); jw_end_obj(w);
+    }
+    jw_end_arr(w);
+    return 0;
+}
+CMD(c_workspaces_create) {
+    aj *b = aj_clone(a); aj_set_str(b, "kind", "workspace"); aj_set_bool(b, "worktree", true); aj_del(b, "prompt");
+    if (sarg(a, "name")) aj_set_str(b, "title", sarg(a, "name"));
+    char sid[48]; int r = cmd_open_session(h, c, b, sid, err); aj_free(b);
+    if (r) return r;
+    aj *s = obj_get(h, AC_COLL_SESSIONS, sid);
+    jw_key(w, "workspace"); jw_obj(w); jw_kstr(w, "id", sid); jw_kstr(w, "path", aj_str(s, "worktree", "")); jw_kstr(w, "branch", aj_str(s, "branch", "")); jw_end_obj(w);
+    return 0;
+}
+CMD(c_workspaces_update) {
+    aj *b = aj_new(AJ_OBJ); aj_set_str(b, "session_id", aj_str(a, "workspace_id", ""));
+    if (sarg(a, "name")) aj_set_str(b, "title", sarg(a, "name"));
+    if (aj_get(a, "archived")) aj_set_bool(b, "archived", aj_bool(a, "archived", false));
+    int r = c_session_update(h, c, b, w, err); aj_free(b); return r;
+}
+CMD(c_workspaces_delete) {
+    const char *id = sarg(a, "workspace_id");
+    aj *s = id ? obj_get(h, AC_COLL_SESSIONS, id) : NULL;
+    if (!s || !cmd_visible(h, c, s) || !aj_bool(s, "worktree_managed", false)) FAIL(E_NOT_FOUND, "workspace not found");
+    if (aa_host_find_run(h, id)) FAIL(E_CONFLICT, "a job is running in this workspace");
+    aa_buf why = {0};
+    int r = aa_git_worktree_remove(aj_str(s, "repo_root", ""), aj_str(s, "worktree", ""), aj_bool(a, "force", false), &why);
+    if (r) { aa_buf_printf(err, "%s", aa_buf_cstr(&why)); aa_buf_free(&why); return r == 1 ? E_CONFLICT : E_INTERNAL; }
+    aa_buf_free(&why);
+    aj *s2 = aj_clone(s); aj_set_bool(s2, "worktree_removed", true); aj_set_bool(s2, "archived", true); aa_host_put(h, AC_COLL_SESSIONS, id, s2);
+    jw_kbool(w, "deleted", true);
+    return 0;
+}
+CMD(c_org_members) {
+    (void)a; (void)err;
+    aa_coll *o = aa_host_coll(h, AC_COLL_ORG);
+    jw_key(w, "members"); jw_arr(w);
+    int k = 0;
+    for (size_t i = 0; i < o->n; i++) if (!strcmp(aj_str(o->o[i].v, "org", ""), c && c->org ? c->org : "")) { jw_obj(w); jw_kstr(w, "id", o->o[i].id); for (aj *x = o->o[i].v->child; x; x = x->next) { jw_key(w, x->key); jw_value(w, x); } jw_end_obj(w); k++; }
+    if (!k) { jw_obj(w); jw_kstr(w, "id", c && c->principal ? c->principal : "local-user"); jw_kstr(w, "role", "owner"); jw_end_obj(w); }
+    jw_end_arr(w);
+    return 0;
+}
+
+/* ---------------- periodic maintenance ---------------- */
+static aa_host *armed_for;
+void aa_cmd_tick(aa_host *h, int64_t now);
+void aa_cmd_tick(aa_host *h, int64_t now) {
+    if (armed_for != h) { armed_for = h; catch_up(h); }
+    /* expire pending decisions: default deny after one hour (F020) */
+    aa_coll *ds = aa_host_coll(h, AC_COLL_DECISIONS);
+    for (size_t i = 0; i < ds->n; i++) {
+        aj *d = ds->o[i].v;
+        if (strcmp(aj_str(d, "state", ""), "pending") || !aj_get(d, "expires") || now < (int64_t)aj_num(d, "expires", 0)) continue;
+        char id[48], sid[48], req[64]; snprintf(id, sizeof id, "%s", ds->o[i].id); snprintf(sid, sizeof sid, "%s", aj_str(d, "session", "")); snprintf(req, sizeof req, "%s", aj_str(d, "agent_req", ""));
+        bool question = !strcmp(aj_str(d, "kind", ""), "question");
+        aj *d2 = aj_clone(d); aj_set_str(d2, "state", "expired"); aj_set_str(d2, "reason", "timed out: denied"); aj_set_num(d2, "revision", aj_num(d2, "revision", 1) + 1);
+        aa_host_put(h, AC_COLL_DECISIONS, id, d2);
+        if (!question) aa_host_send_input(h, sid, "permission_response", req, false, "timed out after one hour");
+        aj *ev = aj_new(AJ_OBJ); aj_set_str(ev, "k", "decision"); aj_set_str(ev, "decision", id); aj_set_str(ev, "outcome", "expired"); aa_host_event(h, sid, ev);
+        aa_host_transition(h, sid, AA_EV_TIMEOUT);
+    }
+    /* tagged/child sessions report their answer back to the parent chat once */
+    aa_coll *ss = aa_host_coll(h, AC_COLL_SESSIONS);
+    for (size_t i = 0; i < ss->n; i++) {
+        aj *s = ss->o[i].v;
+        if (!aj_bool(s, "report_to_parent", false) || aj_num(s, "reported_attempt", 0) >= aj_num(s, "attempt", 0)) continue;
+        int st = aa_state_parse(aj_str(s, "state", ""));
+        if (st < 0 || !aa_state_terminal((aa_state)st) || aa_host_find_run(h, ss->o[i].id)) continue;
+        char sid[48], parent[48]; snprintf(sid, sizeof sid, "%s", ss->o[i].id); snprintf(parent, sizeof parent, "%s", aj_str(s, "parent", ""));
+        aj *ev = aj_new(AJ_OBJ); aj_set_str(ev, "k", "child_result"); aj_set_str(ev, "child", sid); aj_set_str(ev, "agent", aj_str(s, "agent", ""));
+        aj_set_str(ev, "state", aj_str(s, "state", "")); aj_set_str(ev, "t", aj_str(s, "last_result", ""));
+        aj *s2 = aj_clone(s); aj_set_num(s2, "reported_attempt", aj_num(s, "attempt", 0)); aa_host_put(h, AC_COLL_SESSIONS, sid, s2);
+        if (*parent) aa_host_event(h, parent, ev); else aj_free(ev);
+    }
+}
+/* the server loop performs the actual stop after replying; agents may not stop the host */
+CMD(c_host_stop) {
+    if (c && c->session_id) FAIL(E_DENIED, "an agent session cannot stop the host");
+    jw_kbool(w, "stopping", true);
+    return 0;
+}

@@ -225,13 +225,13 @@ static void t_decision(void) {
     aa_grant other = { .op_prefix = "exec:git" };
     CHECK(!aa_grant_intersect(&g, &other, &out));
     const char *rm[] = { "rm", "-rf", "x", NULL }, *fp[] = { "git", "push", "--force", NULL }, *ok[] = { "git", "status", NULL };
-    CHECK(aa_op_destructive(rm) && aa_op_destructive(fp) && !aa_op_destructive(ok));
+    CHECK(aa_op_destructive(rm) && aa_op_destructive(fp) && aa_op_destructive(ok)); /* git: never grantable */
     const char *rmU[] = { "/bin/RM", "x", NULL }, *envw[] = { "env", "rm", "x", NULL }, *shc[] = { "sh", "-c", "rm -rf /", NULL },
                *gd[] = { "git", "push", "origin", ":main", NULL }, *gbd[] = { "git", "branch", "-d", "x", NULL },
                *gC[] = { "git", "-C", "/x", "status", NULL }, *mk[] = { "make", "test", NULL }, *mkc[] = { "make", "clean", NULL },
                *npt[] = { "npm", "test", NULL }, *npi[] = { "npm", "install", NULL }, *gout[] = { "git", "diff", "--output=/etc/x", NULL };
     CHECK(aa_op_destructive(rmU) && aa_op_destructive(envw) && aa_op_destructive(shc) && aa_op_destructive(gd) && aa_op_destructive(gbd));
-    CHECK(!aa_op_destructive(gC) && !aa_op_destructive(mk) && aa_op_destructive(mkc) && !aa_op_destructive(npt) && aa_op_destructive(npi) && aa_op_destructive(gout));
+    CHECK(aa_op_destructive(gC) && !aa_op_destructive(mk) && aa_op_destructive(mkc) && !aa_op_destructive(npt) && aa_op_destructive(npi) && aa_op_destructive(gout));
     const char *gc[] = { "git", "-c", "core.pager=sh", "log", NULL }, *rgp[] = { "rg", "--pre", "x", "y", NULL }, *mf[] = { "make", "-f", "evil.mk", NULL },
                *mev[] = { "make", "--eval=x", NULL }, *mv[] = { "make", "CC=sh", NULL }, *nr[] = { "npm", "run", "x", NULL }, *gf[] = { "git", "fetch", NULL }, *lsl[] = { "ls", "-la", "src", NULL };
     CHECK(aa_op_destructive(gc) && aa_op_destructive(rgp) && aa_op_destructive(mf) && aa_op_destructive(mev) && aa_op_destructive(mv) && aa_op_destructive(nr) && aa_op_destructive(gf));

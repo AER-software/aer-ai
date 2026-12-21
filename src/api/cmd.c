@@ -1,0 +1,186 @@
+/* Command table. Argument specs use a compact form: "name:T[*][=a|b|c]" separated by commas,
+ * T in s(string) i(integer) n(number) b(boolean) a(array) o(object) x(any); '*' = required.
+ * The same spec validates input on every surface and is emitted as JSON Schema for MCP. */
+#include "cmd_int.h"
+
+#define SESS_OPEN "kind:s=chat|claude|codex|gemini|agy|pi|opencode|cursor|amp|terminal|shell|browser|note|workspace,url:s,note_id:s,model_id:s,model:s,effort:s,agent:s,mode:s=plan|ask|auto|full,cwd:s,project:s,group_idx:i,title:s,prompt:s,parent_session_id:s,worktree:b,isolate:b,branch:s,base:s,split:s=none|left|right|bottom,host:s,result_schema:o,fixture_scenario:s,fixture_args:a,exe:s"
+
+static const aa_cmd T[] = {
+    { "version", NULL, NULL, "Version and API level", "", false, c_version },
+    { "doctor", NULL, NULL, "Check setup: state, git, agents with a distinct fix for each problem", "", false, c_doctor },
+    { "agents.list", NULL, "agents.list", "Agent profiles with capabilities", "probe:b,include_catalog:b", false, c_agents_list },
+    { "agents.create", NULL, "agents.create", "Register a custom agent executable", "name:s*,command:s*,protocol:s=pty|acp|fixture-ndjson,args:a", true, c_agents_create },
+    { "project.open", NULL, NULL, "Open a folder (Git or plain)", "path:s*,name:s", true, c_project_open },
+    { "projects.list", NULL, "projects.list", "Recent projects", "", false, c_projects_list },
+    { "project.clone", NULL, NULL, "Clone a repository and open it", "url:s*,dest:s*", true, c_clone },
+    { "session.open", "diri_open_session", NULL, "Open a session (chat, agent, terminal, browser, note) and optionally run a prompt", SESS_OPEN, true, c_session_open },
+    { "session.open_many", "diri_open_sessions", NULL, "Open up to 20 chats at once", "sessions:a,count:i,host:s,model_id:s,agent:s,mode:s,prompt:s,title:s,cwd:s,project:s,parent_session_id:s,result_schema:o,worktree:b,fixture_scenario:s,fixture_args:a", true, c_session_open_many },
+    { "session.list", "diri_list_sessions", NULL, "List sessions, most recent first", "include_archived:b,running_only:b,project:s,parent_session_id:s,host:s,limit:i,offset:i", false, c_session_list },
+    { "session.read", "diri_read_session", NULL, "Recent messages, status and final answer", "session_id:s,last_n:i,include_steps:b,max_chars:i,after:i", false, c_session_read },
+    { "session.follow", NULL, NULL, "Events after a cursor (optionally wait for new ones)", "session_id:s*,after:i,limit:i,wait:b,timeout_s:n", false, c_session_follow },
+    { "session.send", "diri_send_message", NULL, "Send a message: starts a turn, or queues/steers while one runs", "session_id:s*,prompt:s*,model_id:s,post_to_parent:b,reply_to_preview:s,steer:b", true, c_session_send },
+    { "session.wait", "diri_wait_for_session", NULL, "Wait until a session finishes its turn (any of several)", "session_id:s,session_ids:a,timeout_s:n,poll_ms:i", false, c_session_wait },
+    { "session.stop", NULL, NULL, "Stop the running turn (and tagged child work); queued messages pause", "session_id:s*", true, c_session_stop },
+    { "session.close", "diri_close_session", NULL, "Stop and close a session; results are kept", "session_id:s*,force:b", true, c_session_close },
+    { "session.tag", "diri_tag_agent", NULL, "Ask another agent; its answer returns to this chat", "agent:s*,prompt:s*,parent_session_id:s,cwd:s,split:s=none|left|right|bottom,wait:b,timeout_s:n,mode:s,fixture_scenario:s,fixture_args:a", true, c_session_tag },
+    { "session.update", NULL, NULL, "Rename, pin, archive, snooze, settle, reorder, edit queue", "session_id:s*,title:s,icon:s,pinned:b,archived:b,settled:b,unread:b,snooze_until:n,order:n,mode:s,model:s,queue:a,resume_queue:b", true, c_session_update },
+    { "hosts.list", "diri_list_hosts", "hosts.list", "Machines and chat counts", "", false, c_hosts_list },
+    { "host.stop", NULL, NULL, "Stop the local host (stops owned jobs)", "", true, c_host_stop },
+    { "whoami", "diri_whoami", NULL, "This session, its parent and its children", "", false, c_whoami },
+    { "session.children", "diri_list_children", NULL, "Sessions this session started", "parent_session_id:s,include_archived:b", false, c_children },
+    { "session.report", "diri_report_to_parent", NULL, "Send a result, update or problem to the parent", "summary:s*,status:s=update|done|blocked|failed,details:s,parent_session_id:s", true, c_report_to_parent },
+    { "session.submit_result", "diri_submit_result", NULL, "Hand in a result in the shape the parent asked for", "result:x*", true, c_submit_result },
+    { "session.set_parent", "diri_set_parent", NULL, "Move a session under another (or to top level with \"\")", "parent_session_id:s*,session_id:s", true, c_set_parent },
+    { "layout.split", "diri_split_pane", NULL, "Place a session beside another", "direction:s*=left|right|bottom,session_id:s,target_session_id:s,kind:s,model_id:s,cwd:s,prompt:s,agent:s,fixture_scenario:s", true, c_split_pane },
+    { "browser.open", "diri_open_browser", NULL, "Open a web page beside the session", "url:s*,split:s=right|left|bottom|none,title:s,target_session_id:s", true, c_open_browser },
+    { "notes.list", "diri_notes_list", NULL, "List notes", "project_path:s,include_archived:b", false, c_notes_list },
+    { "notes.read", "diri_notes_read", NULL, "Read a note as Markdown and blocks", "note_id:s*", false, c_notes_read },
+    { "notes.create", "diri_notes_create", NULL, "Create a note from Markdown or blocks", "title:s*,icon:s,project_path:s,markdown:s,blocks:a,open_in_split:s=right|left|bottom|tab|none", true, c_notes_create },
+    { "notes.append", "diri_notes_append", NULL, "Add to a note at the end or after a block", "note_id:s*,markdown:s,blocks:a,after_block_id:s", true, c_notes_append },
+    { "notes.update_block", "diri_notes_update_block", NULL, "Change one block or rename the note", "note_id:s*,block_id:s*,type:s,text:s,checked:b,lang:s,detail:s,icon:s,title:s,indent:i,base_rev:i", true, c_notes_update_block },
+    { "notes.delete_block", "diri_notes_delete_block", NULL, "Remove one block (recoverable)", "note_id:s*,block_id:s*", true, c_notes_delete_block },
+    { "notes.replace", "diri_notes_replace", NULL, "Replace all content with Markdown (previous kept)", "note_id:s*,markdown:s*,title:s", true, c_notes_replace },
+    { "schedule.create", "diri_schedule_agent", "automations.create", "Create or edit a schedule", "prompt:s,when:s,cron:s,in_minutes:n,at_ms:n,zone:s,name:s,cwd:s,model_id:s,host:s,agent:s,mode:s,wake_mac:b,paused:b,reuse:b,schedule_id:s,fixture_scenario:s", true, c_schedule_create },
+    { "schedule.update", NULL, "automations.update", "Edit a schedule", "schedule_id:s*,prompt:s,when:s,cron:s,zone:s,name:s,cwd:s,model_id:s,agent:s,mode:s,wake_mac:b,paused:b,reuse:b", true, c_schedule_create },
+    { "schedule.list", "diri_list_schedules", "automations.list", "Schedules with next run and recent results", "", false, c_schedule_list },
+    { "schedule.retrieve", NULL, "automations.retrieve", "One schedule", "schedule_id:s*", false, c_schedule_retrieve },
+    { "schedule.delete", "diri_delete_schedule", "automations.delete", "Delete a schedule (its sessions remain)", "schedule_id:s*", true, c_schedule_delete },
+    { "schedule.pause", NULL, "automations.pause", "Pause a schedule", "schedule_id:s*", true, c_schedule_pause },
+    { "schedule.resume", NULL, "automations.resume", "Resume a schedule", "schedule_id:s*", true, c_schedule_resume },
+    { "schedule.run", NULL, "automations.run", "Run now (even if paused; stays paused)", "schedule_id:s*", true, c_schedule_run },
+    { "schedule.logs", NULL, "automations.logs", "Recent runs and outcomes", "schedule_id:s*", false, c_schedule_logs },
+    { "schedule.get_prompt", NULL, "automations.getPrompt", "The schedule's prompt", "schedule_id:s*", false, c_schedule_get_prompt },
+    { "schedule.set_prompt", NULL, "automations.setPrompt", "Replace the schedule's prompt", "schedule_id:s*,prompt:s*", true, c_schedule_set_prompt },
+    { "schedule.preview", NULL, NULL, "Next fire times in local and target zones", "when:s,cron:s,zone:s,count:i", false, c_schedule_preview },
+    { "sources.list", "diri_list_event_sources", NULL, "Connected sources and whether each works (never tokens)", "", false, c_sources_list },
+    { "sources.connect", "diri_connect_source", NULL, "Watch a folder, repo, command or app", "kind:s*=folder|git|slack|github|linear|sentry|vercel|webhook|command|teams|notion|gmail|gcal,path:s,pattern:s,name:s,secret_env:s,argv:a,interval_ms:n,debounce_ms:n", true, c_source_connect },
+    { "routes.create", "diri_create_route", NULL, "Start an agent when an event arrives", "source:s*,event:s*,filter:a,project:s,agent:s,prompt:s,sessions:s=per_conversation|one_session,name:s,on:b,mode:s=plan|ask|auto,fixture_scenario:s,auto_send:b", true, c_route_create },
+    { "routes.update", "diri_update_route", NULL, "Change a route; only given fields change", "route_id:s*,source:s,event:s,filter:a,project:s,agent:s,prompt:s,name:s,sessions:s=per_conversation|one_session,on:b,mode:s=plan|ask|auto", true, c_route_update },
+    { "routes.list", "diri_list_routes", NULL, "Routes, each described in a sentence", "", false, c_routes_list },
+    { "routes.delete", "diri_delete_route", NULL, "Delete a route (its sessions remain)", "route_id:s*", true, c_route_delete },
+    { "routes.runs", "diri_list_route_runs", NULL, "Recent events a route received", "route_id:s,limit:i", false, c_route_runs },
+    { "events.log", "diri_events_log", NULL, "Recent events and outcomes", "limit:i,source:s,outcome:s", false, c_events_log },
+    { "events.replay", "diri_events_replay", NULL, "Re-send a past event through routes (new run id)", "log_id:s*", true, c_events_replay },
+    { "events.reply", "diri_events_reply", NULL, "Draft a reply to an external thread; waits for your OK", "text:s*,action_kind:s=slack_reply|github_comment|linear_comment|webhook_post,source_name:s,target_label:s,channel_or_url:s,thread_ts_or_ref:s,thread_id:s", true, c_events_reply },
+    { "events.ingest", NULL, NULL, "Deliver an external event (authenticated sources verify HMAC)", "source:s*,event:s*,delivery_id:s,conversation:s,payload:o,body:s,signature:s,timestamp_ms:n", true, c_events_ingest },
+    { "inbox", NULL, NULL, "Needs you: pending decisions and unread results", "", false, c_inbox },
+    { "decision.resolve", NULL, NULL, "Allow once or deny a pending request", "decision_id:s*,allow:b*,reason:s,revision:i,remember_prefix:s,remember_until:n", true, c_decision_resolve },
+    { "approval.request", NULL, NULL, "Agent asks for permission (MCP approval bridge)", "tool_name:s*,input:o,tool_use_id:s", true, c_approval_request },
+    { "decision.wait", NULL, NULL, "Wait until a decision is resolved", "decision_id:s*,timeout_s:n", false, c_decision_wait },
+    { "question.answer", NULL, NULL, "Answer an agent's question", "decision_id:s*,text:s*,revision:i", true, c_question_answer },
+    { "grants.list", NULL, NULL, "Reusable approvals", "", false, c_grants_list },
+    { "grants.revoke", NULL, NULL, "Revoke a reusable approval", "grant_id:s*", true, c_grant_revoke },
+    { "session.diff", NULL, NULL, "What a turn changed (stat and patch)", "session_id:s*,attempt:i,stat:b,live:b,max_bytes:i", false, c_session_diff },
+    { "session.revert", NULL, NULL, "Revert files to before a turn (refuses to clobber later edits)", "session_id:s*,attempt:i,force:b,dry_run:b", true, c_session_revert },
+    { "worktrees.cleanup", NULL, NULL, "Remove merged, clean, idle managed copies (dry run by default)", "dry_run:b", true, c_worktree_cleanup },
+    { "usage", NULL, NULL, "Token and cost usage by agent, model or project", "by:s=agent|model|project,since:n", false, c_usage },
+    { "terminals.create", NULL, "terminals.create", "Open a plain terminal", "cwd:s,project:s,title:s,host:s", true, c_terminals_create },
+    { "tasks.create", NULL, "tasks.create", "Create a task (optionally start it)", "title:s*,description:s,status:s,priority:n,assignee:s,labels:a,external_ref:s,start:b,cwd:s,agent:s,worktree:b,fixture_scenario:s", true, c_tasks_create },
+    { "tasks.list", NULL, "tasks.list", "List tasks", "status:s", false, c_tasks_list },
+    { "tasks.retrieve", NULL, "tasks.retrieve", "One task", "task_id:s*", false, c_tasks_retrieve },
+    { "tasks.update", NULL, "tasks.update", "Update a task", "task_id:s*,title:s,description:s,status:s,priority:n,assignee:s,labels:a", true, c_tasks_update },
+    { "tasks.delete", NULL, "tasks.delete", "Delete a task", "task_id:s*", true, c_tasks_delete },
+    { "tasks.statuses", NULL, "tasks.statuses.list", "Task statuses", "", false, c_task_statuses },
+    { "workspaces.list", NULL, "workspaces.list", "Isolated checkouts", "", false, c_workspaces_list },
+    { "workspaces.create", NULL, "workspaces.create", "Create an isolated checkout", "cwd:s,project:s,name:s,branch:s,base:s", true, c_workspaces_create },
+    { "workspaces.update", NULL, "workspaces.update", "Rename or archive a workspace", "workspace_id:s*,name:s,archived:b", true, c_workspaces_update },
+    { "workspaces.delete", NULL, "workspaces.delete", "Remove a workspace (refuses dirty or unmerged work unless force)", "workspace_id:s*,force:b", true, c_workspaces_delete },
+    { "organization.members", NULL, "organization.members.list", "Members of the current organization", "", false, c_org_members },
+};
+
+const aa_cmd *aa_cmds(size_t *n) { *n = sizeof T / sizeof *T; return T; }
+const aa_cmd *aa_cmd_find(const char *k) {
+    if (!k) return NULL;
+    for (size_t i = 0; i < sizeof T / sizeof *T; i++)
+        if (!strcmp(T[i].name, k) || (T[i].mcp && !strcmp(T[i].mcp, k)) || (T[i].sdk && !strcmp(T[i].sdk, k))) return &T[i];
+    return NULL;
+}
+
+/* iterate spec entries: name, type char, required, enum list */
+typedef struct { char name[40]; char type; bool req; char en[200]; } spec_ent;
+static const char *spec_next(const char *p, spec_ent *e) {
+    if (!p || !*p) return NULL;
+    const char *end = strchr(p, ','); size_t n = end ? (size_t)(end - p) : strlen(p);
+    char buf[300]; if (n >= sizeof buf) n = sizeof buf - 1;
+    memcpy(buf, p, n); buf[n] = 0;
+    memset(e, 0, sizeof *e);
+    char *colon = strchr(buf, ':');
+    if (colon) { *colon = 0; e->type = colon[1]; e->req = colon[2] == '*'; char *eq = strchr(colon, '='); if (eq) snprintf(e->en, sizeof e->en, "%s", eq + 1); }
+    snprintf(e->name, sizeof e->name, "%s", buf);
+    return end ? end + 1 : p + strlen(p);
+}
+int aa_cmd_validate(const aa_cmd *c, const aj *args, aa_buf *err) {
+    if (args && args->t != AJ_OBJ) { aa_buf_puts(err, "arguments must be an object"); return E_INVALID; }
+    spec_ent e;
+    for (const char *p = c->schema; (p = spec_next(p, &e));) {
+        const aj *v = aj_get(args, e.name);
+        if (!v || v->t == AJ_NULL) { if (e.req) { aa_buf_printf(err, "%s is required", e.name); return E_INVALID; } continue; }
+        bool ok = e.type == 'x' || (e.type == 's' && v->t == AJ_STR) || (e.type == 'n' && v->t == AJ_NUM) ||
+                  (e.type == 'i' && v->t == AJ_NUM && v->num == (double)(long long)v->num) ||
+                  (e.type == 'b' && (v->t == AJ_TRUE || v->t == AJ_FALSE)) || (e.type == 'a' && v->t == AJ_ARR) || (e.type == 'o' && v->t == AJ_OBJ);
+        if (!ok) { aa_buf_printf(err, "%s has the wrong type", e.name); return E_INVALID; }
+        if (e.en[0] && v->t == AJ_STR) {
+            bool hit = false; char tmp[200]; snprintf(tmp, sizeof tmp, "%s", e.en); char *save = NULL;
+            for (char *t = strtok_r(tmp, "|", &save); t; t = strtok_r(NULL, "|", &save)) if (!strcmp(t, v->s)) hit = true;
+            if (!hit) { aa_buf_printf(err, "%s must be one of: %s", e.name, e.en); return E_INVALID; }
+        }
+        if (v->t == AJ_STR && v->sn > (1u << 20)) { aa_buf_printf(err, "%s is too long", e.name); return E_INVALID; }
+    }
+    for (const aj *x = args ? args->child : NULL; x; x = x->next) { /* unknown arguments are errors, not ignored */
+        if (x->key[0] == '_') continue; /* transport-internal (e.g. _deadline) */
+        bool known = false;
+        for (const char *p = c->schema; (p = spec_next(p, &e));) if (!strcmp(e.name, x->key)) { known = true; break; }
+        if (!known) { aa_buf_printf(err, "unknown argument '%s'", x->key); return E_INVALID; }
+    }
+    return 0;
+}
+
+void aa_cmd_schema_json(const aa_cmd *c, aa_jw *w);
+void aa_cmd_schema_json(const aa_cmd *c, aa_jw *w) {
+    jw_obj(w); jw_kstr(w, "type", "object"); jw_key(w, "properties"); jw_obj(w);
+    spec_ent e;
+    for (const char *p = c->schema; (p = spec_next(p, &e));) {
+        jw_key(w, e.name); jw_obj(w);
+        const char *t = e.type == 's' ? "string" : e.type == 'i' ? "integer" : e.type == 'n' ? "number" : e.type == 'b' ? "boolean" : e.type == 'a' ? "array" : e.type == 'o' ? "object" : NULL;
+        if (t) jw_kstr(w, "type", t);
+        if (e.en[0]) { jw_key(w, "enum"); jw_arr(w); char tmp[200]; snprintf(tmp, sizeof tmp, "%s", e.en); char *save = NULL; for (char *x = strtok_r(tmp, "|", &save); x; x = strtok_r(NULL, "|", &save)) jw_str(w, x); jw_end_arr(w); }
+        jw_end_obj(w);
+    }
+    jw_end_obj(w);
+    jw_key(w, "required"); jw_arr(w);
+    for (const char *p = c->schema; (p = spec_next(p, &e));) if (e.req) jw_str(w, e.name);
+    jw_end_arr(w);
+    jw_kbool(w, "additionalProperties", false);
+    jw_end_obj(w);
+}
+
+static const char *code_name(int r) {
+    switch (r) { case E_INVALID: return "invalid_argument"; case E_NOT_FOUND: return "not_found"; case E_DENIED: return "permission_denied";
+    case E_CONFLICT: return "conflict"; case E_UNAVAILABLE: return "unavailable"; case E_TIMEOUT: return "timeout"; default: return "internal"; }
+}
+
+int aa_host_call(aa_host *h, const aa_caller *c, const char *name, const aj *args, aa_buf *out) {
+    const aa_cmd *cmd = aa_cmd_find(name);
+    aa_buf err = {0};
+    int r;
+    aa_buf body = {0}; aa_jw w; jw_init(&w, &body);
+    jw_obj(&w);
+    if (!cmd) { r = E_NOT_FOUND; aa_buf_printf(&err, "unknown command '%s'", name ? name : ""); }
+    else if (!(r = aa_cmd_validate(cmd, args, &err))) {
+        aj *empty = NULL;
+        if (!args) args = empty = aj_new(AJ_OBJ);
+        jw_kbool(&w, "ok", true);
+        r = cmd->fn(h, c, args, &w, &err);
+        aj_free(empty);
+    }
+    if (r == AA_RC_PENDING) { aa_buf_free(&body); aa_buf_free(&err); return r; }
+    if (r) { /* rebuild as an error object: partial output is discarded */
+        aa_buf_free(&body); jw_init(&w, &body);
+        jw_obj(&w); jw_kbool(&w, "ok", false);
+        jw_key(&w, "error"); jw_obj(&w); jw_kstr(&w, "code", code_name(r)); jw_kstr(&w, "message", aa_buf_cstr(&err)); jw_end_obj(&w);
+    }
+    jw_end_obj(&w);
+    aa_buf_put(out, body.p, body.n);
+    aa_buf_free(&body); aa_buf_free(&err);
+    return r;
+}

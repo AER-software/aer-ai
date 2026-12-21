@@ -18,13 +18,42 @@ static const char *gitexe(void) {
 
 /* env: inherited plus extra entries (e.g. GIT_INDEX_FILE). Hooks and pagers are disabled so a
  * repository cannot run code through our read operations. */
+static int run_raw(const char *cwd, const char *const *args, const char *const *extra_env, aa_buf *out, int timeout_ms, bool harden);
 static int run(const char *cwd, const char *const *args, const char *const *extra_env, aa_buf *out, int timeout_ms) {
-    const char *argv[64]; size_t n = 0;
+    return run_raw(cwd, args, extra_env, out, timeout_ms, true);
+}
+/* Repository content and config are untrusted (an agent can write both). Every git we run:
+ * no hooks, no fsmonitor, no pager, no external diff or textconv, attributes only from an empty
+ * tree and /dev/null, and every configured filter driver replaced by a passthrough. */
+#define EMPTY_TREE "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+static int run_raw(const char *cwd, const char *const *args, const char *const *extra_env, aa_buf *out, int timeout_ms, bool harden) {
+    const char *argv[160]; size_t n = 0;
+    char ov[32][200]; size_t nov = 0;
     argv[n++] = gitexe();
     argv[n++] = "-c"; argv[n++] = "core.hooksPath=/dev/null";
     argv[n++] = "-c"; argv[n++] = "core.fsmonitor=false";
+    argv[n++] = "-c"; argv[n++] = "core.attributesFile=/dev/null";
+    argv[n++] = "-c"; argv[n++] = "diff.external=";
+    argv[n++] = "-c"; argv[n++] = "core.pager=cat";
     argv[n++] = "--no-pager";
-    for (size_t i = 0; args[i] && n < 62; i++) argv[n++] = args[i];
+    argv[n++] = "--attr-source=" EMPTY_TREE;
+    if (harden) {
+        aa_buf drv = {0};
+        const char *q[] = { "config", "--null", "--name-only", "--get-regexp", "^filter\\.", NULL };
+        run_raw(cwd, q, NULL, &drv, 10000, false);
+        for (size_t off = 0; off < drv.n && nov + 4 <= 32; ) {
+            const char *name = drv.p + off; size_t len = strlen(name); off += len + 1;
+            const char *last = strrchr(name, '.');
+            if (!last || len > 150) continue;
+            int base = (int)(last - name);
+            snprintf(ov[nov], 200, "%.*s.clean=cat", base, name); argv[n++] = "-c"; argv[n++] = ov[nov++];
+            snprintf(ov[nov], 200, "%.*s.smudge=cat", base, name); argv[n++] = "-c"; argv[n++] = ov[nov++];
+            snprintf(ov[nov], 200, "%.*s.process=", base, name); argv[n++] = "-c"; argv[n++] = ov[nov++];
+            snprintf(ov[nov], 200, "%.*s.required=false", base, name); argv[n++] = "-c"; argv[n++] = ov[nov++];
+        }
+        aa_buf_free(&drv);
+    }
+    for (size_t i = 0; args[i] && n < 158; i++) argv[n++] = args[i];
     argv[n] = NULL;
     const char *env[256]; size_t e = 0;
     for (char **x = environ; *x && e < 240; x++) if (strncmp(*x, "GIT_", 4)) env[e++] = *x; /* drop ambient GIT_DIR etc. */
@@ -139,7 +168,7 @@ out:
 }
 
 int aa_git_diff(const char *wt, const char *a, const char *b, bool stat_only, aa_buf *out) {
-    const char *args[] = { "diff", "--no-color", "--no-ext-diff", "-M", stat_only ? "--stat" : "--patch", a, b, NULL };
+    const char *args[] = { "diff", "--no-color", "--no-ext-diff", "--no-textconv", "-M", stat_only ? "--stat" : "--patch", a, b, NULL };
     return run(wt, args, NULL, out, 120000) == 0 ? 0 : -1;
 }
 int aa_git_changed_paths(const char *wt, const char *a, const char *b, aa_buf *out) {
@@ -168,8 +197,15 @@ int aa_git_restore(const char *wt, const char *to, const char *expected, bool fo
     char *save = NULL;
     for (char *l = strtok_r(gone.p, "\n", &save); l; l = strtok_r(NULL, "\n", &save)) {
         if (strstr(l, "..") || l[0] == '/') continue; /* git paths are relative; refuse anything odd */
-        char p[PATH_MAX]; snprintf(p, sizeof p, "%s/%s", wt, l);
-        unlink(p);
+        char p[PATH_MAX], par[PATH_MAX], rp[PATH_MAX], rw[PATH_MAX];
+        snprintf(p, sizeof p, "%s/%s", wt, l);
+        snprintf(par, sizeof par, "%s", p); char *sl = strrchr(par, '/'); if (sl) *sl = 0;
+        /* the parent must resolve inside the worktree: a symlinked directory cannot redirect us */
+        if (!realpath(par, rp) || !realpath(wt, rw)) continue;
+        size_t wl = strlen(rw);
+        if (strncmp(rp, rw, wl) || (rp[wl] != 0 && rp[wl] != '/')) continue;
+        char fin[PATH_MAX]; snprintf(fin, sizeof fin, "%s/%s", rp, sl ? sl + 1 : l);
+        unlink(fin); /* removes a symlink itself, never its target */
     }
     aa_buf_free(&gone);
     return 0;

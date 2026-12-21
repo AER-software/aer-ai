@@ -1,0 +1,790 @@
+#include "host.h"
+#include "git/git.h"
+#include "platform/digest.h"
+#include <errno.h>
+#include <fcntl.h>
+#include <limits.h>
+#include <poll.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#define MAX_RUNS 512
+#define MAX_LINE (8u << 20)      /* longest single agent output line kept; longer is split + flagged */
+#define READ_CHUNK 65536
+
+struct aa_host {
+    char dir[PATH_MAX];
+    aa_journal *j;
+    aa_coll c[AC_COLL__COUNT];
+    aa_transcript *tr; size_t ntr, trcap;
+    aa_run *runs[MAX_RUNS]; size_t nruns;
+    aa_sched *sched;
+    char (*job_sid)[48]; size_t njob, jobcap;
+    aa_timers timers;
+    aa_host_listener listen; void *listen_ctx;
+    aa_host_opts o;
+    int64_t (*clock)(void);
+    uint64_t idctr;
+    bool replaying;
+    char self_exe[PATH_MAX];
+    aj **grave; size_t ngrave, gravecap; /* replaced values, freed between operations */
+};
+
+static const char *const CN[AC_COLL__COUNT] = { "projects", "sessions", "decisions", "notes", "schedules", "routes",
+    "sources", "evlog", "hosts", "devices", "grants", "mail", "tasks", "org", "settings" };
+const char *aa_coll_name(aa_coll_id c) { return CN[c]; }
+static int coll_parse(const char *s) { for (int i = 0; i < AC_COLL__COUNT; i++) if (!strcmp(CN[i], s)) return i; return -1; }
+
+int64_t aa_host_now(aa_host *h) { return h->clock ? h->clock() : aa_now_ms(); }
+void aa_host_set_clock(aa_host *h, int64_t (*now)(void)) { h->clock = now; }
+const char *aa_host_dir(const aa_host *h) { return h->dir; }
+aa_coll *aa_host_coll(aa_host *h, aa_coll_id c) { return &h->c[c]; }
+void aa_host_listen(aa_host *h, aa_host_listener fn, void *ctx) { h->listen = fn; h->listen_ctx = ctx; }
+
+aa_obj *aa_coll_get(aa_coll *c, const char *id) {
+    for (size_t i = 0; i < c->n; i++) if (!strcmp(c->o[i].id, id)) return &c->o[i];
+    return NULL;
+}
+/* Replaced and deleted values are not freed at once: handlers may still hold pointers obtained
+ * before a put (borrowed reads). They are released by aa_host_gc between operations. */
+static void bury(aa_host *h, aj *v) {
+    if (!v) return;
+    if (h->ngrave == h->gravecap) {
+        size_t nc = h->gravecap ? h->gravecap * 2 : 64;
+        aj **x = realloc(h->grave, nc * sizeof *x);
+        if (!x) { aj_free(v); return; } /* shortcut: under OOM, frees immediately */
+        h->grave = x; h->gravecap = nc;
+    }
+    h->grave[h->ngrave++] = v;
+}
+void aa_host_gc(aa_host *h) { for (size_t i = 0; i < h->ngrave; i++) aj_free(h->grave[i]); h->ngrave = 0; }
+static void coll_put(aa_host *h, aa_coll *c, const char *id, aj *v) {
+    aa_obj *o = aa_coll_get(c, id);
+    if (o) { bury(h, o->v); o->v = v; return; }
+    if (c->n == c->cap) {
+        size_t nc = c->cap ? c->cap * 2 : 32;
+        aa_obj *x = realloc(c->o, nc * sizeof *x);
+        if (!x) { aj_free(v); return; }
+        c->o = x; c->cap = nc;
+    }
+    snprintf(c->o[c->n].id, sizeof c->o[c->n].id, "%s", id);
+    c->o[c->n].v = v; c->n++;
+}
+static void coll_del(aa_host *h, aa_coll *c, const char *id) {
+    for (size_t i = 0; i < c->n; i++) if (!strcmp(c->o[i].id, id)) {
+        bury(h, c->o[i].v);
+        memmove(&c->o[i], &c->o[i + 1], (c->n - i - 1) * sizeof *c->o); /* keeps creation order */
+        c->n--; return;
+    }
+}
+aa_transcript *aa_host_transcript(aa_host *h, const char *sid) {
+    for (size_t i = 0; i < h->ntr; i++) if (!strcmp(h->tr[i].sid, sid)) return &h->tr[i];
+    if (h->ntr == h->trcap) {
+        size_t nc = h->trcap ? h->trcap * 2 : 32;
+        aa_transcript *t = realloc(h->tr, nc * sizeof *t);
+        if (!t) return NULL;
+        h->tr = t; h->trcap = nc;
+    }
+    aa_transcript *t = &h->tr[h->ntr++];
+    memset(t, 0, sizeof *t);
+    snprintf(t->sid, sizeof t->sid, "%s", sid);
+    return t;
+}
+
+/* ---------- journal apply (same code for live and replay) ---------- */
+static int apply(aa_host *h, int64_t seq, const char *p, size_t n) {
+    const char *err;
+    aj *v = aj_parse(p, n, &err);
+    if (!v) return 0; /* CRC passed but JSON bad: skip the record (logged as gap by caller) */
+    const char *op = aj_str(v, "op", "");
+    if (!strcmp(op, "obj") || !strcmp(op, "del")) {
+        int c = coll_parse(aj_str(v, "c", ""));
+        const char *id = aj_str(v, "id", "");
+        if (c >= 0 && *id) {
+            if (op[0] == 'o') { aj *val = aj_get(v, "v"); coll_put(h, &h->c[c], id, aj_clone(val)); }
+            else coll_del(h, &h->c[c], id);
+        }
+    } else if (!strcmp(op, "ev")) {
+        aa_transcript *t = aa_host_transcript(h, aj_str(v, "s", ""));
+        if (t) {
+            if (t->n == t->cap) { size_t nc = t->cap ? t->cap * 2 : 64; aa_tev *e = realloc(t->e, nc * sizeof *e); if (!e) { aj_free(v); return -1; } t->e = e; t->cap = nc; }
+            aj *e = aj_get(v, "e");
+            if (e) aj_set_num(e, "seq", (double)seq);
+            t->e[t->n].seq = seq; t->e[t->n].json = aj_dump(e); t->n++;
+        }
+    }
+    const char *idv = aj_str(v, "idctr", NULL);
+    if (idv) { uint64_t x = strtoull(idv, NULL, 10); if (x > h->idctr) h->idctr = x; }
+    aj_free(v);
+    return 0;
+}
+static int snap_cb(void *ctx, uint64_t seq, const char *p, size_t n) {
+    aa_host *h = ctx;
+    const char *err;
+    aj *arr = aj_parse(p, n, &err);
+    if (!arr || arr->t != AJ_ARR) { aj_free(arr); return -3; }
+    for (aj *r = arr->child; r; r = r->next) {
+        char *s = aj_dump(r);
+        int64_t es = (int64_t)aj_num(aj_get(r, "e"), "seq", (double)seq);
+        apply(h, es, s, strlen(s));
+        free(s);
+    }
+    aj_free(arr);
+    return 0;
+}
+static int rec_cb(void *ctx, uint64_t seq, const char *p, size_t n) { return apply(ctx, (int64_t)seq, p, n); }
+
+static int commit(aa_host *h, aj *rec) {
+    char ctr[32]; snprintf(ctr, sizeof ctr, "%llu", (unsigned long long)h->idctr);
+    aj_set_str(rec, "idctr", ctr);
+    char *s = aj_dump(rec);
+    uint64_t seq;
+    int r = aa_journal_append(h->j, s, strlen(s), &seq); /* durable before we acknowledge */
+    if (!r) apply(h, (int64_t)seq, s, strlen(s));
+    free(s);
+    return r ? r : (int)0;
+}
+int aa_host_put(aa_host *h, aa_coll_id c, const char *id, aj *v) {
+    aj *rec = aj_new(AJ_OBJ);
+    aj_set_str(rec, "op", "obj"); aj_set_str(rec, "c", CN[c]); aj_set_str(rec, "id", id); aj_set(rec, "v", v);
+    int r = commit(h, rec);
+    aj_free(rec);
+    if (!r && h->listen && !h->replaying) {
+        aa_buf b = {0}; aa_jw w; jw_init(&w, &b);
+        jw_obj(&w); jw_kstr(&w, "type", "update"); jw_kstr(&w, "coll", CN[c]); jw_kstr(&w, "id", id); jw_end_obj(&w);
+        h->listen(h->listen_ctx, (int64_t)aa_journal_last_seq(h->j), c == AC_COLL_SESSIONS ? id : "", aa_buf_cstr(&b));
+        aa_buf_free(&b);
+    }
+    return r;
+}
+int aa_host_del(aa_host *h, aa_coll_id c, const char *id) {
+    aj *rec = aj_new(AJ_OBJ);
+    aj_set_str(rec, "op", "del"); aj_set_str(rec, "c", CN[c]); aj_set_str(rec, "id", id);
+    int r = commit(h, rec);
+    aj_free(rec);
+    return r;
+}
+int64_t aa_host_event(aa_host *h, const char *sid, aj *ev) {
+    if (!aj_get(ev, "ts")) aj_set_num(ev, "ts", (double)aa_host_now(h));
+    aj *rec = aj_new(AJ_OBJ);
+    aj_set_str(rec, "op", "ev"); aj_set_str(rec, "s", sid); aj_set(rec, "e", ev);
+    int r = commit(h, rec);
+    aj_free(rec);
+    if (r) return -1;
+    int64_t seq = (int64_t)aa_journal_last_seq(h->j);
+    if (h->listen) {
+        aa_transcript *t = aa_host_transcript(h, sid);
+        if (t && t->n) h->listen(h->listen_ctx, seq, sid, t->e[t->n - 1].json);
+    }
+    return seq;
+}
+void aa_host_new_id(aa_host *h, const char *prefix, char out[48]) {
+    unsigned char r[6]; aa_random(r, sizeof r);
+    h->idctr++;
+    snprintf(out, 48, "%s_%llx%02x%02x%02x%02x%02x%02x", prefix, (unsigned long long)h->idctr, r[0], r[1], r[2], r[3], r[4], r[5]);
+}
+
+int aa_host_checkpoint(aa_host *h) {
+    aa_buf b = {0}; aa_jw w; jw_init(&w, &b);
+    jw_arr(&w);
+    for (int c = 0; c < AC_COLL__COUNT; c++)
+        for (size_t i = 0; i < h->c[c].n; i++) {
+            jw_obj(&w); jw_kstr(&w, "op", "obj"); jw_kstr(&w, "c", CN[c]); jw_kstr(&w, "id", h->c[c].o[i].id);
+            jw_key(&w, "v"); jw_value(&w, h->c[c].o[i].v); jw_end_obj(&w);
+        }
+    for (size_t t = 0; t < h->ntr; t++)
+        for (size_t i = 0; i < h->tr[t].n; i++) {
+            jw_obj(&w); jw_kstr(&w, "op", "ev"); jw_kstr(&w, "s", h->tr[t].sid); jw_key(&w, "e"); jw_raw(&w, h->tr[t].e[i].json); jw_end_obj(&w);
+        }
+    char ctr[32]; snprintf(ctr, sizeof ctr, "%llu", (unsigned long long)h->idctr);
+    jw_obj(&w); jw_kstr(&w, "op", "meta"); jw_kstr(&w, "idctr", ctr); jw_end_obj(&w);
+    jw_end_arr(&w);
+    int r = b.oom ? -1 : aa_journal_checkpoint(h->j, b.p, b.n);
+    aa_buf_free(&b);
+    return r;
+}
+
+/* ---------- session helpers ---------- */
+static aj *sess(aa_host *h, const char *sid) { aa_obj *o = aa_coll_get(&h->c[AC_COLL_SESSIONS], sid); return o ? o->v : NULL; }
+static aj *sess_copy(aa_host *h, const char *sid) { aj *s = sess(h, sid); return s ? aj_clone(s) : NULL; }
+static void sess_save(aa_host *h, const char *sid, aj *s) { aj_set_num(s, "updated", (double)aa_host_now(h)); aa_host_put(h, AC_COLL_SESSIONS, sid, s); }
+
+int aa_host_transition(aa_host *h, const char *sid, aa_event e) {
+    aj *s = sess_copy(h, sid);
+    if (!s) return -1;
+    int cur = aa_state_parse(aj_str(s, "state", "queued"));
+    aa_state nx = aa_fsm_next((aa_state)cur, e);
+    if (nx == AA_ST_INVALID) { aj_free(s); return -1; } /* forbidden edge: ignored and reported */
+    aj_set_str(s, "state", aa_state_name(nx));
+    if (aa_state_terminal(nx) || nx == AA_ST_UNCERTAIN || nx == AA_ST_INTERRUPTED) aj_set_bool(s, "unread", true);
+    sess_save(h, sid, s);
+    return 0;
+}
+
+aa_run *aa_host_find_run(aa_host *h, const char *sid) {
+    for (size_t i = 0; i < h->nruns; i++) if (!h->runs[i]->done && !strcmp(h->runs[i]->sid, sid)) return h->runs[i];
+    return NULL;
+}
+
+/* ---------- open / recovery ---------- */
+static void recover(aa_host *h) {
+    /* No child survives a host crash (stdin pipes closed, process group signalled by the old
+     * host's death is not guaranteed, so we never assume success). Every non-terminal attempt is
+     * reconciled explicitly: queued work stays queued; in-flight work becomes interrupted or
+     * uncertain; pending decisions are cancelled as stale. */
+    aa_coll *ss = &h->c[AC_COLL_SESSIONS];
+    for (size_t i = 0; i < ss->n; i++) {
+        const char *st = aj_str(ss->o[i].v, "state", "");
+        int s = aa_state_parse(st);
+        if (s < 0 || aa_state_terminal((aa_state)s) || s == AA_ST_QUEUED || s == AA_ST_UNCERTAIN || s == AA_ST_INTERRUPTED) continue;
+        char sid[48]; snprintf(sid, sizeof sid, "%s", ss->o[i].id);
+        bool in_flight = s == AA_ST_RUNNING || s == AA_ST_COMPLETING || s == AA_ST_CANCEL_PENDING;
+        aa_host_transition(h, sid, AA_EV_HOST_CRASH);
+        aj *ev = aj_new(AJ_OBJ); aj_set_str(ev, "k", "status");
+        aj_set_str(ev, "t", in_flight ? "The host stopped while this task was running. Its outcome is unknown: inspect the changes, then mark it or retry."
+                                      : "The host stopped while this task was waiting. It can be resumed.");
+        aa_host_event(h, sid, ev);
+    }
+    aa_coll *ds = &h->c[AC_COLL_DECISIONS];
+    for (size_t i = 0; i < ds->n; i++) {
+        if (strcmp(aj_str(ds->o[i].v, "state", ""), "pending")) continue;
+        aj *d = aj_clone(ds->o[i].v);
+        aj_set_str(d, "state", "cancelled"); aj_set_str(d, "reason", "host restarted; the request is stale");
+        aj_set_num(d, "revision", aj_num(d, "revision", 1) + 1);
+        char id[48]; snprintf(id, sizeof id, "%s", ds->o[i].id);
+        aa_host_put(h, AC_COLL_DECISIONS, id, d);
+    }
+}
+
+aa_host *aa_host_open(const char *dir, const aa_host_opts *o, const char **err) {
+    aa_host *h = calloc(1, sizeof *h);
+    if (!h) { *err = "out of memory"; return NULL; }
+    snprintf(h->dir, sizeof h->dir, "%s", dir);
+    h->o = o ? *o : (aa_host_opts){ .durable = true };
+    if (!h->o.capacity) h->o.capacity = 4;
+    if (h->o.self_exe) snprintf(h->self_exe, sizeof h->self_exe, "%s", h->o.self_exe);
+    h->sched = aa_sched_new(h->o.capacity, 60000);
+    if (mkdir(dir, 0700) && errno != EEXIST) { *err = "cannot create state directory"; free(h); return NULL; }
+    chmod(dir, 0700);
+    h->j = aa_journal_open(dir, h->o.durable, err);
+    if (!h->j) { aa_sched_free(h->sched); free(h); return NULL; }
+    h->replaying = true;
+    int r = aa_journal_replay(h->j, snap_cb, rec_cb, h);
+    h->replaying = false;
+    if (r) { *err = r == -2 ? "checkpoint is corrupt; refusing to guess (move checkpoint.aas aside to recover from the journal)" : "journal replay failed"; aa_host_close(h); return NULL; }
+    if (aa_journal_quarantined(h->j)) {
+        aj *ev = aj_new(AJ_OBJ); aj_set_str(ev, "k", "status");
+        char m[160]; snprintf(m, sizeof m, "Recovered after an interrupted write; %llu bytes of unacknowledged data were set aside in journal.aaj.corrupt.*", (unsigned long long)aa_journal_quarantined(h->j));
+        aj_set_str(ev, "t", m);
+        aa_host_event(h, "_host", ev);
+    }
+    recover(h);
+    return h;
+}
+
+void aa_host_close(aa_host *h) {
+    if (!h) return;
+    for (size_t i = 0; i < h->nruns; i++) { aa_proc_close_fds(&h->runs[i]->proc); aa_buf_free(&h->runs[i]->line); free(h->runs[i]); }
+    for (int c = 0; c < AC_COLL__COUNT; c++) { for (size_t i = 0; i < h->c[c].n; i++) aj_free(h->c[c].o[i].v); free(h->c[c].o); }
+    aa_host_gc(h); free(h->grave);
+    for (size_t t = 0; t < h->ntr; t++) { for (size_t i = 0; i < h->tr[t].n; i++) free(h->tr[t].e[i].json); free(h->tr[t].e); }
+    free(h->tr); free(h->job_sid);
+    aa_timers_free(&h->timers);
+    aa_sched_free(h->sched);
+    aa_journal_close(h->j);
+    free(h);
+}
+void aa_host_shutdown(aa_host *h) {
+    for (size_t i = 0; i < h->nruns; i++) if (!h->runs[i]->done) aa_host_stop_run(h, h->runs[i]->sid);
+    for (int k = 0; k < 100 && aa_host_busy(h); k++) aa_host_step(h, 50);
+}
+
+/* ---------- runs ---------- */
+static void ev_sink(void *ctx, const aa_ev *e);
+typedef struct { aa_host *h; aa_run *r; } sink_ctx;
+
+static void canonical_op(const aa_ev *e, char *op, size_t n, aa_buf *argv_json) {
+    aa_jw w; jw_init(&w, argv_json);
+    if (e->argv && e->argv->t == AJ_ARR) {
+        jw_value(&w, e->argv);
+        aa_buf b = {0};
+        for (const aj *a = e->argv->child; a; a = a->next) { if (b.n) aa_buf_putc(&b, ' '); aa_buf_puts(&b, a->s ? a->s : ""); }
+        snprintf(op, n, "%s:%s", e->op ? e->op : "", aa_buf_cstr(&b));
+        aa_buf_free(&b);
+    } else {
+        jw_arr(&w); jw_str(&w, e->detail ? e->detail : ""); jw_end_arr(&w);
+        snprintf(op, n, "%s:%s", e->op ? e->op : "", e->detail ? e->detail : "");
+    }
+}
+
+int aa_host_request_permission(aa_host *h, const char *sid, const char *op_kind, const char *detail,
+                               const aj *argv, const char *agent_req, bool bridge, char out_id[48]) {
+    aj *s = sess(h, sid);
+    if (!s) return -1;
+    aa_run *r = aa_host_find_run(h, sid);
+    uint64_t gen = r ? r->gen : (uint64_t)aj_num(s, "gen", 0);
+    aa_ev e0 = { .kind = AE_PERMISSION, .op = op_kind, .detail = detail, .argv = argv, .id = agent_req };
+    const aa_ev *e = &e0;
+    int mode = aa_mode_parse(aj_str(s, "mode", "ask"));
+    char op[128]; aa_buf argvj = {0};
+    canonical_op(e, op, sizeof op, &argvj);
+    char digest[65]; aa_sha256_hex(argvj.p ? argvj.p : "", argvj.n, digest);
+    const char *argvv[64]; size_t na = 0;
+    if (e->argv) for (const aj *a = e->argv->child; a && na < 63; a = a->next) argvv[na++] = a->s;
+    argvv[na] = NULL;
+    bool destructive = !strcmp(e->op ? e->op : "", "exec") ? aa_op_destructive(argvv) : false;
+    const char *project = aj_str(s, "cwd", "");
+    const char *principal = aj_str(s, "principal", "local-user");
+    char did[48]; aa_host_new_id(h, "dec", did);
+    snprintf(out_id, 48, "%s", did);
+    aa_decision d;
+    aa_dec_init(&d, did, op, aj_str(s, "host", "local"), principal, project, gen, digest, aa_host_now(h), 0, destructive);
+    /* automatic outcomes: plan refuses; scoped grants may allow (never destructive) */
+    const char *auto_reason = NULL; aa_dec_state auto_out = AD_PENDING;
+    if (mode == AM_PLAN) { auto_out = AD_DENIED; auto_reason = "plan mode: no changes or commands"; }
+    else {
+        aa_coll *gs = &h->c[AC_COLL_GRANTS];
+        for (size_t i = 0; i < gs->n && auto_out == AD_PENDING; i++) {
+            aj *g = gs->o[i].v;
+            aa_grant gr = { 0 };
+            snprintf(gr.op_prefix, sizeof gr.op_prefix, "%s", aj_str(g, "op_prefix", ""));
+            snprintf(gr.host, sizeof gr.host, "%s", aj_str(g, "host", ""));
+            snprintf(gr.principal, sizeof gr.principal, "%s", aj_str(g, "principal", ""));
+            snprintf(gr.project, sizeof gr.project, "%s", aj_str(g, "project", ""));
+            gr.expires_ms = (int64_t)aj_num(g, "expires_ms", 0); gr.revoked = aj_bool(g, "revoked", false);
+            if (aa_grant_covers(&gr, op, d.host, principal, project, destructive, aa_host_now(h))) { auto_out = AD_ALLOWED; auto_reason = "covered by a reusable grant"; }
+        }
+    }
+    aj *dj = aj_new(AJ_OBJ);
+    aj_set_str(dj, "id", did); aj_set_str(dj, "kind", "permission"); aj_set_str(dj, "session", sid); if (bridge) aj_set_bool(dj, "bridge", true);
+    aj_set_str(dj, "agent_req", e->id ? e->id : ""); aj_set_str(dj, "op", op); aj_set_str(dj, "detail", e->detail ? e->detail : "");
+    aj_set_str(dj, "host", d.host); aj_set_str(dj, "principal", principal); aj_set_str(dj, "project", project);
+    aj_set_str(dj, "cwd", aj_str(s, "cwd", "")); aj_set_str(dj, "requested_by", aj_str(s, "agent", ""));
+    aj_set_num(dj, "gen", (double)gen); aj_set_str(dj, "digest", digest); aj_set_bool(dj, "destructive", destructive);
+    aj_set_num(dj, "created", (double)d.created_ms); aj_set_num(dj, "expires", (double)d.expires_ms);
+    const char *ej; aj_set(dj, "argv", aj_parse(argvj.p ? argvj.p : "[]", argvj.n ? argvj.n : 2, &ej));
+    aj_set_str(dj, "state", auto_out == AD_PENDING ? "pending" : aa_dec_state_name(auto_out));
+    aj_set_num(dj, "revision", auto_out == AD_PENDING ? 1 : 2);
+    if (auto_reason) { aj_set_str(dj, "reason", auto_reason); aj_set_str(dj, "resolver", "policy"); }
+    aa_host_put(h, AC_COLL_DECISIONS, did, dj);
+    aj *ev = aj_new(AJ_OBJ); aj_set_str(ev, "k", "approval"); aj_set_str(ev, "decision", did); aj_set_str(ev, "op", op);
+    aj_set_str(ev, "state", auto_out == AD_PENDING ? "pending" : aa_dec_state_name(auto_out));
+    aa_host_event(h, sid, ev);
+    aa_buf_free(&argvj);
+    if (auto_out == AD_PENDING) { aa_host_transition(h, sid, AA_EV_ASK_APPROVAL); return 0; }
+    return auto_out == AD_ALLOWED ? 1 : 2;
+}
+static void on_permission(aa_host *h, aa_run *r, const aa_ev *e) {
+    char id[48];
+    int x = aa_host_request_permission(h, r->sid, e->op ? e->op : "", e->detail, e->argv, e->id, false, id);
+    if (x == 1 || x == 2) aa_host_send_input(h, r->sid, "permission_response", e->id, x == 1, x == 1 ? "covered by a reusable grant" : "plan mode: no changes or commands");
+}
+
+static void ev_sink(void *ctx, const aa_ev *e) {
+    sink_ctx *k = ctx; aa_host *h = k->h; aa_run *r = k->r;
+    aj *ev = aj_new(AJ_OBJ);
+    aj_set_num(ev, "attempt", r->attempt);
+    switch (e->kind) {
+    case AE_SESSION: {
+        aj *s = sess_copy(h, r->sid);
+        if (s) { aj_set_str(s, "native_id", e->id ? e->id : ""); if (e->model) aj_set_str(s, "model_reported", e->model); sess_save(h, r->sid, s); }
+        aj_free(ev); return;
+    }
+    case AE_TEXT: aj_set_str(ev, "k", "text"); aj_set_str(ev, "t", e->text); break;
+    case AE_TOOL: aj_set_str(ev, "k", "tool"); aj_set_str(ev, "op", e->op ? e->op : ""); aj_set_bool(ev, "ok", e->ok); if (e->detail) aj_set_str(ev, "detail", e->detail); break;
+    case AE_PERMISSION: aj_free(ev); on_permission(h, r, e); return;
+    case AE_QUESTION: {
+        char did[48]; aa_host_new_id(h, "q", did);
+        aj *dj = aj_new(AJ_OBJ);
+        aj_set_str(dj, "id", did); aj_set_str(dj, "kind", "question"); aj_set_str(dj, "session", r->sid);
+        aj_set_str(dj, "agent_req", e->id ? e->id : ""); aj_set_str(dj, "text", e->text ? e->text : "");
+        if (e->choices) aj_set(dj, "choices", aj_clone(e->choices));
+        aj_set_str(dj, "state", "pending"); aj_set_num(dj, "revision", 1); aj_set_num(dj, "gen", (double)r->gen);
+        aj_set_num(dj, "created", (double)aa_host_now(h));
+        aa_host_put(h, AC_COLL_DECISIONS, did, dj);
+        aj_set_str(ev, "k", "question"); aj_set_str(ev, "decision", did); aj_set_str(ev, "t", e->text ? e->text : "");
+        if (e->choices) aj_set(ev, "choices", aj_clone(e->choices));
+        aa_host_event(h, r->sid, ev);
+        aa_host_transition(h, r->sid, AA_EV_ASK_QUESTION);
+        return;
+    }
+    case AE_USAGE: {
+        aj *s = sess_copy(h, r->sid);
+        if (s) {
+            aj *u = aj_clone(aj_get(s, "usage")); if (!u || u->t != AJ_OBJ) { aj_free(u); u = aj_new(AJ_OBJ); }
+            aj_set_num(u, "input_tokens", aj_num(u, "input_tokens", 0) + (double)e->in_tokens);
+            aj_set_num(u, "output_tokens", aj_num(u, "output_tokens", 0) + (double)e->out_tokens);
+            aj_set_num(u, "cached_tokens", aj_num(u, "cached_tokens", 0) + (double)e->cached_tokens);
+            if (e->cost_usd >= 0) aj_set_num(u, "cost_usd", aj_num(u, "cost_usd", 0) + e->cost_usd);
+            else if (!aj_get(u, "cost_usd")) aj_set(u, "cost_usd", aj_new(AJ_NULL)); /* unknown, not zero */
+            aj_set(s, "usage", u); sess_save(h, r->sid, s);
+        }
+        aj_free(ev); return;
+    }
+    case AE_RESULT: {
+        aj_set_str(ev, "k", "result"); aj_set_bool(ev, "ok", e->ok); aj_set_str(ev, "t", e->text ? e->text : "");
+        aa_host_event(h, r->sid, ev);
+        aj *s = sess_copy(h, r->sid);
+        if (s) { aj_set_str(s, "last_result", e->text ? e->text : ""); aj_set_bool(s, "result_ok", e->ok); sess_save(h, r->sid, s); }
+        aa_host_transition(h, r->sid, AA_EV_FINISHING);
+        if (r->prof->proto == AP_CLAUDE_STREAM && r->proc.in >= 0) { close(r->proc.in); r->proc.in = -1; } /* end of turn */
+        return;
+    }
+    case AE_RATE_LIMIT: aj_set_str(ev, "k", "rate_limit"); aj_set_str(ev, "t", e->text ? e->text : ""); aa_host_event(h, r->sid, ev); aa_host_transition(h, r->sid, AA_EV_RATE_LIMIT); return;
+    case AE_ERROR: aj_set_str(ev, "k", "error"); aj_set_str(ev, "t", e->text ? e->text : ""); break;
+    case AE_RAW: aj_set_str(ev, "k", "raw"); aj_set_str(ev, "t", e->text ? e->text : ""); break;
+    }
+    aa_host_event(h, r->sid, ev);
+}
+
+static void feed(aa_host *h, aa_run *r, const char *buf, size_t n) {
+    sink_ctx k = { h, r };
+    if (r->prof->proto == AP_PTY) { /* terminal stream: stored as raw chunks (UTF-8 boundaries kept) */
+        aa_buf_put(&r->line, buf, n);
+        size_t keep = 0; /* hold back an incomplete UTF-8 tail */
+        for (size_t i = r->line.n; i > 0 && i + 4 > r->line.n; i--) {
+            unsigned char c = (unsigned char)r->line.p[i - 1];
+            if ((c & 0xC0) == 0x80) continue;
+            size_t need = c >= 0xF0 ? 4 : c >= 0xE0 ? 3 : c >= 0xC0 ? 2 : 1;
+            if (r->line.n - (i - 1) < need) keep = r->line.n - (i - 1);
+            break;
+        }
+        size_t emit = r->line.n - keep;
+        if (emit) {
+            aj *ev = aj_new(AJ_OBJ); aj_set_str(ev, "k", "pty");
+            aj *t = aj_new(AJ_STR); t->s = malloc(emit + 1); memcpy(t->s, r->line.p, emit); t->s[emit] = 0; t->sn = emit;
+            aj_set(ev, "t", t);
+            aa_host_event(h, r->sid, ev);
+            memmove(r->line.p, r->line.p + emit, keep); r->line.n = keep;
+        }
+        return;
+    }
+    for (size_t i = 0; i < n; i++) {
+        if (buf[i] == '\n') {
+            aa_parse_line(r->prof->proto, aa_buf_cstr(&r->line), r->line.n, ev_sink, &k);
+            r->line.n = 0;
+        } else if (r->line.n < MAX_LINE) aa_buf_putc(&r->line, buf[i]);
+        else if (r->line.n == MAX_LINE) { /* bound memory: report the gap explicitly */
+            aj *ev = aj_new(AJ_OBJ); aj_set_str(ev, "k", "gap"); aj_set_str(ev, "t", "an output line exceeded 8 MiB; the rest of that line was not kept");
+            aa_host_event(h, r->sid, ev); aa_buf_putc(&r->line, 0);
+        }
+    }
+}
+
+static int add_job(aa_host *h, const char *sid) {
+    int j = aa_sched_add(h->sched, 0, aa_host_now(h), NULL, 0, false);
+    if (j < 0) return -1;
+    if ((size_t)j >= h->jobcap) {
+        size_t nc = h->jobcap ? h->jobcap * 2 : 64;
+        while (nc <= (size_t)j) nc *= 2;
+        char (*x)[48] = realloc(h->job_sid, nc * sizeof *x);
+        if (!x) return -1;
+        h->job_sid = x; h->jobcap = nc;
+    }
+    snprintf(h->job_sid[j], 48, "%s", sid);
+    if ((size_t)j >= h->njob) h->njob = (size_t)j + 1;
+    return j;
+}
+
+int aa_host_start_run(aa_host *h, const char *sid, const char *prompt, aa_buf *err) {
+    aj *s = sess_copy(h, sid);
+    if (!s) { aa_buf_puts(err, "no such session"); return -1; }
+    if (aa_host_find_run(h, sid)) { aj_free(s); aa_buf_puts(err, "session already has a running turn; queue or steer instead"); return -1; }
+    const aa_profile *p = aa_profile_find(aj_str(s, "agent", "fixture"));
+    if (!p) { aj_free(s); aa_buf_puts(err, "unknown agent profile"); return -1; }
+    if (h->o.fixture_only && p->proto != AP_FIXTURE) { aj_free(s); aa_buf_puts(err, "offline test mode: only the fixture agent can run"); return -1; }
+    int st = aa_state_parse(aj_str(s, "state", "queued"));
+    if (st >= 0 && st != AA_ST_QUEUED && !aa_state_terminal((aa_state)st) && st != AA_ST_INTERRUPTED && st != AA_ST_UNCERTAIN) {
+        aj_free(s); aa_buf_puts(err, "session is busy"); return -1;
+    }
+    /* a new turn = a new attempt; state restarts at queued (retry creates a new attempt) */
+    aj_set_str(s, "state", "queued");
+    aj_set_num(s, "attempt", aj_num(s, "attempt", 0) + 1);
+    aj_set_num(s, "gen", aj_num(s, "gen", 0) + 1);
+    aj_set_str(s, "pending_prompt", prompt ? prompt : "");
+    sess_save(h, sid, s);
+    aj *ev = aj_new(AJ_OBJ); aj_set_str(ev, "k", "user"); aj_set_str(ev, "t", prompt ? prompt : "");
+    aa_host_event(h, sid, ev);
+    if (add_job(h, sid) < 0) { aa_buf_puts(err, "scheduler full"); return -1; }
+    return 0;
+}
+
+static int spawn_run(aa_host *h, const char *sid, int job) {
+    aj *s = sess_copy(h, sid);
+    if (!s) return -1;
+    const aa_profile *p = aa_profile_find(aj_str(s, "agent", "fixture"));
+    const char *cwd = aj_str(s, "cwd", NULL);
+    aa_probe pr;
+    aa_probe_profile(p, aj_bool(s, "worktree_managed", false) ? NULL : cwd, aj_str(s, "exe", NULL), &pr);
+    aa_host_transition(h, sid, AA_EV_START);
+    if (pr.st != PS_READY) {
+        aj *ev = aj_new(AJ_OBJ); aj_set_str(ev, "k", "setup"); aj_set_str(ev, "t", pr.fix); aj_set_str(ev, "probe", aa_probe_state_name(pr.st));
+        aa_host_event(h, sid, ev);
+        aa_host_transition(h, sid, AA_EV_SPAWN_FAILED);
+        aa_sched_finish(h->sched, job, false);
+        aj_free(s); return -1;
+    }
+    /* checkpoint before the turn (git only): enables revert-to-turn without touching history */
+    if (aj_bool(s, "git", false) && cwd) {
+        char sha[64];
+        if (!aa_git_checkpoint(cwd, sha)) {
+            aj *cps = aj_clone(aj_get(s, "checkpoints")); if (!cps || cps->t != AJ_ARR) { aj_free(cps); cps = aj_new(AJ_ARR); }
+            aj *cp = aj_new(AJ_OBJ); aj_set_num(cp, "attempt", aj_num(s, "attempt", 1)); aj_set_str(cp, "before", sha);
+            aj_push(cps, cp); aj_set(s, "checkpoints", cps);
+        }
+    }
+    const char *prompt = aj_str(s, "pending_prompt", "");
+    aa_start stt = { .task = prompt, .model = aj_str(s, "model", NULL), .effort = aj_str(s, "effort", NULL),
+                     .mode = (aa_mode)(aa_mode_parse(aj_str(s, "mode", "ask")) < 0 ? AM_ASK : aa_mode_parse(aj_str(s, "mode", "ask"))),
+                     .resume_id = aj_bool(s, "resume_native", false) ? aj_str(s, "native_id", NULL) : NULL,
+                     .fixture_scenario = aj_str(s, "fixture_scenario", "echo") };
+    const char *extra[32]; size_t ne = 0;
+    for (const aj *x = aj_get(s, "fixture_args") ? aj_get(s, "fixture_args")->child : NULL; x && ne < 31; x = x->next) extra[ne++] = x->s;
+    extra[ne] = NULL; stt.fixture_extra = extra;
+    char mcp[PATH_MAX];
+    if (p->proto == AP_CLAUDE_STREAM && h->self_exe[0]) {
+        snprintf(mcp, sizeof mcp, "%s/mcp-%s.json", h->dir, sid);
+        FILE *f = fopen(mcp, "w");
+        if (f) {
+            aa_buf b = {0}; aa_jw w; jw_init(&w, &b);
+            jw_obj(&w); jw_key(&w, "mcpServers"); jw_obj(&w); jw_key(&w, "aer"); jw_obj(&w);
+            jw_kstr(&w, "command", h->self_exe); jw_key(&w, "args"); jw_arr(&w);
+            jw_str(&w, "--state"); jw_str(&w, h->dir); jw_str(&w, "mcp"); jw_str(&w, "serve"); jw_str(&w, "--stdio"); jw_str(&w, "--session"); jw_str(&w, sid);
+            jw_end_arr(&w); jw_end_obj(&w); jw_end_obj(&w); jw_end_obj(&w);
+            fputs(aa_buf_cstr(&b), f); fclose(f); aa_buf_free(&b);
+            chmod(mcp, 0600);
+            stt.mcp_config = mcp;
+        }
+    }
+    aa_strv argv = {0}; const char *why;
+    if (aa_build_argv(p, pr.path, &stt, &argv, &why)) {
+        aj *ev = aj_new(AJ_OBJ); aj_set_str(ev, "k", "refused"); aj_set_str(ev, "t", why);
+        aa_host_event(h, sid, ev);
+        aa_host_transition(h, sid, AA_EV_SPAWN_FAILED);
+        aa_sched_finish(h->sched, job, false);
+        aa_strv_free(&argv); aj_free(s); return -1;
+    }
+    aa_run *r = calloc(1, sizeof *r);
+    if (!r || h->nruns == MAX_RUNS) { free(r); aa_strv_free(&argv); aj_free(s); aa_host_transition(h, sid, AA_EV_SPAWN_FAILED); aa_sched_finish(h->sched, job, false); return -1; }
+    snprintf(r->sid, sizeof r->sid, "%s", sid);
+    r->prof = p; r->attempt = (int)aj_num(s, "attempt", 1); r->gen = (uint64_t)aj_num(s, "gen", 1); r->sched_job = job;
+    /* environment: inherited, minus aer's own secrets; plus the session identity for MCP tools */
+    char e1[96]; snprintf(e1, sizeof e1, "AER_AI_SESSION=%s", sid);
+    char e2[PATH_MAX + 16]; snprintf(e2, sizeof e2, "AER_AI_STATE=%s", h->dir);
+    unsigned char rnd[24]; aa_random(rnd, sizeof rnd);
+    char tok[49]; for (int i = 0; i < 24; i++) snprintf(tok + 2 * i, 3, "%02x", rnd[i]);
+    char e3[80]; snprintf(e3, sizeof e3, "AER_AI_TOKEN=%s", tok);
+    char tokdg[65]; aa_sha256_hex(tok, strlen(tok), tokdg); /* only the digest is persisted */
+    extern char **environ;
+    size_t ne2 = 0; for (char **x = environ; *x; x++) ne2++;
+    const char **env = calloc(ne2 + 5, sizeof *env);
+    size_t k = 0;
+    for (char **x = environ; *x; x++) if (strncmp(*x, "AER_AI_", 7)) env[k++] = *x;
+    env[k++] = e1; env[k++] = e2; env[k++] = e3; env[k] = NULL;
+    aa_spawn_opts so = { .argv = (const char *const *)argv.v, .env = env, .cwd = cwd, .pty = p->proto == AP_PTY, .rows = 40, .cols = 120 };
+    int rr = aa_proc_spawn(&r->proc, &so);
+    free(env);
+    aj *ev = aj_new(AJ_OBJ); aj_set_str(ev, "k", "spawn");
+    aa_buf cmd = {0}; for (size_t i = 0; i < argv.n; i++) { if (i) aa_buf_putc(&cmd, ' '); aa_buf_puts(&cmd, argv.v[i]); }
+    aj_set_str(ev, "argv", aa_buf_cstr(&cmd)); aj_set_str(ev, "version", pr.version); aj_set_str(ev, "protocol", aa_proto_name(p->proto));
+    if (rr) aj_set_str(ev, "error", strerror(-rr));
+    aa_buf_free(&cmd); aa_strv_free(&argv);
+    aa_host_event(h, sid, ev);
+    if (rr) { free(r); aa_host_transition(h, sid, AA_EV_SPAWN_FAILED); aa_sched_finish(h->sched, job, false); aj_free(s); return -1; }
+    aa_set_nonblock(r->proc.out); if (r->proc.err >= 0) aa_set_nonblock(r->proc.err);
+    h->runs[h->nruns++] = r;
+    aj_set_num(s, "pid", r->proc.pid);
+    aj_set_str(s, "token_digest", tokdg);
+    aj_set_str(s, "state", "starting");
+    sess_save(h, sid, s);
+    aa_host_transition(h, sid, AA_EV_SPAWNED);
+    if (p->proto == AP_CLAUDE_STREAM) aa_host_send_input(h, sid, "user", NULL, false, prompt);
+    return 0;
+}
+
+int aa_host_send_input(aa_host *h, const char *sid, const char *kind, const char *id, bool allow, const char *text) {
+    aa_run *r = aa_host_find_run(h, sid);
+    if (!r || r->proc.in < 0) return -1;
+    aa_buf b = {0};
+    if (aa_encode_input(r->prof->proto, kind, id, allow, text, &b)) { aa_buf_free(&b); return -2; }
+    /* control frames are small; a blocking write here is bounded by the pipe buffer (64 KiB) */
+    ssize_t w = write(r->proc.in, b.p, b.n);
+    aa_buf_free(&b);
+    return w < 0 ? -1 : 0;
+}
+
+int aa_host_stop_run(aa_host *h, const char *sid) {
+    aa_run *r = aa_host_find_run(h, sid);
+    if (!r) {
+        /* a queued turn that never started is cancelled directly */
+        aj *s = sess(h, sid);
+        if (s && !strcmp(aj_str(s, "state", ""), "queued")) {
+            for (size_t j = 0; j < h->njob; j++) if (!strcmp(h->job_sid[j], sid) && aa_sched_state(h->sched, (int)j) == SJ_READY) aa_sched_cancel(h->sched, (int)j);
+            return aa_host_transition(h, sid, AA_EV_CANCEL);
+        }
+        return -1;
+    }
+    if (r->cancel_requested) return 0;
+    r->cancel_requested = true;
+    r->cancel_at = aa_mono_ms();
+    aa_host_transition(h, sid, AA_EV_CANCEL);
+    /* cancel pending decisions for this session: a late allow must not run anything */
+    aa_coll *ds = &h->c[AC_COLL_DECISIONS];
+    for (size_t i = 0; i < ds->n; i++) {
+        if (strcmp(aj_str(ds->o[i].v, "session", ""), sid) || strcmp(aj_str(ds->o[i].v, "state", ""), "pending")) continue;
+        aj *d = aj_clone(ds->o[i].v); aj_set_str(d, "state", "cancelled"); aj_set_str(d, "reason", "stopped");
+        aj_set_num(d, "revision", aj_num(d, "revision", 1) + 1);
+        char id[48]; snprintf(id, sizeof id, "%s", ds->o[i].id);
+        aa_host_put(h, AC_COLL_DECISIONS, id, d);
+    }
+    if (!r->proc.exited) killpg(r->proc.pid, SIGINT);
+    return 0;
+}
+
+static void finish_run(aa_host *h, aa_run *r) {
+    /* flush a final unterminated line */
+    if (r->line.n && r->prof->proto != AP_PTY) { sink_ctx k = { h, r }; aa_parse_line(r->prof->proto, r->line.p, r->line.n, ev_sink, &k); r->line.n = 0; }
+    else if (r->line.n) feed(h, r, "", 0);
+    int code = aa_proc_exit_code(&r->proc);
+    aj *s = sess(h, r->sid);
+    bool result_ok = s && aj_bool(s, "result_ok", false) && !strcmp(aj_str(s, "state", ""), "completing");
+    aj *ev = aj_new(AJ_OBJ); aj_set_str(ev, "k", "exit"); aj_set_num(ev, "code", code);
+    aa_host_event(h, r->sid, ev);
+    aa_event e = r->cancel_requested ? (result_ok ? AA_EV_EXIT_OK : AA_EV_CANCEL_DONE)
+               : (code == 0 && (result_ok || r->prof->proto == AP_PTY)) ? AA_EV_EXIT_OK : AA_EV_EXIT_FAIL;
+    if (aa_host_transition(h, r->sid, e) && r->cancel_requested) aa_host_transition(h, r->sid, AA_EV_CANCEL_DONE);
+    /* after-turn checkpoint */
+    aj *sc = sess_copy(h, r->sid);
+    if (sc && aj_bool(sc, "git", false)) {
+        aj *cps = aj_get(sc, "checkpoints");
+        aj *last = cps && cps->len ? aj_at(cps, cps->len - 1) : NULL;
+        char sha[64];
+        if (last && !aj_get(last, "after") && !aa_git_checkpoint(aj_str(sc, "cwd", "."), sha)) { aj_set_str(last, "after", sha); sess_save(h, r->sid, sc); sc = NULL; }
+    }
+    aj_free(sc);
+    aa_sched_finish(h->sched, r->sched_job, e == AA_EV_EXIT_OK);
+    aa_proc_close_fds(&r->proc);
+    r->done = true;
+    /* deliver the next queued follow-up, unless the user stopped (Stop pauses the queue, F023) */
+    aj *s2 = sess_copy(h, r->sid);
+    if (s2) {
+        aj *q = aj_get(s2, "queue");
+        if (q && q->len && !r->cancel_requested && !aj_bool(s2, "queue_paused", false)) {
+            aj *first = aj_detach_at(q, 0);
+            char sid[48]; snprintf(sid, sizeof sid, "%s", r->sid);
+            char *txt = strdup(first && first->s ? first->s : "");
+            aj_free(first); sess_save(h, sid, s2);
+            aa_buf err = {0}; aj *s3 = sess_copy(h, sid);
+            if (s3) { aj_set_bool(s3, "resume_native", true); sess_save(h, sid, s3); }
+            aa_host_start_run(h, sid, txt, &err); aa_buf_free(&err); free(txt);
+        } else {
+            if (r->cancel_requested && q && q->len) aj_set_bool(s2, "queue_paused", true);
+            sess_save(h, r->sid, s2);
+        }
+    }
+}
+
+bool aa_host_busy(const aa_host *h) {
+    for (size_t i = 0; i < h->nruns; i++) if (!h->runs[i]->done) return true;
+    return aa_sched_count(h->sched, SJ_READY) > 0 || aa_sched_running(h->sched) > 0;
+}
+
+static uint64_t fnv64(const char *s) { uint64_t x = 1469598103934665603ull; for (; *s; s++) { x ^= (unsigned char)*s; x *= 1099511628211ull; } return x ? x : 1; }
+void aa_host_arm_timer(aa_host *h, int64_t at, const char *sched_id) {
+    aj *s = NULL; aa_obj *o = aa_coll_get(&h->c[AC_COLL_SCHEDULES], sched_id); if (o) s = o->v;
+    if (s) aa_timers_push(&h->timers, at, fnv64(sched_id), (uint32_t)aj_num(s, "gen", 0));
+}
+extern void aa_cmd_fire_schedule(aa_host *h, const char *sched_id, int64_t now, int64_t due); /* api/cmd.c */
+extern void aa_cmd_tick(aa_host *h, int64_t now);
+
+static struct pollfd g_pf[2 * MAX_RUNS]; static aa_run *g_who[2 * MAX_RUNS];
+int aa_host_pollfds(aa_host *h, struct pollfd *pf, int max, int *timeout_ms) {
+    /* dispatch queued work into free capacity */
+    int out[32];
+    size_t k = aa_sched_dispatch(h->sched, out, 32);
+    for (size_t i = 0; i < k; i++) spawn_run(h, h->job_sid[out[i]], out[i]);
+    /* compact finished runs */
+    size_t w = 0;
+    for (size_t i = 0; i < h->nruns; i++) { if (h->runs[i]->done) { aa_buf_free(&h->runs[i]->line); free(h->runs[i]); } else h->runs[w++] = h->runs[i]; }
+    h->nruns = w;
+    /* timer deadline */
+    aa_timer t; int64_t now = aa_host_now(h);
+    if (aa_timers_peek(&h->timers, &t)) { int64_t d = t.at - now; if (*timeout_ms < 0 || d < *timeout_ms) *timeout_ms = d < 0 ? 0 : (int)(d > 86400000 ? 86400000 : d); }
+    for (size_t i = 0; i < h->nruns; i++) if (h->runs[i]->cancel_requested) { if (*timeout_ms < 0 || *timeout_ms > 50) *timeout_ms = 50; }
+    int n = 0;
+    for (size_t i = 0; i < h->nruns && n + 2 <= max; i++) {
+        aa_run *r = h->runs[i];
+        if (r->proc.out >= 0) { pf[n] = (struct pollfd){ r->proc.out, POLLIN, 0 }; g_who[n++] = r; }
+        if (r->proc.err >= 0) { pf[n] = (struct pollfd){ r->proc.err, POLLIN, 0 }; g_who[n++] = r; }
+    }
+    /* children whose pipes closed but that are not yet reaped: SIGCHLD is not wired, so re-check soon */
+    for (size_t i = 0; i < h->nruns; i++) if (h->runs[i]->proc.out < 0 && h->runs[i]->proc.err < 0 && !h->runs[i]->done) { if (*timeout_ms < 0 || *timeout_ms > 10) *timeout_ms = 10; }
+    return n;
+}
+void aa_host_process(aa_host *h, struct pollfd *pf, int n) {
+    aa_run **who = g_who;
+    aa_timer t; int64_t now;
+    {
+        char buf[READ_CHUNK];
+        for (int i = 0; i < n; i++) {
+            if (!(pf[i].revents & (POLLIN | POLLHUP | POLLERR))) continue;
+            aa_run *r = who[i];
+            /* fairness: at most one chunk per fd per step, so one flooding agent cannot starve others */
+            ssize_t m = read(pf[i].fd, buf, sizeof buf);
+            if (m > 0) {
+                if (pf[i].fd == r->proc.out) feed(h, r, buf, (size_t)m);
+                else { aj *ev = aj_new(AJ_OBJ); aj_set_str(ev, "k", "stderr"); aj *t2 = aj_new(AJ_STR); t2->s = malloc((size_t)m + 1); memcpy(t2->s, buf, (size_t)m); t2->s[m] = 0; t2->sn = (size_t)m; aj_set(ev, "t", t2); aa_host_event(h, r->sid, ev); }
+            } else if (m == 0 || (errno != EAGAIN && errno != EINTR)) {
+                if (pf[i].fd == r->proc.out) { if (r->proc.in == r->proc.out) r->proc.in = -1; close(r->proc.out); r->proc.out = -1; }
+                else { close(r->proc.err); r->proc.err = -1; }
+            }
+        }
+    }
+    /* reap and escalate cancellations */
+    for (size_t i = 0; i < h->nruns; i++) {
+        aa_run *r = h->runs[i];
+        if (r->done) continue;
+        if (r->cancel_requested && !r->proc.exited) {
+            int64_t el = aa_mono_ms() - r->cancel_at;
+            if (el > 6000) killpg(r->proc.pid, SIGKILL);
+            else if (el > 3000) killpg(r->proc.pid, SIGTERM);
+        }
+        if (aa_proc_poll_exit(&r->proc) && r->proc.out < 0 && r->proc.err < 0) finish_run(h, r);
+        else if (r->proc.exited && r->proc.pty && r->proc.out >= 0) { /* pty master may never EOF on macOS */
+            char b2[READ_CHUNK]; ssize_t m;
+            while ((m = read(r->proc.out, b2, sizeof b2)) > 0) feed(h, r, b2, (size_t)m);
+            close(r->proc.out); r->proc.out = r->proc.in = -1; finish_run(h, r);
+        }
+    }
+    /* timers */
+    now = aa_host_now(h);
+    while (aa_timers_peek(&h->timers, &t) && t.at <= now) {
+        aa_timers_pop(&h->timers, &t);
+        aa_coll *c = &h->c[AC_COLL_SCHEDULES];
+        for (size_t i = 0; i < c->n; i++) {
+            if (fnv64(c->o[i].id) != t.id || (uint32_t)aj_num(c->o[i].v, "gen", 0) != t.gen) continue; /* stale timers are dropped */
+            char id[48]; snprintf(id, sizeof id, "%s", c->o[i].id);
+            aa_cmd_fire_schedule(h, id, now, t.at);
+            break;
+        }
+    }
+    aa_cmd_tick(h, now);
+    aa_host_gc(h);
+}
+int aa_host_step(aa_host *h, int timeout_ms) {
+    int n = aa_host_pollfds(h, g_pf, 2 * MAX_RUNS, &timeout_ms);
+    int pr = poll(g_pf, (nfds_t)n, timeout_ms);
+    if (pr < 0) for (int i = 0; i < n; i++) g_pf[i].revents = 0;
+    aa_host_process(h, g_pf, n);
+    return 0;
+}
+/* Maps a process group to the agent run that owns it (agents are spawned as group leaders). */
+const char *aa_host_session_for_pgid(aa_host *h, pid_t pgid) {
+    if (pgid <= 0) return NULL;
+    for (size_t i = 0; i < h->nruns; i++) if (!h->runs[i]->done && h->runs[i]->proc.pid == pgid) return h->runs[i]->sid;
+    return NULL;
+}

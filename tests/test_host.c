@@ -1,0 +1,224 @@
+/* Host integration: drives the real host + command registry with the C fixture agent.
+ * Covers approval allow/deny, stale/duplicate decisions, self-approval, questions, stop,
+ * crash, worktree diff/revert, crash recovery, schema exposure and argument validation. */
+#include "t.h"
+#include "api/cmd.h"
+#include "host/host.h"
+#include "platform/proc.h"
+#include <signal.h>
+#include <stdlib.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+static aa_host *H;
+static aa_caller CLI = { "cli", "cli", NULL, "local-user", "" };
+
+static aj *call(const aa_caller *c, const char *cmd, const char *json) {
+    const char *e;
+    aj *a = aj_parse(json, strlen(json), &e);
+    aa_buf out = {0};
+    int r = aa_host_call(H, c, cmd, a, &out);
+    aj_free(a);
+    if (r == AA_RC_PENDING) { aa_buf_free(&out); return aj_parse("{\"pending\":true}", 16, &e); }
+    aj *v = aj_parse(out.p, out.n, &e);
+    aa_buf_free(&out);
+    return v;
+}
+static bool ok(aj *v) { bool b = aj_bool(v, "ok", false); return b; }
+static const char *errcode(aj *v) { return aj_str(aj_get(v, "error"), "code", ""); }
+
+static char *state_of(const char *sid, char *buf, size_t n) {
+    char q[128]; snprintf(q, sizeof q, "{\"session_id\":\"%s\",\"last_n\":1}", sid);
+    aj *v = call(&CLI, "session.read", q);
+    snprintf(buf, n, "%s", aj_str(aj_get(v, "session"), "state", "?"));
+    aj_free(v);
+    return buf;
+}
+/* runs the host loop until the session reaches `want` (prefix match) or 15 s pass */
+static bool pump_until(const char *sid, const char *want) {
+    char st[32];
+    int64_t end = aa_mono_ms() + 15000;
+    while (aa_mono_ms() < end) {
+        aa_host_step(H, 20);
+        if (!strncmp(state_of(sid, st, sizeof st), want, strlen(want))) return true;
+    }
+    fprintf(stderr, "  session %s stuck in %s (wanted %s)\n", sid, st, want);
+    return false;
+}
+static void open_sess(const char *json, char sid[48]) {
+    aj *v = call(&CLI, "session.open", json);
+    if (!ok(v)) fprintf(stderr, "  open failed: %s\n", aj_str(aj_get(v, "error"), "message", ""));
+    snprintf(sid, 48, "%s", aj_str(aj_get(v, "session"), "id", ""));
+    aj_free(v);
+}
+static void pending_decision(const char *sid, char id[48], int *rev) {
+    aj *v = call(&CLI, "inbox", "{}");
+    id[0] = 0;
+    for (aj *d = aj_get(v, "decisions") ? aj_get(v, "decisions")->child : NULL; d; d = d->next)
+        if (!strcmp(aj_str(d, "session", ""), sid)) { snprintf(id, 48, "%s", aj_str(d, "id", "")); if (rev) *rev = (int)aj_num(d, "revision", 1); }
+    aj_free(v);
+}
+static bool transcript_has(const char *sid, const char *needle) {
+    char q[128]; snprintf(q, sizeof q, "{\"session_id\":\"%s\",\"last_n\":500}", sid);
+    aj *v = call(&CLI, "session.read", q);
+    char *s = aj_dump(v);
+    bool r = strstr(s, needle) != NULL;
+    if (!r) fprintf(stderr, "  transcript of %s lacks \"%s\": %.600s\n", sid, needle, s);
+    free(s); aj_free(v);
+    return r;
+}
+static int sh(const char *cmd) { int r = system(cmd); return r; }
+
+int main(void) {
+    const char *fa = getenv("AA_FAKE_AGENT");
+    if (!fa) { fprintf(stderr, "AA_FAKE_AGENT not set\n"); return 1; }
+    char tmpl[] = "/tmp/aa_host_XXXXXX";
+    char *root = mkdtemp(tmpl);
+    char state[512], proj[512], cmd[2048];
+    snprintf(state, sizeof state, "%s/state", root);
+    snprintf(proj, sizeof proj, "%s/proj", root);
+    mkdir(state, 0700);
+    snprintf(cmd, sizeof cmd, "mkdir -p '%s' && cd '%s' && git init -q -b main && echo hi > a.txt && git add . && git -c user.email=t@t -c user.name=t commit -qm init", proj, proj);
+    CHECK(sh(cmd) == 0);
+    aa_host_opts o = { .durable = false, .capacity = 4, .fixture_only = true };
+    const char *err;
+    H = aa_host_open(state, &o, &err);
+    CHECK(H != NULL);
+    if (!H) return T_DONE();
+
+    char sid[48], did[48], q[1024];
+    int rev = 0;
+
+    /* 1. plain turn */
+    snprintf(q, sizeof q, "{\"cwd\":\"%s\",\"agent\":\"fixture\",\"prompt\":\"hello\",\"fixture_scenario\":\"echo\"}", proj);
+    open_sess(q, sid);
+    CHECK(pump_until(sid, "succeeded"));
+    CHECK(transcript_has(sid, "You asked: hello"));
+
+    /* 2. approval allowed: change happens; second resolve is a conflict */
+    snprintf(q, sizeof q, "{\"cwd\":\"%s\",\"agent\":\"fixture\",\"prompt\":\"edit\",\"fixture_scenario\":\"edit\",\"fixture_args\":[\"--file\",\"b.txt\",\"--content\",\"new\"]}", proj);
+    open_sess(q, sid);
+    CHECK(pump_until(sid, "waiting_approval"));
+    pending_decision(sid, did, &rev);
+    CHECK(did[0]);
+    /* the agent itself cannot approve */
+    aa_caller self = { "agent", "agent", sid, "local-user", "" };
+    snprintf(q, sizeof q, "{\"decision_id\":\"%s\",\"allow\":true}", did);
+    aj *v = call(&self, "decision.resolve", q);
+    CHECK(!ok(v)); CHECK_STR(errcode(v), "permission_denied"); aj_free(v);
+    /* stale revision */
+    snprintf(q, sizeof q, "{\"decision_id\":\"%s\",\"allow\":true,\"revision\":%d}", did, rev + 7);
+    v = call(&CLI, "decision.resolve", q); CHECK_STR(errcode(v), "conflict"); aj_free(v);
+    snprintf(q, sizeof q, "{\"decision_id\":\"%s\",\"allow\":true,\"revision\":%d}", did, rev);
+    v = call(&CLI, "decision.resolve", q); CHECK(ok(v)); aj_free(v);
+    snprintf(q, sizeof q, "{\"decision_id\":\"%s\",\"allow\":false}", did);
+    v = call(&CLI, "decision.resolve", q); CHECK_STR(errcode(v), "conflict"); aj_free(v); /* exactly one outcome */
+    CHECK(pump_until(sid, "succeeded"));
+    snprintf(cmd, sizeof cmd, "%s/b.txt", proj);
+    FILE *f = fopen(cmd, "r"); char line[64] = ""; if (f) { if (!fgets(line, sizeof line, f)) line[0] = 0; fclose(f); }
+    CHECK(!strncmp(line, "new", 3));
+    unlink(cmd);
+
+    /* 3. denial: nothing written, agent told why */
+    snprintf(q, sizeof q, "{\"cwd\":\"%s\",\"agent\":\"fixture\",\"prompt\":\"edit\",\"fixture_scenario\":\"edit\",\"fixture_args\":[\"--file\",\"c.txt\",\"--content\",\"x\"]}", proj);
+    open_sess(q, sid);
+    CHECK(pump_until(sid, "waiting_approval"));
+    pending_decision(sid, did, NULL);
+    snprintf(q, sizeof q, "{\"decision_id\":\"%s\",\"allow\":false,\"reason\":\"not now\"}", did);
+    v = call(&CLI, "decision.resolve", q); CHECK(ok(v)); aj_free(v);
+    aa_host_step(H, 50);
+    char st[32]; int64_t end = aa_mono_ms() + 10000;
+    while (aa_mono_ms() < end && (state_of(sid, st, sizeof st), strcmp(st, "succeeded") && strcmp(st, "failed"))) aa_host_step(H, 20);
+    snprintf(cmd, sizeof cmd, "%s/c.txt", proj);
+    CHECK(access(cmd, F_OK) != 0);
+    CHECK(transcript_has(sid, "not now"));
+
+    /* 4. question → answer */
+    snprintf(q, sizeof q, "{\"cwd\":\"%s\",\"agent\":\"fixture\",\"prompt\":\"ask\",\"fixture_scenario\":\"ask\"}", proj);
+    open_sess(q, sid);
+    CHECK(pump_until(sid, "waiting_reply"));
+    pending_decision(sid, did, NULL);
+    snprintf(q, sizeof q, "{\"decision_id\":\"%s\",\"allow\":true}", did);
+    v = call(&CLI, "decision.resolve", q); CHECK(!ok(v)); aj_free(v); /* wrong verb for a question */
+    snprintf(q, sizeof q, "{\"decision_id\":\"%s\",\"text\":\"Thorough\"}", did);
+    v = call(&CLI, "question.answer", q); CHECK(ok(v)); aj_free(v);
+    CHECK(pump_until(sid, "succeeded"));
+    CHECK(transcript_has(sid, "Thorough"));
+
+    /* 5. stop a hung agent */
+    snprintf(q, sizeof q, "{\"cwd\":\"%s\",\"agent\":\"fixture\",\"prompt\":\"hang\",\"fixture_scenario\":\"hang\"}", proj);
+    open_sess(q, sid);
+    CHECK(pump_until(sid, "running"));
+    snprintf(q, sizeof q, "{\"session_id\":\"%s\"}", sid);
+    v = call(&CLI, "session.stop", q); CHECK(ok(v)); aj_free(v);
+    CHECK(pump_until(sid, "cancelled"));
+
+    /* 6. crash is a failure, not success */
+    snprintf(q, sizeof q, "{\"cwd\":\"%s\",\"agent\":\"fixture\",\"prompt\":\"crash\",\"fixture_scenario\":\"crash\"}", proj);
+    open_sess(q, sid);
+    CHECK(pump_until(sid, "failed"));
+
+    /* 7. isolated worktree: diff and guarded revert */
+    snprintf(q, sizeof q, "{\"cwd\":\"%s\",\"agent\":\"fixture\",\"prompt\":\"edit\",\"worktree\":true,\"mode\":\"auto\",\"fixture_scenario\":\"edit\",\"fixture_args\":[\"--file\",\"w.txt\",\"--content\",\"wt\"]}", proj);
+    open_sess(q, sid);
+    end = aa_mono_ms() + 15000;
+    while (aa_mono_ms() < end && (state_of(sid, st, sizeof st), strcmp(st, "succeeded") && strcmp(st, "failed"))) {
+        aa_host_step(H, 20);
+        if (!strcmp(st, "waiting_approval")) { pending_decision(sid, did, NULL); snprintf(q, sizeof q, "{\"decision_id\":\"%s\",\"allow\":true}", did); aj_free(call(&CLI, "decision.resolve", q)); }
+    }
+    CHECK_STR(st, "succeeded");
+    snprintf(q, sizeof q, "{\"session_id\":\"%s\"}", sid);
+    v = call(&CLI, "session.diff", q);
+    CHECK(ok(v)); { char *s = aj_dump(v); CHECK(strstr(s, "w.txt") != NULL); free(s); } aj_free(v);
+    snprintf(cmd, sizeof cmd, "%s/w.txt", proj);
+    CHECK(access(cmd, F_OK) != 0); /* isolation: main checkout untouched */
+    snprintf(q, sizeof q, "{\"session_id\":\"%s\",\"dry_run\":true}", sid);
+    v = call(&CLI, "session.revert", q); CHECK(ok(v)); aj_free(v);
+    snprintf(q, sizeof q, "{\"session_id\":\"%s\"}", sid);
+    v = call(&CLI, "session.revert", q); CHECK(ok(v)); aj_free(v);
+    snprintf(q, sizeof q, "{\"session_id\":\"%s\",\"live\":true}", sid);
+    v = call(&CLI, "session.diff", q);
+    { char *s = aj_dump(v); CHECK(strstr(s, "w.txt") == NULL); free(s); } aj_free(v);
+
+    /* 8. validation and security boundaries */
+    v = call(&CLI, "session.open", "{\"bogus\":1}"); CHECK_STR(errcode(v), "invalid_argument"); aj_free(v);
+    aa_caller mcp = { "agent", "agent", sid, "local-user", "" };
+    v = call(&mcp, "session.open", "{\"exe\":\"/bin/sh\",\"agent\":\"fixture\"}"); CHECK_STR(errcode(v), "permission_denied"); aj_free(v);
+    v = call(&CLI, "approval.request", "{\"tool_name\":\"Bash\",\"input\":{\"command\":\"ls\"}}"); CHECK_STR(errcode(v), "permission_denied"); aj_free(v);
+    v = call(&CLI, "nope.nope", "{}"); CHECK_STR(errcode(v), "not_found"); aj_free(v);
+
+    /* 9. all 36 Diri-compatible MCP names exist and have schemas */
+    static const char *diri[] = { "diri_close_session","diri_connect_source","diri_create_route","diri_delete_route","diri_delete_schedule","diri_events_log","diri_events_replay","diri_events_reply","diri_list_children","diri_list_event_sources","diri_list_hosts","diri_list_route_runs","diri_list_routes","diri_list_schedules","diri_list_sessions","diri_notes_append","diri_notes_create","diri_notes_delete_block","diri_notes_list","diri_notes_read","diri_notes_replace","diri_notes_update_block","diri_open_browser","diri_open_session","diri_open_sessions","diri_read_session","diri_report_to_parent","diri_schedule_agent","diri_send_message","diri_set_parent","diri_split_pane","diri_submit_result","diri_tag_agent","diri_update_route","diri_wait_for_session","diri_whoami" };
+    int found = 0;
+    for (size_t i = 0; i < sizeof diri / sizeof *diri; i++) { if (aa_cmd_find(diri[i])) found++; else fprintf(stderr, "  missing MCP tool %s\n", diri[i]); }
+    CHECK(found == 36);
+
+    /* 10. schedule preview + notes round trip */
+    v = call(&CLI, "schedule.preview", "{\"when\":\"every weekday at 9am\",\"zone\":\"Europe/Bucharest\"}"); CHECK(ok(v)); aj_free(v);
+    v = call(&CLI, "notes.create", "{\"title\":\"Plan\",\"markdown\":\"# Plan\\n\\n- [ ] one\\n- [x] two\\n\"}"); CHECK(ok(v));
+    char nid[48]; snprintf(nid, sizeof nid, "%s", aj_str(v, "note_id", aj_str(aj_get(v, "note"), "id", ""))); aj_free(v);
+    snprintf(q, sizeof q, "{\"note_id\":\"%s\"}", nid);
+    v = call(&CLI, "notes.read", q); { char *s = aj_dump(v); CHECK(strstr(s, "two") != NULL); free(s); } aj_free(v);
+
+    /* 11. crash recovery: a running agent whose host dies becomes uncertain/interrupted, never succeeded */
+    snprintf(q, sizeof q, "{\"cwd\":\"%s\",\"agent\":\"fixture\",\"prompt\":\"hang\",\"fixture_scenario\":\"hang\"}", proj);
+    open_sess(q, sid);
+    CHECK(pump_until(sid, "running"));
+    char rsid[48]; snprintf(rsid, sizeof rsid, "%s", sid);
+    aa_run *r = aa_host_find_run(H, sid);
+    pid_t pid = r ? r->proc.pid : -1;
+    aa_host_close(H); /* simulated host death: no orderly stop */
+    if (pid > 0) { killpg(pid, SIGKILL); waitpid(pid, NULL, 0); }
+    H = aa_host_open(state, &o, &err);
+    CHECK(H != NULL);
+    if (H) {
+        state_of(rsid, st, sizeof st);
+        CHECK(!strcmp(st, "uncertain") || !strcmp(st, "interrupted"));
+        CHECK(transcript_has(rsid, "The host stopped"));
+        aa_host_shutdown(H);
+        aa_host_close(H);
+    }
+    snprintf(cmd, sizeof cmd, "rm -rf '%s'", root);
+    sh(cmd);
+    return T_DONE();
+}

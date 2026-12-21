@@ -5,6 +5,7 @@
 #define AA_HOST_H
 #include "core/json.h"
 #include "store/journal.h"
+#include "core/fsm.h"
 #include "sched/sched.h"
 #include "policy/decision.h"
 #include "platform/proc.h"
@@ -62,6 +63,14 @@ int aa_host_call(aa_host *h, const aa_caller *c, const char *cmd, const aj *args
 /* One loop iteration: read agent output, reap, fire timers, expire decisions, dispatch queued
  * work. Blocks at most timeout_ms (sleeps on OS readiness; no busy polling). */
 int aa_host_step(aa_host *h, int timeout_ms);
+/* For an external event loop: collect fds (timeout_ms: in/out, -1 = infinite) then process. */
+struct pollfd;
+int aa_host_pollfds(aa_host *h, struct pollfd *pf, int max, int *timeout_ms);
+void aa_host_process(aa_host *h, struct pollfd *pf, int n);
+/* Creates a permission decision for a session (agent protocol or MCP approval bridge). Returns 0
+ * pending, 1 auto-allowed, 2 auto-denied (plan mode); id gets the decision id. */
+int aa_host_request_permission(aa_host *h, const char *sid, const char *op_kind, const char *detail,
+                               const aj *argv, const char *agent_req, bool bridge, char id[48]);
 bool aa_host_busy(const aa_host *h);  /* any running/queued/waiting work or pending timers */
 void aa_host_listen(aa_host *h, aa_host_listener fn, void *ctx);
 int64_t aa_host_now(aa_host *h);
@@ -73,6 +82,9 @@ aa_obj *aa_coll_get(aa_coll *c, const char *id);
 aa_transcript *aa_host_transcript(aa_host *h, const char *sid);
 /* Durable mutation: journal first, then apply. Takes ownership of v. */
 int aa_host_put(aa_host *h, aa_coll_id c, const char *id, aj *v);
+void aa_host_gc(aa_host *h);
+#include <sys/types.h>
+const char *aa_host_session_for_pgid(aa_host *h, pid_t pgid); /* frees values replaced since the last call; call between operations */
 int aa_host_del(aa_host *h, aa_coll_id c, const char *id);
 int64_t aa_host_event(aa_host *h, const char *sid, aj *ev); /* append transcript event; returns seq */
 void aa_host_new_id(aa_host *h, const char *prefix, char out[48]);

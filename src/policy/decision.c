@@ -146,17 +146,7 @@ bool aa_op_destructive(const char *const *argv) {
         for (int i = 2; argv[i]; i++) if (!plain_word(argv[i])) return true;
         return false;
     }
-    if (!strcmp(cmd, "git")) {
-        static const char *const git_ro[] = { "status", "diff", "log", "show", "blame", "rev-parse", "ls-files", "describe", "shortlog", NULL };
-        int i = 1;
-        if (argv[i] && !strcmp(argv[i], "-C")) { if (!argv[i + 1]) return true; i += 2; } /* only global option allowed */
-        if (!argv[i] || !in(argv[i], git_ro)) return true;
-        for (int k = i + 1; argv[k]; k++) {
-            const char *a = argv[k];
-            if (!strncmp(a, "--output", 8) || !strcmp(a, "--ext-diff") || !strncmp(a, "--textconv", 10) ||
-                !strncmp(a, "--exec", 6) || !strncmp(a, "--upload-pack", 13) || !strncmp(a, "--config", 8)) return true;
-        }
-        return false;
-    }
+    /* git is never grantable: repository config and attributes (written by agents) can make any
+     * subcommand run code via pagers, textconv, filters or fsmonitor. Approve git per use. */
     return true;
 }
