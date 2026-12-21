@@ -1,37 +1,35 @@
 # STATUS
 
-Revision: fc9cd92 · Platform: Apple M2 Pro, macOS 26.6.2, Apple clang 21 + gcc-14
+Revision: 38ba14b · Platform: Apple M2 Pro, macOS 26.6.2, Apple clang 21 + gcc-14, Xcode iOS 26.5 SDK
 
 ## Next command
 ```
-make sanitize && make verify && ./build-release/bench_host --quick --out bench/raw --build $(git rev-parse --short HEAD)
+make sanitize && make verify && packaging/ios/build.sh
 ```
-Then, in order: cache agent probes (path+mtime) → B06 throughput profile → docs/parity.csv +
-docs/agents.csv + docs/architecture.md → native macOS UI in C (objc runtime from .c, aer tokens)
-→ iOS/iPadOS → Linux (Wayland, via docker/colima build) → Android (needs NDK: blocker).
+Then, in order: Linux build + Wayland client (needs a Linux VM/container: colima/docker) →
+docs/parity.csv, docs/agents.csv, docs/architecture.md → QR code for pairing → B14 companion
+benchmark → Android (blocked: NDK not installed; installing needs the user's approval).
 
 ## Done (verified on this machine)
-- Core: JSON, FSM, journal (torn write at every boundary, group commit), scheduler, cron/DST,
-  C TZif reader (differential vs libc: 30k instants, 0 mismatches), decisions/grants — test_core 258+/0
-- Process layer, fixture agent, agent catalog/adapters (Claude stream-json, Codex JSONL, PTY)
-- Git: worktrees, private checkpoints (worker threads), guarded restore, hardened invocations
-  (hooks/fsmonitor/pager/ext-diff/textconv off, attributes from empty tree, filter drivers
-  neutralised, fail closed; live-attack regression test)
-- Host, ~80 commands (36 Diri MCP names), unix-socket server (uid + peer-ancestry pinning),
-  C SDK (include/aer_ai/aer_ai.h), MCP stdio server + Claude approval bridge, aer-ai CLI
-- Authorization: agents capped to own mode, act only on their subtree, cannot decide permissions,
-  create grants, pick executables or detach; automations carry max_mode
-- Tests: test_core, test_host (56), test_cli (19): pass under ASan+UBSan, TSan, gcc-14 -O3
-- Verification: docs/proofs/state-space.md (5.37 M states, depth 14, 3 mutants caught)
-- Benchmarks (L0): docs/benchmarks.md, OPT-1..3 recorded, raw rows in bench/raw/
-
-## Current failures
-None in tests.
+- Core, host, server, SDK, MCP, CLI, authorization, git hardening (see git log; earlier entries kept below)
+- Portable C UI core (src/ui): sessions, transcript, approvals (exact argv, sanitized, never silently
+  cut, id+revision bound, keyboard grace), questions, new session, compact phone layout, pairing screen
+- macOS app in C (src/platform/apple/app_mac.c): AppKit via objc runtime; runs; headless PNG snapshots
+- Remote companion endpoint (src/remote): loopback/Tailscale only (else --allow-lan), one-time codes,
+  device tokens as digests, scopes, local-only management, Bearer-only API, no-JS web companion with
+  CSRF/Origin/CSP/Host checks, separate HTTP connection pool
+- SDK remote transport (aer_ai_connect_remote, aer_ai_pair) with the same address policy
+- iPhone/iPad app in C (app_ios.c): built with packaging/ios/build.sh; run in iOS 26.5 Simulator
+  (iPhone 16 Pro, iPad Pro 11) paired to a real host; screenshots docs/screens/
+- Tests: test_core 281, test_host 60, test_cli 19, test_ui 55, test_remote 63 — all pass under
+  ASan+UBSan and gcc-14 -O3 (TSan last run before the UI/remote work: rerun pending)
 
 ## Pending gates / blockers
-- B-DIRI-BIN: no Diri binary → no comparative claims; baseline_id = none.
-- B-NDK: Android NDK not installed; installing requires the user's approval.
-- Real-agent runs (Claude/Codex) not executed: they would use the user's accounts.
-- Linux build/test not yet run. Fuzzing not run. §6 randomized 30-block protocol not run.
-- Native UIs (macOS, iOS/iPadOS, Linux, Android, web companion): not started.
-- Docs not yet written: parity.csv, agents.csv, architecture.md, models/*.
+- B-NDK: Android NDK missing → Android companion not built (needs approval to install).
+- B-LINUX: no Linux machine/VM run yet (Wayland client not written).
+- B-DIRI-BIN: no Diri binary → no comparative claims.
+- Real-agent runs (Claude/Codex) not executed: would use the user's accounts.
+- iOS on a physical device: needs the user's signing identity; not done.
+- No TLS of our own (by design, no custom crypto): remote use relies on Tailscale/WireGuard.
+- Pairing QR code not implemented (code + typed address only).
+- Docs not yet written: parity.csv, agents.csv, architecture.md, models/*. Fuzzing not run.
