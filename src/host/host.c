@@ -728,6 +728,7 @@ int aa_host_pollfds(aa_host *h, struct pollfd *pf, int max, int *timeout_ms) {
 void aa_host_process(aa_host *h, struct pollfd *pf, int n) {
     aa_run **who = g_who;
     aa_timer t; int64_t now;
+    aa_journal_defer(h->j, true); /* agent output in this step shares one sync, done before any reply */
     {
         char buf[READ_CHUNK];
         for (int i = 0; i < n; i++) {
@@ -773,6 +774,8 @@ void aa_host_process(aa_host *h, struct pollfd *pf, int n) {
         }
     }
     aa_cmd_tick(h, now);
+    aa_journal_defer(h->j, false);
+    if (aa_journal_sync(h->j)) { aj *ev = aj_new(AJ_OBJ); aj_set_str(ev, "k", "error"); aj_set_str(ev, "t", "could not make the journal durable; recent output may be lost on power failure"); aa_host_event(h, "_host", ev); }
     aa_host_gc(h);
 }
 int aa_host_step(aa_host *h, int timeout_ms) {

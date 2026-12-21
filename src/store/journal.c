@@ -18,6 +18,7 @@ struct aa_journal {
     char path[PATH_MAX], snap[PATH_MAX], dir[PATH_MAX];
     uint64_t seq;
     bool durable;
+    bool deferred, unsynced; /* group commit: one sync for many appends */
     uint64_t quarantined;
     long tear;
 };
@@ -93,6 +94,12 @@ void aa_journal_close(aa_journal *j) {
 uint64_t aa_journal_last_seq(const aa_journal *j) { return j->seq; }
 uint64_t aa_journal_quarantined(const aa_journal *j) { return j->quarantined; }
 void aa_journal_inject_tear(aa_journal *j, long bytes) { j->tear = bytes; }
+void aa_journal_defer(aa_journal *j, bool on) { j->deferred = on; }
+int aa_journal_sync(aa_journal *j) {
+    if (!j->unsynced) return 0;
+    j->unsynced = false;
+    return dsync(j->fd, j->durable);
+}
 
 static int quarantine(aa_journal *j, off_t from) {
     off_t end = lseek(j->fd, 0, SEEK_END);
@@ -155,6 +162,7 @@ records:
         if (seq <= base) continue;        /* already folded into the checkpoint */
         if (seq != j->seq + 1) break;     /* gap: everything after is untrusted */
         j->seq = seq;
+    if (j->deferred) j->unsynced = true;
         int rr = rec_cb ? rec_cb(ctx, seq, p, len) : 0;
         if (rr) { free(p); return rr; }
     }
@@ -178,7 +186,7 @@ int aa_journal_append(aa_journal *j, const char *payload, size_t n, uint64_t *se
     int r = write_all(j->fd, f, w);
     free(f);
     if (r == 0 && w < total) return -EIO; /* simulated crash mid-write: record not acknowledged */
-    if (r || dsync(j->fd, j->durable)) {
+    if (r || (!j->deferred && dsync(j->fd, j->durable))) {
         if (start >= 0 && ftruncate(j->fd, start) == 0) (void)0; /* drop our partial frame; not acknowledged */
         return -EIO;
     }

@@ -101,7 +101,7 @@ static void b05(int reps) {
             double t0 = now_us();
             for (int i = 0; i < Ns[k]; i++) { snprintf(q, sizeof q, "{\"cwd\":\"%s\",\"agent\":\"fixture\",\"prompt\":\"hi\",\"fixture_scenario\":\"echo\"}", proj); open_s(q, sids[i]); }
             int done = 0; double end = now_us() + 60e6;
-            while (done < Ns[k] && now_us() < end) { aa_host_step(H, 10); done = 0; for (int i = 0; i < Ns[k]; i++) done += terminal(st(sids[i])); }
+            while (done < Ns[k] && now_us() < end) { aa_host_step(H, 10); done = 0; int fin = 0; for (int i = 0; i < Ns[k]; i++) { fin += terminal(st(sids[i])); done += !strcmp(st(sids[i]), "succeeded"); } if (fin == Ns[k]) break; }
             double d = (now_us() - t0) / 1000.0;
             v[n++] = d;
             char fx[32]; snprintf(fx, sizeof fx, "echo-x%d-cap8", Ns[k]);
@@ -163,6 +163,7 @@ static void b06(int reps, bool quick) {
                 size_t got = 0; for (size_t i = 0; t && i < t->n; i++) if (strstr(t->e[i].json, "\"k\":\"text\"")) got += 1023;
                 long frames = bytes / 1023 + 1;
                 bool ok = got == (size_t)frames * 1023 && !strcmp(st(sid), "succeeded");
+                if (!ok && getenv("AA_BENCH_DEBUG")) fprintf(stderr, "  B06 debug: state=%s events=%zu first=%.200s\n", st(sid), t ? t->n : 0, t && t->n ? t->e[t->n - 1].json : "");
                 v[n++] = (double)sizes[k] / d;
                 char fx[32]; snprintf(fx, sizeof fx, "json-text-%ldMiB-1KiB", sizes[k]);
                 row("B06", fx, durable ? "durable" : "no-fsync", rep, (int)k, "throughput", "MiB/s", (double)sizes[k] / d, ok, ok ? NULL : "integrity");
@@ -210,7 +211,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--quick")) { quick = true; reps = 5; }
     }
     const char *fa = getenv("AA_FAKE_AGENT"), *cli = getenv("AA_CLI");
-    char self[1024]; snprintf(self, sizeof self, "%s", argv[0]); char *sl = strrchr(self, '/');
+    char self[1024]; if (!realpath(argv[0], self)) snprintf(self, sizeof self, "%s", argv[0]); char *sl = strrchr(self, '/'); /* agent paths must be absolute */
     static char fa_buf[1100], cli_buf[1100];
     if (!fa && sl) { *sl = 0; snprintf(fa_buf, sizeof fa_buf, "%s/aer-ai-fake-agent", self); fa = fa_buf; setenv("AA_FAKE_AGENT", fa, 1); }
     if (!cli && sl) { snprintf(cli_buf, sizeof cli_buf, "%s/aer-ai", self); cli = cli_buf; }

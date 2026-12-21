@@ -29,4 +29,8 @@ uint32_t aa_crc32(const void *p, size_t n);
 
 /* Torn-write injection for recovery tests: stop the next append after `bytes` bytes. */
 void aa_journal_inject_tear(aa_journal *j, long bytes);
+/* Group commit: while deferred, appends are written but not synced; aa_journal_sync makes them
+ * durable. Nothing appended while deferred may be acknowledged to a client before the sync. */
+void aa_journal_defer(aa_journal *j, bool on);
+int aa_journal_sync(aa_journal *j);
 #endif
