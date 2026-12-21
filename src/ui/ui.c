@@ -4,6 +4,10 @@
 #include "aer_ai/aer_ai.h"
 #include "core/json.h"
 #include "policy/decision.h"
+#include "remote/remote.h"
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
 #include <ctype.h>
 #include <math.h>
 #include <stdio.h>
@@ -752,6 +756,26 @@ bool aa_ui_pair_link(aa_ui *u, const char *link) {
     char h[160], c[32];
     if (!u->remote || !link || strncmp(link, pre, sizeof pre - 1)) return false;
     if (!link_param(link + sizeof pre - 1, "h", h, sizeof h) || !link_param(link + sizeof pre - 1, "c", c, sizeof c)) return false;
+    if (u->token[0]) { /* never silently swap the paired computer */
+        snprintf(u->status, sizeof u->status, "Ignored a pairing link: this device is already paired. Remove it on the host first to pair elsewhere.");
+        return false;
+    }
+    { /* numeric address + port that the token policy would accept */
+        char ip[64]; const char *colon = strrchr(h, ':');
+        size_t il = colon ? (size_t)(colon - h) : 0;
+        if (!colon || il == 0 || il >= sizeof ip || !colon[1]) return false;
+        memcpy(ip, h, il); ip[il] = 0;
+        char *ipp = ip;
+        if (ip[0] == '[' && ip[il - 1] == ']') { ip[il - 1] = 0; ipp = ip + 1; }
+        struct sockaddr_storage ss; memset(&ss, 0, sizeof ss);
+        struct sockaddr_in *v4 = (struct sockaddr_in *)&ss; struct sockaddr_in6 *v6 = (struct sockaddr_in6 *)&ss;
+        if (inet_pton(AF_INET, ipp, &v4->sin_addr) == 1) ss.ss_family = AF_INET;
+        else if (ipp != ip && inet_pton(AF_INET6, ipp, &v6->sin6_addr) == 1) ss.ss_family = AF_INET6;
+        else return false;
+        bool lo;
+        const char *lan = getenv("AER_AI_ALLOW_LAN");
+        if (!aa_remote_private_addr((struct sockaddr *)&ss, &lo) && !(lan && !strcmp(lan, "1"))) return false;
+    }
     u->view = V_PAIR;
     int n = snprintf(u->input, sizeof u->input, "%s %s", h, c);
     u->in_len = u->caret = n > 0 ? (size_t)n : 0;

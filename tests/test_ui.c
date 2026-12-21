@@ -172,7 +172,12 @@ int main(void) {
         CHECK(!aa_ui_pair_link(r, "aerai://pair?h=1.2.3.4:1%20rm&c=A"));
         CHECK(!aa_ui_pair_link(r, "aerai://pair?h=1.2.3.4:1"));
         CHECK(!aa_ui_pair_link(r, "https://pair?h=1.2.3.4:1&c=A"));
+        CHECK(!aa_ui_pair_link(r, "aerai://pair?h=evil.com:8765&c=ABCDE-FGHJK")); /* names: no */
+        CHECK(!aa_ui_pair_link(r, "aerai://pair?h=8.8.8.8:8765&c=ABCDE-FGHJK"));  /* public address: no */
         aa_ui_free(r);
+        aa_ui *p2 = aa_ui_new_remote("http://100.64.1.2:8765", "aad_x", true, true, true, NULL, NULL);
+        CHECK(!aa_ui_pair_link(p2, "aerai://pair?h=100.64.9.9:8765&c=ABCDE-FGHJK")); /* already paired: no swap */
+        aa_ui_free(p2);
     }
     return T_DONE();
 }
