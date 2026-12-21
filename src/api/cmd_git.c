@@ -5,6 +5,7 @@
  * their own approved commands). All git runs go through aa_git (repo config hardening). */
 #include "cmd_int.h"
 #include "git/git.h"
+#include "git/wtcopy.h"
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -94,6 +95,17 @@ static aj *gsess(aa_host *h, const aa_caller *c, const aj *a, bool change, aa_bu
     aj *s = sid ? obj_get(h, AC_COLL_SESSIONS, sid) : NULL;
     if (!s || !cmd_visible(h, c, s)) { aa_buf_puts(err, "session not found"); *rc = E_NOT_FOUND; return NULL; }
     if (change && c && c->session_id) { aa_buf_puts(err, "git changes from here are made by people; agents use their own approved commands"); *rc = E_DENIED; return NULL; }
+    if (change) { /* no agent may be running in this repository: it could rewrite .git/config between our check and the run */
+        const char *root = aj_str(s, "repo_root", aj_str(s, "cwd", ""));
+        aa_coll *ss = aa_host_coll(h, AC_COLL_SESSIONS);
+        for (size_t i = 0; i < ss->n; i++) {
+            const aj *o = ss->o[i].v;
+            if (strcmp(aj_str(o, "repo_root", aj_str(o, "cwd", "")), root)) continue;
+            if (!strcmp(aj_str(o, "kind", ""), "terminal") && !strcmp(aj_str(o, "agent", ""), "shell")) continue; /* the person's own shell */
+            int stt = aa_state_parse(aj_str(o, "state", ""));
+            if (stt >= 0 && !aa_state_terminal((aa_state)stt)) { aa_buf_printf(err, "an agent is working in this repository (%s); wait for it or stop it first", ss->o[i].id); *rc = E_CONFLICT; return NULL; }
+        }
+    }
     char bad[200];
     if (change && repo_config_risk(aj_str(s, "cwd", "."), bad, sizeof bad)) {
         aa_buf_printf(err, "the repository's own config sets %s, which can run programs or redirect pushes; review .git/config and use a terminal", bad);
@@ -379,12 +391,69 @@ CMD(c_git_push) {
     if (pt) FAIL(E_NOT_FOUND, "no remote named %s", rm);
     if (!confirm || strcmp(confirm, target)) FAIL(E_CONFLICT, "confirm_target must equal the target shown by git.push_preview: %s", target);
     snprintf(spec, sizeof spec, "HEAD:refs/heads/%s", branch);
-    const char *args[] = { "push", "--no-verify", "--porcelain", "--recurse-submodules=no", rm, spec, NULL }; /* never --force */
+    if (url[0] == '-') FAIL(E_INVALID, "refusing a push URL that starts with '-'");
+    /* to the confirmed URL itself, not the remote name: remote.<name>.* cannot change between preview and push */
+    const char *args[] = { "push", "--no-verify", "--porcelain", "--recurse-submodules=no", url, spec, NULL }; /* never --force */
     int g = gitc(cwd, args, &o, 120000);
     bool rejected = o.p && (strstr(o.p, "[rejected]") || strstr(o.p, "non-fast-forward") || strstr(o.p, "fetch first"));
     aa_buf_free(&o);
     if (g && rejected) FAIL(E_CONFLICT, "the remote has commits you do not have (non-fast-forward). Pull or rebase, then push again. No force push is done.");
     if (g) FAIL(E_UNAVAILABLE, "push failed (network, credentials or permissions)");
+    char tr[400]; snprintf(tr, sizeof tr, "refs/remotes/%s/%s", rm, branch); /* a URL push does not move the tracking ref */
+    const char *ur[] = { "update-ref", tr, "HEAD", NULL }; git(cwd, ur, NULL);
     jw_kbool(w, "pushed", true); jw_kstr(w, "target", target);
     return 0;
+}
+
+/* ---- F051 worktree copy rules ---- */
+int cmd_wt_plan(const aa_caller *c, const aj *a, const char *root, aa_wt_plan *p, aa_buf *err) {
+    const aj *cp = aj_get(a, "copy");
+    const char *pats[64]; size_t np = 0;
+    if (cp && cp->t == AJ_ARR) {
+        if (cp->len > 64) { aa_buf_puts(err, "copy: at most 64 patterns"); return E_INVALID; }
+        for (size_t i = 0; i < cp->len; i++) { const aj *e = aj_at(cp, i); if (e && e->t == AJ_STR && strlen(e->s) < 512) pats[np++] = e->s; }
+    }
+    unsigned fl = 0;
+    if (aj_bool(a, "include_untracked", false)) fl |= AA_WT_UNTRACKED;
+    if (aj_bool(a, "include_deps", false)) fl |= AA_WT_DEPS;
+    if (aj_bool(a, "include_secrets", false)) {
+        if (c && c->session_id) { aa_buf_puts(err, "only a person can choose to copy secret-looking files"); return E_DENIED; }
+        fl |= AA_WT_SECRETS;
+    }
+    aa_wt_plan_build(root, pats, np, fl, p);
+    return 0;
+}
+static void cmd_wt_plan_write(aa_jw *w, const aa_wt_plan *p) {
+    jw_key(w, "copy"); jw_arr(w);
+    for (size_t i = 0; i < p->n; i++) if (!p->v[i].skip) { jw_obj(w); jw_kstr(w, "path", p->v[i].path); jw_kint(w, "bytes", p->v[i].bytes); if (p->v[i].link) jw_kbool(w, "symlink", true); jw_end_obj(w); }
+    jw_end_arr(w);
+    jw_key(w, "excluded"); jw_arr(w);
+    for (size_t i = 0; i < p->n; i++) if (p->v[i].skip) { jw_obj(w); jw_kstr(w, "path", p->v[i].path); jw_kint(w, "bytes", p->v[i].bytes); jw_kstr(w, "reason", p->v[i].skip); jw_end_obj(w); }
+    jw_end_arr(w);
+    jw_kint(w, "files", (long long)p->ncopy); jw_kint(w, "bytes", p->bytes); jw_kbool(w, "truncated", p->truncated);
+}
+CMD(c_wt_copy_preview) {
+    (void)h;
+    char real[PATH_MAX]; const char *cwd = sarg(a, "cwd");
+    if (!cwd || !realpath(cwd, real)) FAIL(E_INVALID, "folder not found");
+    aa_repo repo; aa_git_inspect(real, &repo);
+    if (!repo.is_git) FAIL(E_UNAVAILABLE, "not a Git repository");
+    aa_wt_plan p; int rc = cmd_wt_plan(c, a, repo.root, &p, err); if (rc) return rc;
+    cmd_wt_plan_write(w, &p);
+    aa_wt_plan_free(&p);
+    return 0;
+}
+/* uncommitted tracked changes of root, applied in dest */
+int cmd_wt_carry(const char *root, const char *dest, aa_buf *err) {
+    aa_buf d = {0}; const char *a1[] = { "diff", "HEAD", "--binary", "--no-color", "--no-ext-diff", "--no-textconv", NULL };
+    if (aa_git(root, a1, &d, 30000)) { aa_buf_free(&d); aa_buf_puts(err, "could not read uncommitted changes"); return -1; }
+    if (!d.n) { aa_buf_free(&d); return 0; }
+    char f[64]; snprintf(f, sizeof f, "/tmp/aa-carry.XXXXXX");
+    int fd = mkstemp(f); if (fd < 0) { aa_buf_free(&d); return -1; }
+    bool wrote = write(fd, d.p, d.n) == (ssize_t)d.n; close(fd); aa_buf_free(&d);
+    const char *a2[] = { "apply", "--binary", "--index", f, NULL };
+    int r = wrote ? aa_git(dest, a2, NULL, 30000) : -1;
+    unlink(f);
+    if (r) aa_buf_puts(err, "uncommitted changes did not apply to the new worktree");
+    return r ? -1 : 0;
 }

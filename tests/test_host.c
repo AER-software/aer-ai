@@ -5,6 +5,7 @@
 #include "api/cmd.h"
 #include "host/host.h"
 #include "git/git.h"
+#include "git/wtcopy.h"
 #include "agents/agents.h"
 #include "platform/proc.h"
 #include <signal.h>
@@ -293,6 +294,14 @@ int main(void) {
         aa_caller ag3 = { "agent", "agent", g, "local-user", "" };
         snprintf(q, sizeof q, "{\"session_id\":\"%s\",\"path\":\"f.txt\",\"hunk_id\":\"%s\"}", g, h1);
         r = call(&ag3, "git.stage", q); CHECK_STR(errcode(r), "permission_denied"); aj_free(r);
+        { /* an agent running in the same repository blocks person-side changes (config race) */
+            char hg[48]; char q2[700];
+            snprintf(q2, sizeof q2, "{\"cwd\":\"%s\",\"agent\":\"fixture\",\"prompt\":\"x\",\"fixture_scenario\":\"hang\"}", rp);
+            open_sess(q2, hg); CHECK(pump_until(hg, "running"));
+            r = call(&CLI, "git.stage", q); CHECK_STR(errcode(r), "conflict"); aj_free(r);
+            snprintf(q2, sizeof q2, "{\"session_id\":\"%s\"}", hg); r = call(&CLI, "session.stop", q2); aj_free(r);
+            CHECK(pump_until(hg, "cancelled"));
+        }
         r = call(&CLI, "git.stage", q); CHECK(ok(r)); aj_free(r);
         snprintf(q, sizeof q, "{\"session_id\":\"%s\",\"path\":\"f.txt\",\"hunk_id\":\"%s\"}", g, h2);
         r = call(&CLI, "git.discard", q); CHECK(ok(r));
@@ -372,6 +381,40 @@ int main(void) {
         snprintf(q, sizeof q, "{\"session_ids\":[\"%s\"],\"snooze_until\":1}", o3); r = call(&CLI, "session.update_many", q); aj_free(r); /* past: visible again */
         r = call(&CLI, "session.list", "{\"query\":\"orgt\",\"limit\":2}"); CHECK(aj_get(r, "sessions")->len == 2 && aj_num(r, "next_offset", 0) == 2); aj_free(r);
         r = call(&CLI, "session.list", "{\"group_by\":\"color\"}"); CHECK(!ok(r)); aj_free(r);
+    }
+    { /* F051: worktree copy rules, default exclusions, preview, carry changes */
+        CHECK(aa_wt_match("config/local.json", "config/local.json") && aa_wt_match("*.json", "a/b/c.json") && !aa_wt_match("/c.json", "a/c.json"));
+        CHECK(aa_wt_match("node_modules/", "node_modules/x/y.js") && !aa_wt_match("node_modules/", "node_modules") && aa_wt_match("docs/**", "docs/a/b.md"));
+        CHECK(aa_wt_match("**/local.json", "x/y/local.json") && !aa_wt_match("conf/*.json", "conf/a/b.json"));
+        char wr[600];
+        snprintf(wr, sizeof wr, "%s/wtrepo", root);
+        snprintf(cmd, sizeof cmd, "git init -q -b main '%s' && cd '%s' && git config user.email t@t && git config user.name t && "
+                 "printf '.env\\nconfig/local.json\\nnode_modules/\\next\\nbig.bin\\n' > .gitignore && printf 'config/local.json\\n.env\\nnode_modules/\\next\\n# c\\n' > .worktreeinclude && "
+                 "echo tracked > t.txt && git add . && git commit -qm i && mkdir -p config node_modules/p && echo '{\"k\":1}' > config/local.json && "
+                 "echo SECRET=1 > .env && echo x > node_modules/p/i.js && ln -s /etc ext && echo wip > notes.txt && echo changed > t.txt", wr, wr);
+        CHECK(system(cmd) == 0);
+        snprintf(q, sizeof q, "{\"cwd\":\"%s\"}", wr);
+        aj *r = call(&CLI, "worktree.copy_preview", q);
+        CHECK(ok(r) && aj_num(r, "files", 0) == 1 && aj_num(r, "bytes", 0) == 8);
+        CHECK_STR(aj_str(aj_at(aj_get(r, "copy"), 0), "path", ""), "config/local.json");
+        aj *ex = aj_get(r, "excluded"); int sec = 0, dep = 0, lnk = 0;
+        for (size_t i = 0; ex && i < ex->len; i++) { const char *why = aj_str(aj_at(ex, i), "reason", ""); sec += !!strstr(why, "secret"); dep += !!strstr(why, "dependency"); lnk += !!strstr(why, "symlink"); }
+        CHECK(sec == 1 && dep == 1 && lnk == 1);
+        aj_free(r);
+        snprintf(q, sizeof q, "{\"cwd\":\"%s\",\"include_untracked\":true}", wr);
+        r = call(&CLI, "worktree.copy_preview", q); CHECK(ok(r) && aj_num(r, "files", 0) == 2); aj_free(r);
+        aa_caller ag5 = { "agent", "agent", "s_nonexistent", "local-user", "" };
+        snprintf(q, sizeof q, "{\"cwd\":\"%s\",\"include_secrets\":true}", wr);
+        r = call(&ag5, "worktree.copy_preview", q); CHECK(!ok(r)); aj_free(r);
+        char ws[48];
+        snprintf(q, sizeof q, "{\"cwd\":\"%s\",\"agent\":\"fixture\",\"worktree\":true,\"carry_changes\":true,\"title\":\"wt copy\"}", wr);
+        open_sess(q, ws);
+        aj *sv = obj_get_s(H, ws); CHECK(sv != NULL);
+        const char *wp = sv ? aj_str(sv, "worktree", "") : "";
+        CHECK(sv && aj_num(sv, "copied_files", 0) == 1);
+        snprintf(cmd, sizeof cmd, "cd '%s' && test -f config/local.json && ! test -e .env && ! test -e node_modules && ! test -e ext && ! test -e notes.txt && grep -q changed t.txt", wp);
+        CHECK(system(cmd) == 0);
+        snprintf(cmd, sizeof cmd, "grep -q changed '%s/t.txt'", wr); CHECK(system(cmd) == 0); /* source untouched */
     }
     /* 9. all 36 Diri-compatible MCP names exist and have schemas */
     static const char *diri[] = { "diri_close_session","diri_connect_source","diri_create_route","diri_delete_route","diri_delete_schedule","diri_events_log","diri_events_replay","diri_events_reply","diri_list_children","diri_list_event_sources","diri_list_hosts","diri_list_route_runs","diri_list_routes","diri_list_schedules","diri_list_sessions","diri_notes_append","diri_notes_create","diri_notes_delete_block","diri_notes_list","diri_notes_read","diri_notes_replace","diri_notes_update_block","diri_open_browser","diri_open_session","diri_open_sessions","diri_read_session","diri_report_to_parent","diri_schedule_agent","diri_send_message","diri_set_parent","diri_split_pane","diri_submit_result","diri_tag_agent","diri_update_route","diri_wait_for_session","diri_whoami" };

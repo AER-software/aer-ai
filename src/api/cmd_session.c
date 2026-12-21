@@ -1,5 +1,6 @@
 /* Sessions, delegation, decisions, git review commands. */
 #include "cmd_int.h"
+#include "git/wtcopy.h"
 #include "platform/proc.h"
 #include <ctype.h>
 #include <limits.h>
@@ -50,9 +51,9 @@ void cmd_write_session(aa_jw *w, aa_host *h, const char *sid, const aj *s) {
     (void)h;
     jw_obj(w);
     jw_kstr(w, "id", sid);
-    static const char *const str_fields[] = { "title", "kind", "agent", "model", "mode", "state", "cwd", "project", "parent", "host", "branch", "last_result", "icon", "native_id", "worktree", NULL };
+    static const char *const str_fields[] = { "title", "kind", "agent", "model", "mode", "state", "cwd", "project", "parent", "host", "branch", "last_result", "icon", "native_id", "worktree", "setup_warning", NULL };
     for (int i = 0; str_fields[i]; i++) { const char *v = aj_str(s, str_fields[i], NULL); if (v) jw_kstr(w, str_fields[i], v); }
-    static const char *const num_fields[] = { "attempt", "created", "updated", "snoozed_until", "pid", NULL };
+    static const char *const num_fields[] = { "attempt", "created", "updated", "snoozed_until", "pid", "copied_files", "copied_bytes", NULL };
     for (int i = 0; num_fields[i]; i++) { aj *v = aj_get(s, num_fields[i]); if (v && v->t == AJ_NUM) jw_kint(w, num_fields[i], (long long)v->num); }
     static const char *const b_fields[] = { "archived", "pinned", "unread", "settled", "git", "result_ok", NULL };
     for (int i = 0; b_fields[i]; i++) { aj *v = aj_get(s, b_fields[i]); if (v && (v->t == AJ_TRUE || v->t == AJ_FALSE)) jw_kbool(w, b_fields[i], v->t == AJ_TRUE); }
@@ -127,6 +128,15 @@ int cmd_open_session(aa_host *h, const aa_caller *c, const aj *a, char sid[48], 
         aa_buf e2 = {0};
         if (aa_git_worktree_add(repo.root, path, br, sarg(a, "base"), &e2)) { aj_free(s); aa_buf_printf(err, "%s", aa_buf_cstr(&e2)); aa_buf_free(&e2); return E_INTERNAL; }
         aa_buf_free(&e2);
+        { /* F051: copy rules and optional uncommitted changes */
+            aa_wt_plan wp; aa_buf e3 = {0};
+            int prc = cmd_wt_plan(c, a, repo.root, &wp, &e3);
+            if (prc) { aj_free(s); aa_git_worktree_remove(repo.root, path, true, NULL); aa_buf_printf(err, "%s", aa_buf_cstr(&e3)); aa_buf_free(&e3); return prc; }
+            if (aa_wt_plan_apply(repo.root, path, &wp, &e3) == 0 && aj_bool(a, "carry_changes", false)) cmd_wt_carry(repo.root, path, &e3);
+            aj_set_num(s, "copied_files", (double)wp.ncopy); aj_set_num(s, "copied_bytes", (double)wp.bytes);
+            if (e3.n) aj_set_str(s, "setup_warning", aa_buf_cstr(&e3));
+            aa_wt_plan_free(&wp); aa_buf_free(&e3);
+        }
         aj_set_str(s, "worktree", path); aj_set_bool(s, "worktree_managed", true); aj_set_str(s, "branch", br);
         aj_set_str(s, "repo_root", repo.root);
     } else if (repo.is_git) { aj_set_str(s, "branch", repo.branch); aj_set_str(s, "repo_root", repo.root); }

@@ -49,7 +49,7 @@ F047,04 Delegation and coordination,pending,,,,,not implemented yet
 F048,04 Delegation and coordination,partial,macOS arm64; Linux aarch64 (container),test_core:t_journal,tests/ ; docs/screens,cfa315d,"append-only journal timeline, checkpoints, decision history"
 F049,"05 Projects, worktrees and delivery",partial,macOS arm64; Linux aarch64 (container),test_host#7,tests/ ; docs/screens,cfa315d,isolated worktree per session; from issue/PR missing
 F050,"05 Projects, worktrees and delivery",pending,,,,,not implemented yet
-F051,"05 Projects, worktrees and delivery",pending,,,,,not implemented yet
+F051,"05 Projects, worktrees and delivery",partial,"macOS arm64 (clang+ASan, gcc-14); Linux aarch64 gcc ASan",test_host#F051,tests/test_host.c,(this commit),".worktreeinclude + copy patterns (gitignore-style, negation), worktree.copy_preview with paths/bytes/exclusion reasons; default excludes secrets (person opt-in only), symlink escapes, dependency trees, >50MB, untracked work; carry_changes applies uncommitted diff. Missing: environment profiles"
 F052,"05 Projects, worktrees and delivery",pending,,,,,not implemented yet
 F053,"05 Projects, worktrees and delivery",pending,,,,,not implemented yet
 F054,"05 Projects, worktrees and delivery",pending,,,,,not implemented yet

@@ -37,8 +37,15 @@ MCP clients; event sources (HMAC-signed webhooks); scheduled and routed runs.
   and the run therefore cannot start a program. Diffs run with --no-textconv and --no-ext-diff;
   push, pull and switch never recurse into submodules. The push preview uses
   `git remote get-url --push --all` (rewrites applied); several push URLs are refused.
-  Residual risks: a remote URL or url.insteadOf rewritten inside that millisecond window redirects
-  the push (data, not code execution); a global `insteadOf` set by the user is trusted.
+  The push goes to the confirmed URL itself (not the remote name), and person-side changes are
+  refused while any agent session is running in the same repository, so nothing can rewrite the
+  config between the check and the run. Residual risks: a process that double-forks away from its
+  agent (see above) could still race; a global `insteadOf` set by the user is trusted.
+- **Worktree copy (F051).** Only gitignored files matching `.worktreeinclude` or the request's
+  patterns are copied (untracked work only on request). Secret-looking names are excluded unless a
+  person opts in (agents cannot). Dependency trees, files over 50 MB (500 MB total) and symlinks
+  that resolve outside the repository are excluded. Files are opened with O_NOFOLLOW and created
+  with O_EXCL. worktree.copy_preview lists paths, bytes and exclusion reasons first.
 - **Repository attributes and `git apply`.** All git runs pass `--attr-source=<empty tree>` so a
   repository's .gitattributes cannot select filters. Git 2.50.1 segfaults in `apply` with that
   option, so `apply` (hunk stage, unstage, discard) runs without it. There it relies on the

@@ -32,7 +32,11 @@ CMD(c_session_open); CMD(c_session_open_many); CMD(c_session_list); CMD(c_sessio
 CMD(c_session_wait); CMD(c_session_stop); CMD(c_session_close); CMD(c_session_tag); CMD(c_session_update);
 CMD(c_whoami); CMD(c_children); CMD(c_report_to_parent); CMD(c_submit_result); CMD(c_set_parent);
 CMD(c_session_diff); CMD(c_session_revert); CMD(c_session_follow); CMD(c_split_pane); CMD(c_open_browser);
-CMD(c_git_status); CMD(c_git_hunks); CMD(c_git_stage); CMD(c_git_unstage); CMD(c_git_discard); CMD(c_git_restore_discard); CMD(c_git_commit_preview); CMD(c_git_commit); CMD(c_git_switch); CMD(c_git_fetch); CMD(c_git_pull); CMD(c_git_push_preview); CMD(c_git_push);
+CMD(c_wt_copy_preview);
+#include "git/wtcopy.h"
+int cmd_wt_plan(const aa_caller *c, const aj *a, const char *root, aa_wt_plan *p, aa_buf *err);
+int cmd_wt_carry(const char *root, const char *dest, aa_buf *err);
+ CMD(c_git_status); CMD(c_git_hunks); CMD(c_git_stage); CMD(c_git_unstage); CMD(c_git_discard); CMD(c_git_restore_discard); CMD(c_git_commit_preview); CMD(c_git_commit); CMD(c_git_switch); CMD(c_git_fetch); CMD(c_git_pull); CMD(c_git_push_preview); CMD(c_git_push);
 CMD(c_session_update_many); CMD(c_history_search); CMD(c_session_export); CMD(c_session_redact); CMD(c_session_purge);
 CMD(c_inbox); CMD(c_decision_resolve); CMD(c_question_answer); CMD(c_grants_list); CMD(c_grant_revoke);
 CMD(c_approval_request); CMD(c_decision_wait);

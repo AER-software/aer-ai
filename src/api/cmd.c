@@ -3,7 +3,7 @@
  * The same spec validates input on every surface and is emitted as JSON Schema for MCP. */
 #include "cmd_int.h"
 
-#define SESS_OPEN "kind:s=chat|claude|codex|gemini|agy|pi|opencode|cursor|amp|terminal|shell|browser|note|workspace,url:s,note_id:s,model_id:s,model:s,effort:s,agent:s,mode:s=plan|ask|auto|full,cwd:s,project:s,group_idx:i,title:s,prompt:s,parent_session_id:s,worktree:b,isolate:b,branch:s,base:s,split:s=none|left|right|bottom,host:s,result_schema:o,fixture_scenario:s,fixture_args:a,exe:s"
+#define SESS_OPEN "kind:s=chat|claude|codex|gemini|agy|pi|opencode|cursor|amp|terminal|shell|browser|note|workspace,url:s,note_id:s,model_id:s,model:s,effort:s,agent:s,mode:s=plan|ask|auto|full,cwd:s,project:s,group_idx:i,title:s,prompt:s,parent_session_id:s,worktree:b,isolate:b,branch:s,base:s,copy:a,include_untracked:b,include_secrets:b,include_deps:b,carry_changes:b,split:s=none|left|right|bottom,host:s,result_schema:o,fixture_scenario:s,fixture_args:a,exe:s"
 
 static const aa_cmd T[] = {
     { "version", NULL, NULL, "Version and API level", "", false, c_version },
@@ -68,6 +68,7 @@ static const aa_cmd T[] = {
     { "events.replay", "diri_events_replay", NULL, "Re-send a past event through routes (new run id)", "log_id:s*", true, c_events_replay },
     { "events.reply", "diri_events_reply", NULL, "Draft a reply to an external thread; waits for your OK", "text:s*,action_kind:s=slack_reply|github_comment|linear_comment|webhook_post,source_name:s,target_label:s,channel_or_url:s,thread_ts_or_ref:s,thread_id:s", true, c_events_reply },
     { "events.ingest", NULL, NULL, "Deliver an external event (authenticated sources verify HMAC)", "source:s*,event:s*,delivery_id:s,conversation:s,payload:o,body:s,signature:s,timestamp_ms:n", true, c_events_ingest },
+    { "worktree.copy_preview", NULL, NULL, "What a new worktree would get copied: paths, bytes and why others are left out", "cwd:s*,copy:a,include_untracked:b,include_secrets:b,include_deps:b", false, c_wt_copy_preview },
     { "git.status", NULL, NULL, "Branch, upstream and changed files of a session's checkout", "session_id:s*", false, c_git_status },
     { "git.hunks", NULL, NULL, "Hunks of one file (unstaged, or staged) with ids", "session_id:s*,path:s*,staged:b", false, c_git_hunks },
     { "git.stage", NULL, NULL, "Stage a file, or one hunk by id", "session_id:s*,path:s*,hunk_id:s", true, c_git_stage },
