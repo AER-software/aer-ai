@@ -96,7 +96,7 @@ F094,"08 Remote, mobile, collaboration and cloud",pending,,,,,not implemented ye
 F095,"08 Remote, mobile, collaboration and cloud",partial,macOS arm64; Linux aarch64 (container),test_remote#long-poll,tests/ ; docs/screens,cfa315d,changes.wait monotonically increasing seq cursor; bounded replay/snapshot recovery partial
 F096,"08 Remote, mobile, collaboration and cloud",pending,,,,,not implemented yet
 F097,"08 Remote, mobile, collaboration and cloud",pending,,,,,not implemented yet
-F098,"08 Remote, mobile, collaboration and cloud",partial,macOS arm64; Linux aarch64 (container),test_remote; docs/screens/ios-*.png,tests/ ; docs/screens,cfa315d,"10-char single-use code, TTL, throttle, scopes, device list/revoke, Tailscale/loopback only; QR missing"
+F098,"08 Remote, mobile, collaboration and cloud",partial,macOS arm64; Linux aarch64 (container),test_remote; test_qr (CoreImage decode); test_ui (pair links); docs/screens/ios-*.png,tests/ ; docs/screens,bf15f8d,"QR (aerai://pair link, terminal QR) or 10-char single-use code, TTL, throttle, scopes, device list/revoke, Tailscale/loopback only; camera scan on a physical phone not tested"
 F099,"08 Remote, mobile, collaboration and cloud",partial,macOS arm64; Linux aarch64 (container),test_ui; docs/screens/ios-*.png,tests/ ; docs/screens,cfa315d,"iOS/iPadOS: inbox, approvals with exact argv, answer, start chat; photos/dictation/PR review missing"
 F100,"08 Remote, mobile, collaboration and cloud",partial,macOS arm64; Linux aarch64 (container),docs/screens/ios-ipad-approval.png,tests/ ; docs/screens,cfa315d,"touch targets 44 px, tablet split layout, on-screen keyboard; no touch terminal"
 F101,"08 Remote, mobile, collaboration and cloud",pending,,,,,not implemented yet
