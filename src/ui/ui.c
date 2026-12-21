@@ -48,7 +48,7 @@ struct aa_ui {
     char projects[32][512]; int nproj, proj_sel;
     char agents[24][32]; int nag, ag_sel; int mode_sel;
     double list_scroll, tr_scroll;
-    bool stale, shown_drawn;                     /* model changed since the last frame: no approval actions */
+    bool stale, shown_drawn, input_focus;                     /* model changed since the last frame: no approval actions */
     char shown_dec[48]; int shown_rev; int64_t shown_since; /* approval panel drawn in the last frame */
     hit_t hits[400]; int nhits, hover, pressed;
     double W, H;
@@ -290,7 +290,7 @@ static const char *state_label(const char *st) {
 static double titlebar(aa_ui *u, aa_canvas *cv, double w) {
     double h = 36;
     cv->fill(cv->ctx, 0, 0, w, h, 0, u->th.surface);
-    double x = u->compact ? 12 : 84; /* macOS window buttons sit at the far left */
+    double x = u->compact || u->touch ? 12 : 84; /* macOS window buttons sit at the far left */
     char lab[64];
     int waiting = u->nds;
     const char *names[2] = { "Sessions", "Inbox" };
@@ -377,8 +377,8 @@ static double approval_panel(aa_ui *u, aa_canvas *cv, double x, double bottom, d
         for (int i = 0; i < d->nchoices; i++) { char l[80]; snprintf(l, sizeof l, "%d  %s", i + 1, d->choices[i]); bx += button_ref(u, cv, bx, by, l, false, H_CHOICE, i, d->id, d->rev) + 8; }
         if (!d->nchoices) tx(cv, bx, by + (bh - cv->line) / 2 + cv->ascent, "Type an answer below", AA_FONT_UI, u->th.muted);
     } else {
-        if (!d->cut) bx += button_ref(u, cv, bx, by, u->compact ? "Allow once" : "Allow once  ⌘↩", true, H_ALLOW, di, d->id, d->rev) + 8; /* no one-click allow for text we could not show */
-        button_ref(u, cv, bx, by, u->compact ? "Deny" : "Deny  ⌘⌫", false, H_DENY, di, d->id, d->rev);
+        if (!d->cut) bx += button_ref(u, cv, bx, by, u->compact || u->touch ? "Allow once" : "Allow once  ⌘↩", true, H_ALLOW, di, d->id, d->rev) + 8; /* no one-click allow for text we could not show */
+        button_ref(u, cv, bx, by, u->compact || u->touch ? "Deny" : "Deny  ⌘⌫", false, H_DENY, di, d->id, d->rev);
     }
     return ph;
 }
@@ -638,6 +638,7 @@ static bool activate(aa_ui *u, const hit_t *t) {
     case H_BACK: u->detail = false; if (u->view == V_NEW) u->view = V_WORK; return true;
     case H_STOP: { aa_buf a = {0}; aa_buf_puts(&a, "{\"session_id\":"); jesc(&a, u->sel); aa_buf_putc(&a, '}'); aj_free(call(u, "session.stop", a.p, true)); aa_buf_free(&a); aa_ui_refresh(u); return true; }
     case H_SEND: submit(u); return true;
+    case H_INPUT: u->input_focus = true; return true;
     default: return false;
     }
 }
@@ -651,7 +652,7 @@ bool aa_ui_pointer(aa_ui *u, aa_ptr kind, double x, double y) {
     if (kind == AA_PTR_DOWN) { u->pressed = i; return false; }
     /* fires on release inside the same target (design: Pressed) */
     bool r = false;
-    if (i >= 0 && i == u->pressed) { hit_t t = u->hits[i]; r = activate(u, &t); }
+    if (i >= 0 && i == u->pressed) { hit_t t = u->hits[i]; u->input_focus = false; r = activate(u, &t); }
     u->pressed = -1;
     return r;
 }
@@ -712,6 +713,7 @@ bool aa_ui_text(aa_ui *u, const char *t) {
     memcpy(u->input + u->caret, t, n); u->caret += n; u->in_len += n;
     return true;
 }
+bool aa_ui_input_focused(const aa_ui *u) { return u->input_focus; }
 size_t aa_ui_describe(aa_ui *u, char *out, size_t n) {
     size_t k = 0;
     #define AP(...) do { int w_ = snprintf(out + k, n > k ? n - k : 0, __VA_ARGS__); if (w_ > 0) k += (size_t)w_; if (k >= n) k = n ? n - 1 : 0; } while (0)

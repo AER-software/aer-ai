@@ -32,6 +32,11 @@ const char *aer_ai_status_name(aer_ai_status s) {
 }
 void aer_ai_free(void *p) { free(p); }
 
+int aa_sock_path(const char *dir, char *out, size_t n) {
+    struct sockaddr_un su;
+    int k = snprintf(out, n, "%s/host.sock", dir);
+    return k < 0 || (size_t)k >= n || (size_t)k >= sizeof su.sun_path ? -1 : 0;
+}
 int aa_default_state_dir(char *out, size_t n);
 int aa_default_state_dir(char *out, size_t n) {
     const char *e = getenv("AER_AI_STATE");

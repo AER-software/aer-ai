@@ -60,6 +60,8 @@ bool aa_ui_pointer(aa_ui *u, aa_ptr kind, double x, double y);
 bool aa_ui_scroll(aa_ui *u, double x, double y, double dy);
 bool aa_ui_key(aa_ui *u, aa_key k, int mods);
 bool aa_ui_text(aa_ui *u, const char *utf8); /* committed text input */
+/* true after a tap on the message field: touch platforms show the on-screen keyboard */
+bool aa_ui_input_focused(const aa_ui *u);
 /* Accessibility: a plain-text description of what is on screen (VoiceOver/TalkBack labels). */
 size_t aa_ui_describe(aa_ui *u, char *out, size_t n);
 

@@ -83,11 +83,6 @@ static void fixptr(pending *p) { p->c.session_id = p->sess[0] ? p->sess : NULL; 
 static volatile sig_atomic_t g_stop;
 static void on_sig(int s) { (void)s; g_stop = 1; }
 
-int aa_sock_path(const char *dir, char *out, size_t n) {
-    struct sockaddr_un su;
-    int k = snprintf(out, n, "%s/host.sock", dir);
-    return k < 0 || (size_t)k >= n || (size_t)k >= sizeof su.sun_path ? -1 : 0;
-}
 
 static void reply(client *cl, long long id, const char *json, size_t n) {
     if (cl->http) { aa_http_json(&cl->out, 200, json, n); cl->drain = true; return; }

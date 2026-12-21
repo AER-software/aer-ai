@@ -1,4 +1,7 @@
 #include "proc.h"
+#ifdef __APPLE__
+#include <TargetConditionals.h>
+#endif
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
@@ -68,7 +71,11 @@ int aa_proc_spawn(aa_proc *p, const aa_spawn_opts *o) {
     posix_spawn_file_actions_adddup2(&fa, o->merge_stderr ? po[1] : pe[1], 2);
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wdeprecated-declarations"
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+    if (o->cwd) { posix_spawn_file_actions_destroy(&fa); for (int i = 0; i < 2; i++) { close(pi[i]); close(po[i]); if (pe[i] >= 0) close(pe[i]); } return -ENOTSUP; } /* companions never run agents */
+#else
     if (o->cwd) posix_spawn_file_actions_addchdir_np(&fa, o->cwd); /* _np form: available back to macOS 10.15 / glibc 2.29 */
+#endif
 #pragma GCC diagnostic pop
     posix_spawnattr_t at; posix_spawnattr_init(&at);
     sigset_t def; sigemptyset(&def); sigaddset(&def, SIGPIPE); sigaddset(&def, SIGINT); sigaddset(&def, SIGTERM);
