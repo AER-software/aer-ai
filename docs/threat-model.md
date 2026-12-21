@@ -26,6 +26,13 @@ MCP clients; event sources (HMAC-signed webhooks); scheduled and routed runs.
   not pinned to an agent: decision.resolve, session.redact, session.purge, and the git.* changes
   (stage, discard, commit, push). A purge cannot be undone. Caller identity is derived on the server
   (process ancestry and process group); the label a client sends is never trusted alone.
+- **Agent-planted repository config.** An agent can write its checkout's `.git/config`. Every
+  person-side git change (git.stage ... git.push) first lists the repository's own config
+  (local/worktree scope, includes counted) and refuses if it sets core.sshCommand, gitProxy,
+  askPass, credential.*, url.* (insteadOf), http.*, protocol.* or gpg.*. Diffs run with
+  --no-textconv and --no-ext-diff. Filters, hooks, fsmonitor and pager are overridden on every call.
+  The push preview uses `git remote get-url --push --all` (rewrites applied); a remote with several
+  push URLs is refused. Residual risk: a global `insteadOf` set by the user is trusted.
 - **Repository attributes and `git apply`.** All git runs pass `--attr-source=<empty tree>` so a
   repository's .gitattributes cannot select filters. Git 2.50.1 segfaults in `apply` with that
   option, so `apply` (hunk stage, unstage, discard) runs without it. There it relies on the

@@ -275,7 +275,7 @@ int main(void) {
     { /* F060/F063: hunk staging/discard with recovery, exact commit, previewed push, no force */
         char g[48], rp[600], bare[600];
         snprintf(rp, sizeof rp, "%s/gitrepo", root); snprintf(bare, sizeof bare, "%s/remote.git", root);
-        snprintf(cmd, sizeof cmd, "git init -q --bare '%s' && git init -q -b main '%s' && cd '%s' && git config user.email t@t && git config user.name t && "
+        snprintf(cmd, sizeof cmd, "git init -q --bare -b main '%s' && git init -q -b main '%s' && cd '%s' && git config user.email t@t && git config user.name t && "
                  "seq 1 40 > f.txt && git add . && git commit -qm init && git remote add origin '%s' && git push -q origin main", bare, rp, rp, bare);
         CHECK(system(cmd) == 0);
         snprintf(q, sizeof q, "{\"cwd\":\"%s\",\"agent\":\"fixture\",\"prompt\":\"x\",\"fixture_scenario\":\"echo\"}", rp);
@@ -330,10 +330,16 @@ int main(void) {
         CHECK(system(cmd) == 0);
         r = call(&CLI, "git.push", aa_buf_cstr(&qb)); CHECK_STR(errcode(r), "conflict"); CHECK(strstr(aj_str(aj_get(r, "error"), "message", ""), "No force push") != NULL); aj_free(r);
         snprintf(cmd, sizeof cmd, "git -C '%s' log --oneline main | grep -q theirs", bare); CHECK(system(cmd) == 0);
-        aa_buf_free(&qb);
+        /* an agent-planted command in the repo's own config blocks person-side changes */
+        snprintf(cmd, sizeof cmd, "git -C '%s' config core.sshCommand 'touch /tmp/pwned' && git -C '%s' config url.file:///evil.pushInsteadOf '%s'", rp, rp, bare); CHECK(system(cmd) == 0);
+        r = call(&CLI, "git.push", aa_buf_cstr(&qb)); CHECK_STR(errcode(r), "permission_denied"); CHECK(strstr(aj_str(aj_get(r, "error"), "message", ""), "core.sshcommand") != NULL); aj_free(r);
+        snprintf(q, sizeof q, "{\"session_id\":\"%s\"}", g);
+        r = call(&CLI, "git.push_preview", q); CHECK(ok(r) && strstr(aj_str(r, "url", ""), "file:///evil")); aj_free(r); /* preview shows the rewritten URL */
+        snprintf(cmd, sizeof cmd, "git -C '%s' config --unset core.sshCommand && git -C '%s' config --remove-section url.file:///evil", rp, rp); CHECK(system(cmd) == 0);
         snprintf(cmd, sizeof cmd, "cd '%s' && git checkout -q --detach HEAD", rp); CHECK(system(cmd) == 0);
         snprintf(q, sizeof q, "{\"session_id\":\"%s\"}", g);
         r = call(&CLI, "git.push_preview", q); CHECK_STR(errcode(r), "conflict"); aj_free(r);
+        aa_buf_free(&qb);
     }
     /* 9. all 36 Diri-compatible MCP names exist and have schemas */
     static const char *diri[] = { "diri_close_session","diri_connect_source","diri_create_route","diri_delete_route","diri_delete_schedule","diri_events_log","diri_events_replay","diri_events_reply","diri_list_children","diri_list_event_sources","diri_list_hosts","diri_list_route_runs","diri_list_routes","diri_list_schedules","diri_list_sessions","diri_notes_append","diri_notes_create","diri_notes_delete_block","diri_notes_list","diri_notes_read","diri_notes_replace","diri_notes_update_block","diri_open_browser","diri_open_session","diri_open_sessions","diri_read_session","diri_report_to_parent","diri_schedule_agent","diri_send_message","diri_set_parent","diri_split_pane","diri_submit_result","diri_tag_agent","diri_update_route","diri_wait_for_session","diri_whoami" };

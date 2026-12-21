@@ -12,11 +12,39 @@
 #include <time.h>
 #include <unistd.h>
 
+/* An agent can write its checkout's .git/config. Keys there that run a program or redirect a URL
+ * would run (or send code elsewhere) when a person clicks commit/push, so a change refuses while
+ * the repository's own config (local/worktree scope, includes counted) sets any of them.
+ * The user's global and system settings are not affected. Returns the first offending key. */
+static bool risky_key(const char *k) {
+    /* filters, textconv, external diff, hooks, fsmonitor and pager are neutralised per call; these are not */
+    static const char *const pre[] = { "core.sshcommand", "core.gitproxy", "core.askpass", "credential.", "url.", "http.", "protocol.", "gpg.", NULL };
+    for (int i = 0; pre[i]; i++) if (!strncmp(k, pre[i], strlen(pre[i]))) return true;
+    if (!strncmp(k, "remote.", 7)) { const char *d = strrchr(k, '.'); return d && (!strcmp(d, ".uploadpack") || !strcmp(d, ".receivepack") || !strcmp(d, ".proxy") || !strcmp(d, ".vcs")); }
+    return false;
+}
+static int repo_config_risk(const char *cwd, char *bad, size_t bn) {
+    aa_buf o = {0}; const char *args[] = { "config", "--list", "--show-scope", "--name-only", "-z", NULL };
+    if (aa_git(cwd, args, &o, 10000)) { aa_buf_free(&o); snprintf(bad, bn, "(config unreadable)"); return 1; }
+    int r = 0;
+    for (size_t i = 0; i < o.n && !r; ) { /* -z: "scope\0key\0" pairs */
+        const char *scope = o.p + i; i += strlen(scope) + 1; if (i >= o.n) break;
+        const char *key = o.p + i; i += strlen(key) + 1;
+        if ((!strcmp(scope, "local") || !strcmp(scope, "worktree")) && risky_key(key)) { snprintf(bad, bn, "%s", key); r = 1; }
+    }
+    aa_buf_free(&o);
+    return r;
+}
 static aj *gsess(aa_host *h, const aa_caller *c, const aj *a, bool change, aa_buf *err, int *rc) {
     const char *sid = sarg(a, "session_id");
     aj *s = sid ? obj_get(h, AC_COLL_SESSIONS, sid) : NULL;
     if (!s || !cmd_visible(h, c, s)) { aa_buf_puts(err, "session not found"); *rc = E_NOT_FOUND; return NULL; }
     if (change && c && c->session_id) { aa_buf_puts(err, "git changes from here are made by people; agents use their own approved commands"); *rc = E_DENIED; return NULL; }
+    char bad[200];
+    if (change && repo_config_risk(aj_str(s, "cwd", "."), bad, sizeof bad)) {
+        aa_buf_printf(err, "the repository's own config sets %s, which can run programs or redirect pushes; review .git/config and use a terminal", bad);
+        *rc = E_DENIED; return NULL;
+    }
     return s;
 }
 /* repository-relative path, no traversal, not an option */
@@ -84,7 +112,7 @@ static void split_hunks(const aa_buf *d, hunks_t *hk) {
 }
 static int file_diff(const char *cwd, const char *path, bool cached, aa_buf *o) {
     char ps[1100]; snprintf(ps, sizeof ps, ":(literal)%s", path);
-    const char *args[] = { "diff", "--no-color", "--no-ext-diff", "-U3", cached ? "--cached" : "--no-renames", "--", ps, NULL };
+    const char *args[] = { "diff", "--no-color", "--no-ext-diff", "--no-textconv", "-U3", cached ? "--cached" : "--no-renames", "--", ps, NULL };
     return git(cwd, args, o);
 }
 CMD(c_git_hunks) {
@@ -197,7 +225,7 @@ CMD(c_git_restore_discard) {
 /* ---- commit ---- */
 CMD(c_git_commit_preview) {
     int rc = 0; aj *s = gsess(h, c, a, false, err, &rc); if (!s) return rc;
-    aa_buf o = {0}; const char *args[] = { "diff", "--cached", "--no-color", "--no-ext-diff", "--stat", "--patch", NULL };
+    aa_buf o = {0}; const char *args[] = { "diff", "--cached", "--no-color", "--no-ext-diff", "--no-textconv", "--stat", "--patch", NULL };
     if (git(aj_str(s, "cwd", "."), args, &o)) { aa_buf_free(&o); FAIL(E_UNAVAILABLE, "git diff --cached failed"); }
     jw_key(w, "diff"); jw_strn(w, o.p ? o.p : "", o.n); jw_kbool(w, "empty", o.n == 0);
     char dg[24]; snprintf(dg, sizeof dg, "%016llx", (unsigned long long)fnv(o.p ? o.p : "", o.n));
@@ -210,7 +238,7 @@ CMD(c_git_commit) {
     const char *msg = sarg(a, "message"), *pv = sarg(a, "preview_id"), *cwd = aj_str(s, "cwd", ".");
     if (!msg) FAIL(E_INVALID, "message is required");
     if (!pv) FAIL(E_INVALID, "preview_id from git.commit_preview is required: a commit contains exactly what was shown");
-    aa_buf o = {0}; const char *args[] = { "diff", "--cached", "--no-color", "--no-ext-diff", "--stat", "--patch", NULL };
+    aa_buf o = {0}; const char *args[] = { "diff", "--cached", "--no-color", "--no-ext-diff", "--no-textconv", "--stat", "--patch", NULL };
     git(cwd, args, &o);
     char dg[24]; snprintf(dg, sizeof dg, "%016llx", (unsigned long long)fnv(o.p ? o.p : "", o.n));
     bool empty = o.n == 0; aa_buf_free(&o);
@@ -247,18 +275,20 @@ CMD(c_git_fetch) {
 }
 CMD(c_git_pull) { /* fast-forward only: anything else is an explicit merge or rebase by a person */
     int rc = 0; aj *s = gsess(h, c, a, true, err, &rc); if (!s) return rc;
-    const char *args[] = { "pull", "--ff-only", "--no-rebase", NULL };
+    const char *args[] = { "pull", "--ff-only", "--no-rebase", "--no-recurse-submodules", NULL };
     aa_buf o = {0}; int g = aa_git(aj_str(s, "cwd", "."), args, &o, 120000); aa_buf_free(&o);
     if (g) FAIL(E_CONFLICT, "not a fast-forward (or no upstream): merge or rebase explicitly");
     jw_kbool(w, "pulled", true);
     return 0;
 }
 /* the exact target: remote name, its push URL, local and remote branch, ahead/behind */
+/* the exact target, as git itself resolves it (pushurl, url, insteadOf/pushInsteadOf applied);
+ * more than one push URL is refused so the preview names the only place code goes */
 static int push_target(const char *cwd, const char *remote, const char *branch, char *url, size_t un, char *target, size_t tn) {
-    aa_buf o = {0}; char key[300]; snprintf(key, sizeof key, "remote.%s.pushurl", remote);
-    const char *a1[] = { "config", "--get", key, NULL };
-    if (git(cwd, a1, &o) || !o.n) { snprintf(key, sizeof key, "remote.%s.url", remote); const char *a2[] = { "config", "--get", key, NULL }; if (git(cwd, a2, &o) || !o.n) { aa_buf_free(&o); return -1; } }
+    aa_buf o = {0}; const char *args[] = { "remote", "get-url", "--push", "--all", remote, NULL };
+    if (git(cwd, args, &o) || !o.n) { aa_buf_free(&o); return -1; }
     while (o.n && o.p[o.n - 1] == '\n') o.n--;
+    if (memchr(o.p, '\n', o.n)) { aa_buf_free(&o); return -2; }
     snprintf(url, un, "%.*s", (int)o.n, o.p); aa_buf_free(&o);
     snprintf(target, tn, "%s %s HEAD:refs/heads/%s", remote, url, branch);
     return 0;
@@ -273,7 +303,9 @@ CMD(c_git_push_preview) {
     const char *branch = sarg(a, "branch") ? sarg(a, "branch") : br;
     if (!ref_ok(rm) || !ref_ok(branch)) FAIL(E_INVALID, "bad remote or branch");
     char url[600], target[1200];
-    if (push_target(cwd, rm, branch, url, sizeof url, target, sizeof target)) FAIL(E_NOT_FOUND, "no remote named %s", rm);
+    int pt = push_target(cwd, rm, branch, url, sizeof url, target, sizeof target);
+    if (pt == -2) FAIL(E_CONFLICT, "remote %s has several push URLs; push from a terminal", rm);
+    if (pt) FAIL(E_NOT_FOUND, "no remote named %s", rm);
     jw_kstr(w, "remote", rm); jw_kstr(w, "url", url); jw_kstr(w, "local_branch", br); jw_kstr(w, "remote_branch", branch);
     jw_kstr(w, "target", target); jw_kbool(w, "force", false);
     return 0;
@@ -288,7 +320,9 @@ CMD(c_git_push) {
     const char *branch = sarg(a, "branch") ? sarg(a, "branch") : br;
     if (!ref_ok(rm) || !ref_ok(branch)) FAIL(E_INVALID, "bad remote or branch");
     char url[600], target[1200], spec[300];
-    if (push_target(cwd, rm, branch, url, sizeof url, target, sizeof target)) FAIL(E_NOT_FOUND, "no remote named %s", rm);
+    int pt = push_target(cwd, rm, branch, url, sizeof url, target, sizeof target);
+    if (pt == -2) FAIL(E_CONFLICT, "remote %s has several push URLs; push from a terminal", rm);
+    if (pt) FAIL(E_NOT_FOUND, "no remote named %s", rm);
     if (!confirm || strcmp(confirm, target)) FAIL(E_CONFLICT, "confirm_target must equal the target shown by git.push_preview: %s", target);
     snprintf(spec, sizeof spec, "HEAD:refs/heads/%s", branch);
     const char *args[] = { "push", "--no-verify", "--porcelain", rm, spec, NULL }; /* never --force */
