@@ -385,6 +385,20 @@ static void sched_out(aa_host *h, aa_jw *w, const char *id, const aj *s) {
     jw_end_arr(w);
     jw_end_obj(w);
 }
+/* Automations run later without the creator present, so they carry the creator's mode cap:
+ * an agent cannot schedule or route work wider than its own mode. */
+static void stamp_cap(aa_host *h, const aa_caller *c, aj *o) {
+    int cap = cmd_caller_mode_cap(h, c);
+    int old = aa_mode_parse(aj_str(o, "max_mode", "full"));
+    if (c && c->session_id && old >= 0 && old < cap) cap = old; /* agents only lower it */
+    aj_set_str(o, "max_mode", aa_mode_name((aa_mode)cap));
+}
+static void clamp_mode(const aj *o, aj *oa) {
+    int cap = aa_mode_parse(aj_str(o, "max_mode", "ask"));
+    int m = aa_mode_parse(aj_str(oa, "mode", "ask"));
+    if (cap < 0) cap = AM_ASK;
+    if (m < 0 || m > cap) aj_set_str(oa, "mode", aa_mode_name((aa_mode)cap));
+}
 static void arm(aa_host *h, const char *id) {
     aj *s = obj_get(h, AC_COLL_SCHEDULES, id);
     aa_spec sp; const char *e;
@@ -436,6 +450,7 @@ CMD(c_schedule_create) {
     for (int i = 0; sf[i]; i++) if (sarg(a, sf[i])) aj_set_str(s, sf[i], sarg(a, sf[i]));
     if (!aj_get(s, "cwd") && c && c->session_id) { aj *cs = obj_get(h, AC_COLL_SESSIONS, c->session_id); if (cs) aj_set_str(s, "cwd", aj_str(cs, "cwd", "")); }
     if (!aj_get(s, "cwd")) { aj_free(s); FAIL(E_INVALID, "cwd is required (which project should it run in?)"); }
+    stamp_cap(h, c, s);
     if (aj_get(a, "wake_mac")) aj_set_bool(s, "wake", aj_bool(a, "wake_mac", false));
     if (aj_get(a, "paused")) aj_set_bool(s, "paused", aj_bool(a, "paused", false));
     if (aj_get(a, "reuse")) aj_set_bool(s, "reuse", aj_bool(a, "reuse", true));
@@ -509,7 +524,7 @@ static void run_schedule(aa_host *h, const char *id, int64_t now, bool manual) {
         int r;
         if (reuse) {
             snprintf(sid, sizeof sid, "%s", prev);
-            aj *s2 = aj_clone(ps); aj_set_bool(s2, "resume_native", aj_get(s2, "native_id") != NULL); aa_host_put(h, AC_COLL_SESSIONS, sid, s2);
+            aj *s2 = aj_clone(ps); aj_set_bool(s2, "resume_native", aj_get(s2, "native_id") != NULL); clamp_mode(s, s2); aa_host_put(h, AC_COLL_SESSIONS, sid, s2);
             r = aa_host_start_run(h, sid, aj_str(s, "prompt", ""), &e2);
         } else {
             aj *oa = aj_new(AJ_OBJ);
@@ -518,6 +533,7 @@ static void run_schedule(aa_host *h, const char *id, int64_t now, bool manual) {
             static const char *const pass[] = { "agent", "mode", "fixture_scenario", "host", NULL };
             for (int i = 0; pass[i]; i++) if (aj_get(s, pass[i])) aj_set_str(oa, pass[i], aj_str(s, pass[i], ""));
             if (aj_get(s, "model_id")) aj_set_str(oa, "model_id", aj_str(s, "model_id", ""));
+            clamp_mode(s, oa);
             r = cmd_open_session(h, &sys, oa, sid, &e2);
             aj_free(oa);
             if (!r) aj_set_str(s, "session", sid);
@@ -636,6 +652,7 @@ CMD(c_route_create) {
     aj *r = aj_clone(a); aj_del(r, "_deadline");
     aj_set_str(r, "sessions", ss); if (!aj_get(r, "on")) aj_set_bool(r, "on", true);
     if (!aj_get(r, "mode")) aj_set_str(r, "mode", "ask"); /* event text can never raise this */
+    aj_del(r, "max_mode"); stamp_cap(h, c, r);
     aj_set(r, "threads", aj_new(AJ_OBJ));
     aa_host_put(h, AC_COLL_ROUTES, id, r);
     aa_buf b = {0}; route_sentence(r, &b); jw_kstr(w, "route_id", id); jw_kstr(w, "description", aa_buf_cstr(&b)); aa_buf_free(&b);
@@ -645,7 +662,8 @@ CMD(c_route_update) {
     (void)c;
     const char *id = sarg(a, "route_id");
     aj *r = id ? obj_copy(h, AC_COLL_ROUTES, id) : NULL; if (!r) FAIL(E_NOT_FOUND, "route not found");
-    for (const aj *x = a->child; x; x = x->next) if (strcmp(x->key, "route_id") && strcmp(x->key, "_deadline") && strcmp(x->key, "threads")) aj_set(r, x->key, aj_clone(x));
+    for (const aj *x = a->child; x; x = x->next) if (strcmp(x->key, "route_id") && strcmp(x->key, "_deadline") && strcmp(x->key, "threads") && strcmp(x->key, "max_mode")) aj_set(r, x->key, aj_clone(x));
+    stamp_cap(h, c, r);
     aa_host_put(h, AC_COLL_ROUTES, id, r);
     aa_buf b = {0}; route_sentence(obj_get(h, AC_COLL_ROUTES, id), &b); jw_kstr(w, "description", aa_buf_cstr(&b)); aa_buf_free(&b);
     return 0;
@@ -742,6 +760,7 @@ static void dispatch_event(aa_host *h, const char *log_id, aj *log) {
             if (aj_get(r, "agent")) aj_set_str(oa, "agent", aj_str(r, "agent", ""));
             if (aj_get(r, "fixture_scenario")) aj_set_str(oa, "fixture_scenario", aj_str(r, "fixture_scenario", ""));
             char title[96]; snprintf(title, sizeof title, "%s: %.60s", src, aj_str(payload, "title", ev)); aj_set_str(oa, "title", title);
+            clamp_mode(r, oa);
             aa_caller sys = { .kind = "route", .client_id = rid, .principal = "router" };
             rc = cmd_open_session(h, &sys, oa, sid, &e2);
             aj_free(oa);

@@ -40,20 +40,26 @@ static int run_raw(const char *cwd, const char *const *args, const char *const *
     if (harden) {
         aa_buf drv = {0};
         const char *q[] = { "config", "--null", "--name-only", "--get-regexp", "^filter\\.", NULL };
-        run_raw(cwd, q, NULL, &drv, 10000, false);
-        for (size_t off = 0; off < drv.n && nov + 4 <= 32; ) {
+        int qr = run_raw(cwd, q, NULL, &drv, 10000, false);
+        bool overflow = qr != 0 && qr != 1; /* 1 = no filters configured; anything else is unknown, so refuse */
+        for (size_t off = 0; off < drv.n; ) {
             const char *name = drv.p + off; size_t len = strlen(name); off += len + 1;
             const char *last = strrchr(name, '.');
-            if (!last || len > 150) continue;
+            if (!last) continue;
             int base = (int)(last - name);
+            bool seen = false; /* one driver has several keys; override each driver once */
+            for (size_t k = 0; k < nov; k += 4) if (!strncmp(ov[k], name, (size_t)base) && ov[k][base] == '.') seen = true;
+            if (seen) continue;
+            if (len > 150 || nov + 4 > 32) { overflow = true; break; } /* fail closed: never run with an unneutralized filter */
             snprintf(ov[nov], 200, "%.*s.clean=cat", base, name); argv[n++] = "-c"; argv[n++] = ov[nov++];
             snprintf(ov[nov], 200, "%.*s.smudge=cat", base, name); argv[n++] = "-c"; argv[n++] = ov[nov++];
             snprintf(ov[nov], 200, "%.*s.process=", base, name); argv[n++] = "-c"; argv[n++] = ov[nov++];
             snprintf(ov[nov], 200, "%.*s.required=false", base, name); argv[n++] = "-c"; argv[n++] = ov[nov++];
         }
         aa_buf_free(&drv);
+        if (overflow) { if (out) aa_buf_puts(out, "refusing to run git: too many or too long filter drivers configured"); return -1; }
     }
-    for (size_t i = 0; args[i] && n < 158; i++) argv[n++] = args[i];
+    for (size_t i = 0; args[i]; i++) { if (n >= 158) return -1; argv[n++] = args[i]; }
     argv[n] = NULL;
     const char *env[256]; size_t e = 0;
     for (char **x = environ; *x && e < 240; x++) if (strncmp(*x, "GIT_", 4)) env[e++] = *x; /* drop ambient GIT_DIR etc. */

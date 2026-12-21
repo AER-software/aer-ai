@@ -186,6 +186,25 @@ int main(void) {
     v = call(&mcp, "session.open", "{\"exe\":\"/bin/sh\",\"agent\":\"fixture\"}"); CHECK_STR(errcode(v), "permission_denied"); aj_free(v);
     v = call(&CLI, "approval.request", "{\"tool_name\":\"Bash\",\"input\":{\"command\":\"ls\"}}"); CHECK_STR(errcode(v), "permission_denied"); aj_free(v);
     v = call(&CLI, "nope.nope", "{}"); CHECK_STR(errcode(v), "not_found"); aj_free(v);
+    /* agents: no mode raise, no control of unrelated sessions, no permission decisions, capped automations */
+    {
+        char a1[48], a2[48];
+        snprintf(q, sizeof q, "{\"cwd\":\"%s\",\"agent\":\"fixture\",\"mode\":\"plan\"}", proj); open_sess(q, a1);
+        snprintf(q, sizeof q, "{\"cwd\":\"%s\",\"agent\":\"fixture\",\"mode\":\"full\"}", proj); open_sess(q, a2);
+        aa_caller ag = { "agent", "agent", a1, "local-user", "" };
+        snprintf(q, sizeof q, "{\"session_id\":\"%s\",\"mode\":\"full\"}", a1);
+        v = call(&ag, "session.update", q); CHECK_STR(errcode(v), "permission_denied"); aj_free(v);
+        snprintf(q, sizeof q, "{\"session_id\":\"%s\",\"prompt\":\"rm -rf\"}", a2);
+        v = call(&ag, "session.send", q); CHECK_STR(errcode(v), "not_found"); aj_free(v);
+        snprintf(q, sizeof q, "{\"session_id\":\"%s\"}", a2);
+        v = call(&ag, "session.stop", q); CHECK_STR(errcode(v), "not_found"); aj_free(v);
+        snprintf(q, sizeof q, "{\"cwd\":\"%s\",\"agent\":\"fixture\",\"mode\":\"full\",\"parent_session_id\":\"%s\"}", proj, a2);
+        v = call(&ag, "session.open", q); CHECK_STR(aj_str(aj_get(v, "session"), "mode", ""), "plan"); aj_free(v);
+        snprintf(q, sizeof q, "{\"when\":\"every day at 9am\",\"prompt\":\"x\",\"cwd\":\"%s\",\"mode\":\"full\"}", proj);
+        v = call(&ag, "schedule.create", q); CHECK(ok(v)); aj_free(v);
+        { aa_coll *sc = aa_host_coll(H, AC_COLL_SCHEDULES); CHECK(sc->n > 0 && !strcmp(aj_str(sc->o[sc->n - 1].v, "max_mode", ""), "plan")); }
+        v = call(&ag, "decision.resolve", "{\"decision_id\":\"x\",\"allow\":true}"); CHECK(!ok(v)); aj_free(v);
+    }
 
     /* 9. all 36 Diri-compatible MCP names exist and have schemas */
     static const char *diri[] = { "diri_close_session","diri_connect_source","diri_create_route","diri_delete_route","diri_delete_schedule","diri_events_log","diri_events_replay","diri_events_reply","diri_list_children","diri_list_event_sources","diri_list_hosts","diri_list_route_runs","diri_list_routes","diri_list_schedules","diri_list_sessions","diri_notes_append","diri_notes_create","diri_notes_delete_block","diri_notes_list","diri_notes_read","diri_notes_replace","diri_notes_update_block","diri_open_browser","diri_open_session","diri_open_sessions","diri_read_session","diri_report_to_parent","diri_schedule_agent","diri_send_message","diri_set_parent","diri_split_pane","diri_submit_result","diri_tag_agent","diri_update_route","diri_wait_for_session","diri_whoami" };

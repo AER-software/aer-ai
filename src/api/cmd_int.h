@@ -21,6 +21,8 @@ static inline const char *sarg(const aj *a, const char *k) { const char *s = aj_
 void cmd_write_session(aa_jw *w, aa_host *h, const char *sid, const aj *s);
 int cmd_open_session(aa_host *h, const aa_caller *c, const aj *a, char sid_out[48], aa_buf *err);
 const char *cmd_caller_session(const aa_caller *c, const aj *a, const char *key);
+int cmd_caller_mode_cap(aa_host *h, const aa_caller *c);
+bool cmd_agent_controls(aa_host *h, const aa_caller *c, const char *sid);
 bool cmd_visible(aa_host *h, const aa_caller *c, const aj *session);
 
 #define CMD(n) int n(ARGS)

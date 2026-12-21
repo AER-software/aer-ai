@@ -21,6 +21,9 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
+#ifdef __APPLE__
+#include <sys/sysctl.h>
+#endif
 #include <unistd.h>
 
 #define MAX_CLIENTS 64
@@ -31,6 +34,31 @@
 typedef struct { int fd; aa_buf in, out; char kind[16]; bool closing; char pinned[48]; } client;
 
 /* peer process -> agent session pin (same-uid agents cannot pose as the user by omitting their token) */
+static pid_t parent_of(pid_t p) {
+#if defined(__APPLE__)
+    struct kinfo_proc kp; size_t l = sizeof kp; int mib[4] = { CTL_KERN, KERN_PROC, KERN_PROC_PID, p };
+    if (sysctl(mib, 4, &kp, &l, NULL, 0) || l == 0) return -1;
+    return kp.kp_eproc.e_ppid;
+#else
+    char path[64], buf[512]; snprintf(path, sizeof path, "/proc/%d/stat", (int)p);
+    FILE *f = fopen(path, "r"); if (!f) return -1;
+    size_t n = fread(buf, 1, sizeof buf - 1, f); fclose(f); buf[n] = 0;
+    char *rp = strrchr(buf, ')'); int pp = -1;
+    if (!rp || sscanf(rp + 2, "%*c %d", &pp) != 1) return -1;
+    return pp;
+#endif
+}
+/* The agent run (if any) among the peer's ancestors or process groups. shortcut: a process that
+ * double-forks away from its agent (reparented to init) is not caught; see docs/threat-model.md. */
+static const char *agent_of_peer(aa_host *h, pid_t p) {
+    for (int d = 0; p > 1 && d < 64; d++) {
+        const char *s = aa_host_session_for_pgid(h, p);
+        if (!s) s = aa_host_session_for_pgid(h, getpgid(p));
+        if (s) return s;
+        p = parent_of(p);
+    }
+    return NULL;
+}
 static pid_t peer_pid(int fd) {
 #if defined(__APPLE__)
     pid_t p = 0; socklen_t l = sizeof p;
@@ -70,7 +98,7 @@ static void resolve_caller(aa_host *h, const aj *req, aa_caller *c, char sess[48
     sess[0] = 0;
     snprintf(kind, 16, "%s", aj_str(req, "client", "cli"));
     if (!strcmp(kind, "agent")) snprintf(kind, 16, "mcp"); /* "agent" is only granted by token below */
-    c->kind = kind; c->client_id = kind; c->principal = "local-user"; c->org = aj_str(req, "org", "");
+    c->kind = kind; c->client_id = kind; c->principal = "local-user"; c->org = ""; /* org comes from authenticated state only */
     const char *tok = aj_str(req, "session_token", NULL);
     if (tok && *tok) {
         char dg[65]; aa_sha256_hex(tok, strlen(tok), dg);
@@ -194,7 +222,7 @@ int aa_host_serve(aa_host *h, const char *dir, int idle_exit_ms) {
 #endif
                 cl[ncl] = (client){ .fd = fd };
                 pid_t pp = peer_pid(fd);
-                const char *ps = pp > 0 ? aa_host_session_for_pgid(h, getpgid(pp)) : NULL;
+                const char *ps = pp > 0 ? agent_of_peer(h, pp) : NULL;
                 if (ps) snprintf(cl[ncl].pinned, sizeof cl[ncl].pinned, "%s", ps);
                 ncl++;
             }

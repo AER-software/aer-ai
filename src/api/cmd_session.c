@@ -23,6 +23,26 @@ static aj *visible_session(aa_host *h, const aa_caller *c, const char *sid) {
     aj *s = obj_get(h, AC_COLL_SESSIONS, sid);
     return s && cmd_visible(h, c, s) ? s : NULL;
 }
+/* Agents act with at most their own mode, and only on themselves or their descendants:
+ * an agent must not drive, widen or stop work it did not start. Humans (no session) are unlimited. */
+int cmd_caller_mode_cap(aa_host *h, const aa_caller *c) {
+    if (!c || !c->session_id) return AM_FULL;
+    int m = aa_mode_parse(aj_str(obj_get(h, AC_COLL_SESSIONS, c->session_id), "mode", "plan"));
+    return m < 0 ? AM_PLAN : m;
+}
+bool cmd_agent_controls(aa_host *h, const aa_caller *c, const char *sid) {
+    if (!c || !c->session_id) return true;
+    char cur[48]; snprintf(cur, sizeof cur, "%s", sid);
+    for (int d = 0; d <= 64 && cur[0]; d++) {
+        if (!strcmp(cur, c->session_id)) return true;
+        snprintf(cur, sizeof cur, "%s", aj_str(obj_get(h, AC_COLL_SESSIONS, cur), "parent", ""));
+    }
+    return false;
+}
+static aj *controlled_session(aa_host *h, const aa_caller *c, const char *sid) {
+    aj *s = visible_session(h, c, sid);
+    return s && cmd_agent_controls(h, c, sid) ? s : NULL;
+}
 
 void cmd_write_session(aa_jw *w, aa_host *h, const char *sid, const aj *s) {
     (void)h;
@@ -88,6 +108,7 @@ int cmd_open_session(aa_host *h, const aa_caller *c, const aj *a, char sid[48], 
     int mode = aa_mode_parse(aj_str(a, "mode", ps ? aj_str(ps, "mode", "ask") : "ask"));
     if (mode < 0) FAIL(E_INVALID, "mode must be plan, ask, auto or full");
     if (ps) { int pm = aa_mode_parse(aj_str(ps, "mode", "ask")); if (pm >= 0 && mode > pm) mode = pm; } /* child scope <= parent scope */
+    if (mode > cmd_caller_mode_cap(h, c)) mode = cmd_caller_mode_cap(h, c); /* nor wider than the agent asking */
     aa_host_new_id(h, "s", sid);
     aj *s = aj_new(AJ_OBJ);
     aa_repo repo; aa_git_inspect(real, &repo);
@@ -276,7 +297,7 @@ CMD(c_session_follow) {
 
 CMD(c_session_send) {
     const char *sid = sarg(a, "session_id"), *prompt = sarg(a, "prompt");
-    aj *s0 = sid ? visible_session(h, c, sid) : NULL;
+    aj *s0 = sid ? controlled_session(h, c, sid) : NULL;
     if (!s0) FAIL(E_NOT_FOUND, "session not found");
     if (!prompt) FAIL(E_INVALID, "prompt is required");
     aa_run *r = aa_host_find_run(h, sid);
@@ -340,7 +361,7 @@ CMD(c_session_wait) {
 
 CMD(c_session_stop) {
     const char *sid = sarg(a, "session_id");
-    aj *s = sid ? visible_session(h, c, sid) : NULL;
+    aj *s = sid ? controlled_session(h, c, sid) : NULL;
     if (!s) FAIL(E_NOT_FOUND, "session not found");
     int r = aa_host_stop_run(h, sid);
     /* Stop also cancels tagged child work started from this session (F024) */
@@ -355,7 +376,7 @@ CMD(c_session_stop) {
 CMD(c_session_close) {
     const char *sid = sarg(a, "session_id");
     if (sid && c && c->session_id && !strcmp(c->session_id, sid)) FAIL(E_DENIED, "an agent cannot close its own session");
-    aj *s0 = sid ? visible_session(h, c, sid) : NULL;
+    aj *s0 = sid ? controlled_session(h, c, sid) : NULL;
     if (!s0) FAIL(E_NOT_FOUND, "session not found");
     if (aa_host_find_run(h, sid)) {
         if (!aj_bool(a, "force", false)) FAIL(E_CONFLICT, "session is running; pass force to stop it");
@@ -386,7 +407,7 @@ CMD(c_session_tag) {
 
 CMD(c_session_update) {
     const char *sid = sarg(a, "session_id");
-    aj *s0 = sid ? visible_session(h, c, sid) : NULL;
+    aj *s0 = sid ? controlled_session(h, c, sid) : NULL;
     if (!s0) FAIL(E_NOT_FOUND, "session not found");
     aj *s = aj_clone(s0);
     if (sarg(a, "title")) aj_set_str(s, "title", sarg(a, "title"));
@@ -395,7 +416,8 @@ CMD(c_session_update) {
     for (int i = 0; flags[i]; i++) if (aj_get(a, flags[i])) aj_set_bool(s, flags[i], aj_bool(a, flags[i], false));
     if (aj_get(a, "snooze_until")) aj_set_num(s, "snoozed_until", aj_num(a, "snooze_until", 0));
     if (aj_get(a, "order")) aj_set_num(s, "order", aj_num(a, "order", 0));
-    if (sarg(a, "mode")) { int m = aa_mode_parse(sarg(a, "mode")); if (m < 0) { aj_free(s); FAIL(E_INVALID, "bad mode"); } aj_set_str(s, "mode", sarg(a, "mode")); }
+    if (sarg(a, "mode")) { int m = aa_mode_parse(sarg(a, "mode")); if (m < 0) { aj_free(s); FAIL(E_INVALID, "bad mode"); }
+        if (m > cmd_caller_mode_cap(h, c)) { aj_free(s); FAIL(E_DENIED, "an agent cannot raise a mode above its own"); } aj_set_str(s, "mode", sarg(a, "mode")); }
     if (sarg(a, "model")) aj_set_str(s, "model", sarg(a, "model"));
     if (aj_get(a, "queue")) { aj *q = aj_get(a, "queue"); if (q->t != AJ_ARR || q->len > 64) { aj_free(s); FAIL(E_INVALID, "queue must be an array of at most 64 messages"); } aj_set(s, "queue", aj_clone(q)); }
     if (aj_get(a, "resume_queue")) aj_set_bool(s, "queue_paused", !aj_bool(a, "resume_queue", false));
@@ -638,6 +660,8 @@ static int resolve_common(aa_host *h, const aa_caller *c, const aj *a, aa_jw *w,
     if (!visible_session(h, c, sid)) FAIL(E_NOT_FOUND, "decision not found");
     if (question != !strcmp(aj_str(d0, "kind", ""), "question")) FAIL(E_INVALID, question ? "that is a permission request; use decide" : "that is a question; use answer");
     if (c && c->session_id && !strcmp(c->session_id, sid)) FAIL(E_DENIED, "an agent cannot approve its own request");
+    if (c && c->session_id && !question) FAIL(E_DENIED, "permission requests are decided by a person, not by an agent");
+    if (c && c->session_id && !cmd_agent_controls(h, c, sid)) FAIL(E_DENIED, "an agent may only answer questions from its own sub-agents");
     aj *d = aj_clone(d0);
     int64_t now = aa_host_now(h);
     uint32_t rev = (uint32_t)aj_num(a, "revision", aj_num(d, "revision", 1));

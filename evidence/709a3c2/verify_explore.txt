@@ -1,0 +1,36 @@
+explore: mutant=none depth<=14 jobs=3 clients=2 capacity=2 generations=2 channel=3
+explore: 5369339 distinct states, 20590478 transitions, max depth reached 14
+explore: all invariants I1-I6 hold for every reachable state within the bound
+explore: mutant=no-fence depth<=14 jobs=3 clients=2 capacity=2 generations=2 channel=3
+explore: 3518 distinct states, 7550 transitions, max depth reached 7
+explore: VIOLATION I3 j0 effect ran after a host restart (stale generation)
+  shortest counterexample (7 steps):
+     1. dispatch j0
+     2. spawned j0
+     3. ask j0
+     4. c0 sends allow j0
+     5. deliver m0
+     6. crash -> gen1
+     7. use j0
+explore: mutant=no-use-check depth<=14 jobs=3 clients=2 capacity=2 generations=2 channel=3
+explore: 3422 distinct states, 7383 transitions, max depth reached 7
+explore: VIOLATION I3 j0 effect ran 2 times
+  shortest counterexample (7 steps):
+     1. dispatch j0
+     2. spawned j0
+     3. ask j0
+     4. c0 sends allow j0
+     5. deliver m0
+     6. use j0
+     7. use j0
+explore: mutant=double-use depth<=14 jobs=3 clients=2 capacity=2 generations=2 channel=3
+explore: 3422 distinct states, 7383 transitions, max depth reached 7
+explore: VIOLATION I3 j0 effect ran 2 times
+  shortest counterexample (7 steps):
+     1. dispatch j0
+     2. spawned j0
+     3. ask j0
+     4. c0 sends allow j0
+     5. deliver m0
+     6. use j0
+     7. use j0
