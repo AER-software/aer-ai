@@ -85,6 +85,15 @@ static void coll_del(aa_host *h, aa_coll *c, const char *id) {
         c->n--; return;
     }
 }
+void aa_host_transcript_drop(aa_host *h, const char *sid) {
+    for (size_t i = 0; i < h->ntr; i++) if (!strcmp(h->tr[i].sid, sid)) {
+        for (size_t k = 0; k < h->tr[i].n; k++) free(h->tr[i].e[k].json);
+        free(h->tr[i].e);
+        memmove(&h->tr[i], &h->tr[i + 1], (h->ntr - i - 1) * sizeof *h->tr);
+        h->ntr--;
+        return;
+    }
+}
 aa_transcript *aa_host_transcript(aa_host *h, const char *sid) {
     for (size_t i = 0; i < h->ntr; i++) if (!strcmp(h->tr[i].sid, sid)) return &h->tr[i];
     if (h->ntr == h->trcap) {

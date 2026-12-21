@@ -1,7 +1,9 @@
 /* Sessions, delegation, decisions, git review commands. */
 #include "cmd_int.h"
 #include "platform/proc.h"
+#include <ctype.h>
 #include <limits.h>
+#include <strings.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -839,5 +841,143 @@ CMD(c_decision_wait) {
     jw_kstr(w, "state", st);
     jw_kstr(w, "reason", aj_str(d, "reason", ""));
     jw_kbool(w, "allowed", !strcmp(st, "allowed"));
+    return 0;
+}
+
+/* ---------------- history: search, export, redaction, purge (F040) ---------------- */
+static bool ci_find(const char *hay, const char *needle, bool prefix, size_t *at) {
+    size_t nl = strlen(needle);
+    if (!nl) return false;
+    for (size_t i = 0; hay[i]; i++) {
+        if (prefix && i > 0 && (isalnum((unsigned char)hay[i - 1]) || hay[i - 1] == '_')) continue; /* word starts only */
+        if (!strncasecmp(hay + i, needle, nl)) { *at = i; return true; }
+    }
+    return false;
+}
+static void snippet(aa_jw *w, const char *t, size_t at, size_t nl) {
+    size_t a = at > 40 ? at - 40 : 0, e = at + nl + 60;
+    while (a > 0 && ((unsigned char)t[a] & 0xC0) == 0x80) a--;   /* stay on UTF-8 boundaries */
+    size_t len = strlen(t); if (e > len) e = len;
+    while (e < len && ((unsigned char)t[e] & 0xC0) == 0x80) e++;
+    jw_key(w, "snippet"); jw_strn(w, t + a, e - a);
+}
+/* text of one transcript event ("t"), else the raw JSON (argv, tool input, ...) */
+static const char *ev_text(const aj *ev, const char *raw) { const char *t = aj_str(ev, "t", NULL); return t ? t : raw; }
+CMD(c_history_search) {
+    (void)err;
+    const char *q = aj_str(a, "query", "");
+    bool prefix = aj_bool(a, "prefix", false), arch = aj_bool(a, "include_archived", false);
+    int limit = AJ_INT(int, a, "limit", 50); if (limit < 1) limit = 1; if (limit > 500) limit = 500;
+    int64_t from = AJ_INT(int64_t, a, "from_ms", 0), to = AJ_INT(int64_t, a, "to_ms", 0);
+    aa_coll *ss = aa_host_coll(h, AC_COLL_SESSIONS);
+    int n = 0;
+    jw_key(w, "results"); jw_arr(w);
+    for (size_t i = ss->n; i-- > 0 && n < limit;) {
+        aj *s = ss->o[i].v; const char *sid = ss->o[i].id;
+        if (!cmd_visible(h, c, s) || (!arch && aj_bool(s, "archived", false))) continue;
+        int64_t ts = AJ_INT(int64_t, s, "created", 0);
+        if ((from && ts < from) || (to && ts > to)) continue;
+        size_t at;
+        const char *title = aj_str(s, "title", "");
+        if (ci_find(title, q, prefix, &at)) {
+            jw_obj(w); jw_kstr(w, "session_id", sid); jw_kstr(w, "where", "title"); jw_kint(w, "created", ts); snippet(w, title, at, strlen(q)); jw_end_obj(w); n++;
+            continue;
+        }
+        aa_transcript *t = aa_host_transcript(h, sid);
+        for (size_t k = 0; t && k < t->n && n < limit; k++) {
+            const char *e; aj *ev = aj_parse(t->e[k].json, strlen(t->e[k].json), &e);
+            const char *tx = ev_text(ev, t->e[k].json);
+            if (ci_find(tx, q, prefix, &at)) {
+                jw_obj(w); jw_kstr(w, "session_id", sid); jw_kstr(w, "where", "transcript"); jw_kint(w, "seq", t->e[k].seq);
+                jw_kint(w, "created", ts); snippet(w, tx, at, strlen(q)); jw_end_obj(w); n++;
+                aj_free(ev); break; /* one hit per session; open the transcript for more */
+            }
+            aj_free(ev);
+        }
+    }
+    jw_end_arr(w);
+    return 0;
+}
+CMD(c_session_export) {
+    const char *sid = sarg(a, "session_id");
+    aj *s = sid ? visible_session(h, c, sid) : NULL;
+    if (!s) FAIL(E_NOT_FOUND, "session not found");
+    bool md = !strcmp(aj_str(a, "format", "markdown"), "markdown");
+    aa_transcript *t = aa_host_transcript(h, sid);
+    aa_buf o = {0};
+    if (md) aa_buf_printf(&o, "# %s\n\n%s · %s · %s\n\n", aj_str(s, "title", "Session"), aj_str(s, "agent", ""), aj_str(s, "cwd", ""), aj_str(s, "state", ""));
+    else aa_buf_putc(&o, '[');
+    for (size_t k = 0; t && k < t->n; k++) {
+        if (!md) { if (k) aa_buf_putc(&o, ','); aa_buf_puts(&o, t->e[k].json); continue; }
+        const char *e; aj *ev = aj_parse(t->e[k].json, strlen(t->e[k].json), &e);
+        const char *ek = aj_str(ev, "k", "event"), *tx = aj_str(ev, "t", NULL);
+        if (tx && !strcmp(ek, "user")) aa_buf_printf(&o, "**You**\n\n%s\n\n", tx);
+        else if (tx && !strcmp(ek, "text")) aa_buf_printf(&o, "**Agent**\n\n%s\n\n", tx);
+        else if (tx) aa_buf_printf(&o, "_%s: %s_\n\n", ek, tx);
+        aj_free(ev);
+    }
+    if (!md) aa_buf_putc(&o, ']');
+    jw_kstr(w, "format", md ? "markdown" : "json"); jw_key(w, "content"); jw_strn(w, o.p ? o.p : "", o.n);
+    aa_buf_free(&o);
+    return 0;
+}
+static bool person_local(const aa_caller *c) { /* a person at the host computer: not an agent, not a paired device */
+    return c && !c->session_id && c->kind && (!strcmp(c->kind, "cli") || !strcmp(c->kind, "ui") || !strcmp(c->kind, "sdk"));
+}
+static bool live_state(const char *st) { return !strcmp(st, "running") || !strncmp(st, "waiting_", 8) || !strcmp(st, "starting") || !strcmp(st, "queued"); }
+/* replaces every occurrence of `needle` inside string values (keys untouched); returns count */
+static int redact_value(aj *v, const char *needle) {
+    int n = 0;
+    if (v->t == AJ_STR && v->s && strstr(v->s, needle)) {
+        aa_buf b = {0}; size_t nl = strlen(needle);
+        for (const char *p = v->s, *q; (q = strstr(p, needle)); p = q + nl) {
+            aa_buf_put(&b, p, (size_t)(q - p)); aa_buf_puts(&b, "[redacted]"); n++;
+            if (!strstr(q + nl, needle)) { aa_buf_puts(&b, q + nl); break; }
+        }
+        free(v->s); v->s = aa_buf_take(&b);
+    }
+    for (aj *ch = v->child; ch; ch = ch->next) n += redact_value(ch, needle);
+    return n;
+}
+CMD(c_session_redact) {
+    if (!person_local(c)) FAIL(E_DENIED, "redaction is done by a person on the host computer");
+    const char *sid = sarg(a, "session_id"), *needle = aj_str(a, "text", "");
+    aj *s = sid ? visible_session(h, c, sid) : NULL;
+    if (!s) FAIL(E_NOT_FOUND, "session not found");
+    if (strlen(needle) < 4) FAIL(E_INVALID, "text to redact must be at least 4 characters");
+    aa_transcript *t = aa_host_transcript(h, sid);
+    int n = 0;
+    for (size_t k = 0; t && k < t->n; k++) {
+        if (!strstr(t->e[k].json, needle) && !strchr(needle, '\\') && !strchr(needle, '"')) {
+            /* fast path: the raw JSON cannot contain an escaped form of a plain needle without the plain form */
+            bool plain = true; for (const char *p = needle; *p; p++) if ((unsigned char)*p < 0x20 || (unsigned char)*p >= 0x80) plain = false;
+            if (plain) continue;
+        }
+        const char *e; aj *ev = aj_parse(t->e[k].json, strlen(t->e[k].json), &e);
+        if (!ev) continue;
+        int m = redact_value(ev, needle);
+        if (m) { aa_buf b = {0}; aa_jw jw; jw_init(&jw, &b); jw_value(&jw, ev); free(t->e[k].json); t->e[k].json = aa_buf_take(&b); n += m; }
+        aj_free(ev);
+    }
+    aj *s2 = aj_clone(s); int m = redact_value(s2, needle); n += m;
+    if (m) aa_host_put(h, AC_COLL_SESSIONS, sid, s2); else aj_free(s2);
+    if (n && aa_host_checkpoint(h)) FAIL(E_INTERNAL, "redacted in memory but could not rewrite the store; retry");
+    jw_kint(w, "replaced", n);
+    jw_kstr(w, "note", "the journal is rewritten; earlier backups or quarantined files (journal.aaj.corrupt.*) are not changed");
+    return 0;
+}
+CMD(c_session_purge) {
+    if (!person_local(c)) FAIL(E_DENIED, "purging is done by a person on the host computer");
+    const char *sid = sarg(a, "session_id");
+    aj *s = sid ? visible_session(h, c, sid) : NULL;
+    if (!s) FAIL(E_NOT_FOUND, "session not found");
+    if (live_state(aj_str(s, "state", ""))) FAIL(E_CONFLICT, "stop the session before purging it");
+    aa_coll *ds = aa_host_coll(h, AC_COLL_DECISIONS);
+    for (size_t i = ds->n; i-- > 0;) if (!strcmp(aj_str(ds->o[i].v, "session", ""), sid)) aa_host_del(h, AC_COLL_DECISIONS, ds->o[i].id);
+    aa_host_transcript_drop(h, sid);
+    aa_host_del(h, AC_COLL_SESSIONS, sid);
+    if (aa_host_checkpoint(h)) FAIL(E_INTERNAL, "purged in memory but could not rewrite the store; retry");
+    jw_kbool(w, "purged", true);
+    jw_kstr(w, "note", "removed from the live store and its journal; files in the worktree, git history, your backups and quarantined journal tails are not touched");
     return 0;
 }

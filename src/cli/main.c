@@ -97,6 +97,12 @@ static void h_pair(const aj *r) {
     else printf("This host is not listening for devices. Restart it with: aer-ai host stop && aer-ai host serve --listen 127.0.0.1:8765\n"
                 "(use your Tailscale address instead of 127.0.0.1 to reach it from a phone)\n");
 }
+static void h_search(const aj *r) {
+    for (aj *x = aj_get(r, "results") ? aj_get(r, "results")->child : NULL; x; x = x->next)
+        printf("%-24s %-10s %s\n", aj_str(x, "session_id", ""), aj_str(x, "where", ""), aj_str(x, "snippet", ""));
+}
+static void h_export(const aj *r) { fputs(aj_str(r, "content", ""), stdout); }
+static void h_note(const aj *r) { printf("Done. %s\n", aj_str(r, "note", "")); }
 static int run_simple(const char *cmd, A *a, void (*human)(const aj *)) {
     char *js = args_take(a);
     aj *res = NULL;
@@ -275,6 +281,9 @@ int main(int argc, char **argv) {
     if (!strcmp(cmd, "agents")) { A a = args_new(); aj_set_bool(a.o, "probe", flag(ac, av, "--probe")); aj_set_bool(a.o, "include_catalog", flag(ac, av, "--all")); return run_simple("agents.list", &a, NULL); }
     if (!strcmp(cmd, "list")) { A a = args_new(); aj_set_bool(a.o, "include_archived", flag(ac, av, "--all")); return run_simple("session.list", &a, h_list); }
     if (!strcmp(cmd, "inbox")) { A a = args_new(); return run_simple("inbox", &a, h_inbox); }
+    if (!strcmp(cmd, "search") && ac > 0) { A a = args_new(); aj_set_str(a.o, "query", av[0]); aj_set_bool(a.o, "include_archived", flag(ac, av, "--all")); aj_set_bool(a.o, "prefix", flag(ac, av, "--prefix")); return run_simple("history.search", &a, h_search); }
+    if (!strcmp(cmd, "export") && ac > 0) { A a = args_new(); aj_set_str(a.o, "session_id", av[0]); aj_set_str(a.o, "format", flag(ac, av, "--json") ? "json" : "markdown"); return run_simple("session.export", &a, h_export); }
+    if (!strcmp(cmd, "purge") && ac > 0) { A a = args_new(); aj_set_str(a.o, "session_id", av[0]); return run_simple("session.purge", &a, h_note); }
     if (!strcmp(cmd, "open")) {
         if (!ac || av[0][0] == '-') { fputs("usage: aer-ai open PATH [--task T] [--agent A] ...\n", stderr); return 2; }
         A p = args_new(); aj_set_str(p.o, "path", av[0]);

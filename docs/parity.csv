@@ -38,7 +38,7 @@ F036,"03 Terminal, persistence and recovery",pending,,,,,not implemented yet
 F037,"03 Terminal, persistence and recovery",pending,,,,,not implemented yet
 F038,"03 Terminal, persistence and recovery",partial,macOS arm64; Linux aarch64 (container),test_cli#lazy-host; test_host#11,tests/ ; docs/screens,cfa315d,host runs detached from UI; reattach via socket
 F039,"03 Terminal, persistence and recovery",partial,macOS arm64; Linux aarch64 (container),test_host#11,tests/ ; docs/screens,cfa315d,"restart recovery marks interrupted, never succeeded; screen/layout restore missing"
-F040,"03 Terminal, persistence and recovery",pending,,,,,not implemented yet
+F040,"03 Terminal, persistence and recovery",partial,"macOS arm64 (clang+ASan, gcc-14)",test_host#F040,tests/test_host.c,(this commit),"history.search (title + transcript, case-insensitive, word-prefix, date range, archived filter), session.export (Markdown/JSON), session.redact and session.purge (people on the host only; checkpoint rewrites journal; test greps state dir); CLI search/export/purge. Missing: search UI in the native apps"
 F041,04 Delegation and coordination,pending,,,,,not implemented yet
 F042,04 Delegation and coordination,partial,macOS arm64; Linux aarch64 (container),test_core,tests/ ; docs/screens,cfa315d,session.open_many up to 20
 F043,04 Delegation and coordination,partial,macOS arm64; Linux aarch64 (container),test_host#8,tests/ ; docs/screens,cfa315d,"parent tree, set_parent with ancestry checks, children, report; cross-project scope partial"

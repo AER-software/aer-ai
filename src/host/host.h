@@ -80,6 +80,9 @@ const char *aa_host_dir(const aa_host *h);
 aa_coll *aa_host_coll(aa_host *h, aa_coll_id c);
 aa_obj *aa_coll_get(aa_coll *c, const char *id);
 aa_transcript *aa_host_transcript(aa_host *h, const char *sid);
+/* Removes a session's transcript from memory (purge). Call aa_host_checkpoint after, so the text
+ * also leaves the journal (the checkpoint truncates it). */
+void aa_host_transcript_drop(aa_host *h, const char *sid);
 /* Durable mutation: journal first, then apply. Takes ownership of v. */
 int aa_host_put(aa_host *h, aa_coll_id c, const char *id, aj *v);
 void aa_host_gc(aa_host *h);

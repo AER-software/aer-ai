@@ -244,6 +244,33 @@ int main(void) {
         aj *iv = call(&CLI, "inbox", "{\"sessions\":false}"); CHECK(ok(iv) && aj_get(iv, "decisions") && !aj_get(iv, "sessions")); aj_free(iv);
         iv = call(&CLI, "inbox", "{}"); CHECK(ok(iv) && aj_get(iv, "sessions")); aj_free(iv);
     }
+    { /* F040: search, export, redact, purge; redacted/purged text leaves the files on disk */
+        char hs[48];
+        snprintf(q, sizeof q, "{\"cwd\":\"%s\",\"agent\":\"fixture\",\"prompt\":\"zebra-quokka-7731 secret\",\"fixture_scenario\":\"echo\"}", proj);
+        open_sess(q, hs);
+        CHECK(pump_until(hs, "succeeded"));
+        aj *r = call(&CLI, "history.search", "{\"query\":\"QUOKKA-7731\"}");
+        CHECK(ok(r) && strstr(aj_str(aj_at(aj_get(r, "results"), 0), "session_id", ""), hs));
+        aj_free(r);
+        r = call(&CLI, "history.search", "{\"query\":\"uokka\",\"prefix\":true}"); /* not a word start */
+        CHECK(ok(r) && !aj_at(aj_get(r, "results"), 0)); aj_free(r);
+        snprintf(q, sizeof q, "{\"session_id\":\"%s\"}", hs);
+        r = call(&CLI, "session.export", q); CHECK(ok(r) && strstr(aj_str(r, "content", ""), "**You**\n\nzebra-quokka-7731") && strstr(aj_str(r, "content", ""), "**Agent**\n\nYou asked: zebra")); aj_free(r);
+        aa_caller ag2 = { "agent", "agent", hs, "local-user", "" };
+        snprintf(q, sizeof q, "{\"session_id\":\"%s\",\"text\":\"zebra\"}", hs);
+        r = call(&ag2, "session.redact", q); CHECK_STR(errcode(r), "permission_denied"); aj_free(r);
+        r = call(&CLI, "session.redact", q); CHECK(ok(r) && aj_num(r, "replaced", 0) >= 1); aj_free(r);
+        snprintf(cmd, sizeof cmd, "grep -rl 'zebra' '%s' >/dev/null", state);
+        CHECK(system(cmd) != 0); /* gone from journal and checkpoint */
+        CHECK(transcript_has(hs, "[redacted]-quokka-7731"));
+        snprintf(q, sizeof q, "{\"session_id\":\"%s\"}", hs);
+        r = call(&ag2, "session.purge", q); CHECK_STR(errcode(r), "permission_denied"); aj_free(r);
+        r = call(&CLI, "session.purge", q); CHECK(ok(r)); aj_free(r);
+        r = call(&CLI, "session.read", q); CHECK_STR(errcode(r), "not_found"); aj_free(r);
+        r = call(&CLI, "history.search", "{\"query\":\"quokka-7731\"}"); CHECK(ok(r) && !aj_at(aj_get(r, "results"), 0)); aj_free(r);
+        snprintf(cmd, sizeof cmd, "grep -rl 'quokka-7731' '%s' >/dev/null", state);
+        CHECK(system(cmd) != 0);
+    }
     /* 9. all 36 Diri-compatible MCP names exist and have schemas */
     static const char *diri[] = { "diri_close_session","diri_connect_source","diri_create_route","diri_delete_route","diri_delete_schedule","diri_events_log","diri_events_replay","diri_events_reply","diri_list_children","diri_list_event_sources","diri_list_hosts","diri_list_route_runs","diri_list_routes","diri_list_schedules","diri_list_sessions","diri_notes_append","diri_notes_create","diri_notes_delete_block","diri_notes_list","diri_notes_read","diri_notes_replace","diri_notes_update_block","diri_open_browser","diri_open_session","diri_open_sessions","diri_read_session","diri_report_to_parent","diri_schedule_agent","diri_send_message","diri_set_parent","diri_split_pane","diri_submit_result","diri_tag_agent","diri_update_route","diri_wait_for_session","diri_whoami" };
     int found = 0;

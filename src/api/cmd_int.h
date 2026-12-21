@@ -32,6 +32,7 @@ CMD(c_session_open); CMD(c_session_open_many); CMD(c_session_list); CMD(c_sessio
 CMD(c_session_wait); CMD(c_session_stop); CMD(c_session_close); CMD(c_session_tag); CMD(c_session_update);
 CMD(c_whoami); CMD(c_children); CMD(c_report_to_parent); CMD(c_submit_result); CMD(c_set_parent);
 CMD(c_session_diff); CMD(c_session_revert); CMD(c_session_follow); CMD(c_split_pane); CMD(c_open_browser);
+CMD(c_history_search); CMD(c_session_export); CMD(c_session_redact); CMD(c_session_purge);
 CMD(c_inbox); CMD(c_decision_resolve); CMD(c_question_answer); CMD(c_grants_list); CMD(c_grant_revoke);
 CMD(c_approval_request); CMD(c_decision_wait);
 CMD(c_host_stop); CMD(c_hosts_list); CMD(c_terminals_create); CMD(c_worktree_cleanup); CMD(c_usage);
