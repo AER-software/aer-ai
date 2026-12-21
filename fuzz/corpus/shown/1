@@ -1,0 +1,1 @@
+{"kind":"approval","request":{"argv":["rm","-rf","a b"],"op":"exec"},"detail":"x"}

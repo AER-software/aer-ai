@@ -104,6 +104,7 @@ int aa_spec_parse(const char *in0, int64_t now, const char *zone, aa_spec *sp, c
     if (sscanf(s, "in %ld %31s%n", &n, unit, &k) == 2 && !s[k]) {
         int64_t u = !strncmp(unit, "minute", 6) || !strcmp(unit, "min") || !strcmp(unit, "mins") ? 60000 : !strncmp(unit, "hour", 4) ? 3600000 : !strncmp(unit, "day", 3) ? 86400000 : !strncmp(unit, "second", 6) ? 1000 : 0;
         if (!u || n < 1) { *err = "say \"in N minutes\", \"in N hours\" or \"in N days\""; return -1; }
+        if (n > 315360000000LL / u) { *err = "that is more than 10 years away"; return -1; } /* no overflow in now + n*u */
         sp->kind = AA_SPEC_ONCE; sp->once_ms = now + n * u;
         snprintf(sp->text, sizeof sp->text, "once, in %ld %s", n, unit);
         return 0;

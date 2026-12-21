@@ -32,7 +32,7 @@ static void t_json(void) {
     CHECK(aj_parse(deep, 200, &err) == NULL);
     /* writer replaces invalid UTF-8 so output stays valid JSON */
     aa_buf o = {0}; aa_json_escape(&o, "a\xff\xc3", 3);
-    CHECK_STR(aa_buf_cstr(&o), "\"a\\ufffd\\ufffd\"");
+    CHECK_STR(aa_buf_cstr(&o), "\"a\xEF\xBF\xBD\xEF\xBF\xBD\"");
     aa_buf_free(&o);
 }
 

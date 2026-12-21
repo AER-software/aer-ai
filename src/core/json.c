@@ -194,7 +194,7 @@ void aa_json_escape(aa_buf *b, const char *s, size_t n) {
             if (ok && len == 3) { unsigned char d = (unsigned char)s[i + 1]; ok = !(c == 0xE0 && d < 0xA0) && !(c == 0xED && d >= 0xA0); }
             if (ok && len == 4) { unsigned char d = (unsigned char)s[i + 1]; ok = !(c == 0xF0 && d < 0x90) && !(c == 0xF4 && d >= 0x90); }
             if (ok) { aa_buf_put(b, s + i, len); i += len; }
-            else { aa_buf_puts(b, "\\ufffd"); i++; }
+            else { aa_buf_puts(b, "\xEF\xBF\xBD"); i++; } /* U+FFFD as UTF-8, so serialization is a fixed point */
         }
     }
     aa_buf_putc(b, '"');
