@@ -5,6 +5,7 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 int LLVMFuzzerTestOneInput(const uint8_t *d, size_t n);
 static aa_host *H;
 int LLVMFuzzerTestOneInput(const uint8_t *d, size_t n) {

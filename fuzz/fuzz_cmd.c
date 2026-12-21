@@ -5,6 +5,7 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 int LLVMFuzzerTestOneInput(const uint8_t *d, size_t n);
 static const char *const cmds[] = { "notes.list", "notes.read", "notes.create", "notes.append", "notes.update_block",
     "notes.delete_block", "notes.replace", "schedule.create", "schedule.update", "schedule.list", "schedule.retrieve",
@@ -26,7 +27,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *d, size_t n) {
     const char *cmd = cmds[d[0] % (sizeof cmds / sizeof *cmds)];
     bool agent = d[1] & 1;
     const char *e; aj *args = aj_parse((const char *)d + 2, n - 2, &e);
-    if (!args || args->type != AJ_OBJ) { aj_free(args); return 0; }
+    if (!args || args->t != AJ_OBJ) { aj_free(args); return 0; }
     aa_caller c = agent ? (aa_caller){ "agent", "agent", "s_fuzz", "local-user", "" } : (aa_caller){ "cli", "cli", NULL, "local-user", "" };
     aa_buf out = { 0 };
     (void)aa_host_call(H, &c, cmd, args, &out);
