@@ -91,3 +91,30 @@ Timer overhead: below clock resolution (0 ns at the reported precision).
   1 session and 32 sessions moved in opposite directions) → below this benchmark's floor.
 - Kept because the Claude/Codex saving is a direct, repeatable 57 ms per spawn and the change is
   small; cache keyed by binary identity (dev, inode, size, mtime, ctime), flushed by doctor.
+
+## B14 · native client vs web companion (headless part)
+
+Command: `build-release/bench_companion --cli build-release/aer-ai --agent build-release/aer-ai-fake-agent --reps 20 --out bench/raw --build <rev>`
+Raw: `bench/raw/B14-6ec10f8.csv` · Apple M2 Pro, macOS 26.6.2, release build, loopback, fixture agent.
+Native = the C SDK remote API the iOS/iPadOS/macOS/Linux apps use (bytes counted by a TCP relay); web = no-JS companion pages.
+
+| step | native median / p95 ms | web median / p95 ms | native B/op | web B/op |
+|---|---|---|---|---|
+| pair | 7.95 / 14.98 | 9.88 / 28.35 | 612 | 3239 |
+| start_task | 172.31 / 344.10 | 209.57 / 314.09 | 1091 | 710 |
+| approval_visible | 311.89 / 1019.42 | 361.86 / 800.29 | 19803 | 59463 |
+| approve | 22.88 / 37.70 | 25.28 / 46.81 | 745 | 664 |
+| review | 395.24 / 841.65 | 1.17 / 3.98 | 2573 | 3057 |
+| resume | 2.50 / 16.99 | 1.18 / 3.04 | 6478 | 6687 |
+
+Notes, so the rows are not misread:
+- **review** is not the same work on the two sides. Native reads the transcript and a *live diff*, which takes a git snapshot (about 360 ms). The web page shows only the transcript. Do not compare those two rows.
+- **approval_visible** depends on the fixture agent's start‑up. Its bytes are dominated by the inbox response, which grows with the number of unread finished sessions (up to about 40 by the end of the run).
+- Not measured, because they need a physical device: touch latency and battery. iOS ran only in the Simulator.
+- There is no baseline (B-DIRI-BIN), so no ratios against Diri are made.
+
+### OPT-5 (proposed, not implemented) · inbox size grows with unread history
+- **Hypothesis.** Each inbox refresh costs O(U) bytes, where U is the number of unread finished sessions. Sending `changes.wait` the set of changed session IDs, and letting the app ask only for those, would make a refresh O(changed).
+- **Prediction.** Native approval_visible bytes/op drops from about 19.8 KB to under 3 KB at U≈40. Latency changes by less than 5%, because the network is loopback.
+- **Risk.** A missed change if the cursor gap logic is wrong. That needs a test where the cursor is older than the retained changes.
+- **Decision.** Pending. Measure U on a realistic history first.
