@@ -436,7 +436,7 @@ CMD(c_schedule_create) {
     if (sid0 && !sched_ctl(h, c, sid0)) FAIL(E_NOT_FOUND, "schedule not found");
     aj *s = sid0 ? obj_copy(h, AC_COLL_SCHEDULES, sid0) : aj_new(AJ_OBJ);
     if (sid0 && !s) FAIL(E_NOT_FOUND, "schedule not found");
-    if (!sid0) aj_set_str(s, "created_by_session", c && c->session_id ? c->session_id : "");
+    if (!sid0 || !c || !c->session_id) aj_set_str(s, "created_by_session", c && c->session_id ? c->session_id : ""); /* new, or a person's edit: owner is the editor */
     char when[160] = "";
     if (sarg(a, "when")) snprintf(when, sizeof when, "%s", sarg(a, "when"));
     else if (sarg(a, "cron")) snprintf(when, sizeof when, "%s", sarg(a, "cron"));
@@ -513,7 +513,12 @@ CMD(c_schedule_set_prompt) {
     aj *s0 = sched_ctl(h, c, id); if (!s0) FAIL(E_NOT_FOUND, "schedule not found");
     if (!sarg(a, "prompt")) FAIL(E_INVALID, "prompt is required");
     aj *s = aj_clone(s0); aj_set_str(s, "prompt", sarg(a, "prompt"));
-    stamp_cap(h, c, s); /* every edit re-applies the editor's mode cap */
+    { /* a prompt edit never widens the cap, whoever makes it */
+        int cap = cmd_caller_mode_cap(h, c), old = aa_mode_parse(aj_str(s0, "max_mode", "ask"));
+        if (old < 0) old = AM_ASK;
+        aj_set_str(s, "max_mode", aa_mode_name((aa_mode)(old < cap ? old : cap)));
+    }
+    if (!c || !c->session_id) aj_set_str(s, "created_by_session", ""); /* a person's edit makes it user-owned */
     aa_host_put(h, AC_COLL_SCHEDULES, id, s);
     jw_kbool(w, "updated", true);
     return 0;

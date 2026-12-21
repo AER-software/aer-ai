@@ -1,4 +1,4 @@
-#ifdef __linux__
+#if defined(__linux__) && !defined(_GNU_SOURCE)
 #define _GNU_SOURCE /* SO_PEERCRED, struct ucred */
 #endif
 /* Host server: newline-delimited JSON over a unix socket in the 0700 state directory.
@@ -62,6 +62,16 @@ static const char *agent_of_peer(aa_host *h, pid_t p) {
         p = parent_of(p);
     }
     return NULL;
+}
+/* uid of the peer on a unix socket (transport authentication) */
+static int peer_uid(int fd, uid_t *uid) {
+#if defined(SO_PEERCRED) && defined(__linux__)
+    struct ucred u; socklen_t l = sizeof u;
+    if (getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &u, &l)) return -1;
+    *uid = u.uid; return 0;
+#else
+    gid_t g; return getpeereid(fd, uid, &g);
+#endif
 }
 static pid_t peer_pid(int fd) {
 #if defined(__APPLE__)
@@ -220,8 +230,8 @@ int aa_host_serve(aa_host *h, const char *dir, int idle_exit_ms, int tcp) {
             for (;;) {
                 int fd = accept(ls, NULL, NULL);
                 if (fd < 0) break;
-                uid_t euid; gid_t egid;
-                if (getpeereid(fd, &euid, &egid) || euid != getuid() || nlocal >= MAX_CLIENTS) { close(fd); continue; }
+                uid_t euid;
+                if (peer_uid(fd, &euid) || euid != getuid() || nlocal >= MAX_CLIENTS) { close(fd); continue; }
                 fcntl(fd, F_SETFD, FD_CLOEXEC); aa_set_nonblock(fd);
 #ifdef SO_NOSIGPIPE
                 int one = 1; setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof one);

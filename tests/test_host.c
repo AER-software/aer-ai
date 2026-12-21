@@ -10,6 +10,7 @@
 #include <signal.h>
 #include <stdlib.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 static aa_host *H;
@@ -223,6 +224,11 @@ int main(void) {
             snprintf(q, sizeof q, "{\"schedule_id\":\"%s\",\"prompt\":\"new\"}", own);
             v = call(&ag, "schedule.set_prompt", q); CHECK(ok(v)); aj_free(v);
             CHECK(!strcmp(aj_str(obj_get_t(H, own), "max_mode", ""), "plan"));
+            snprintf(q, sizeof q, "{\"schedule_id\":\"%s\",\"prompt\":\"reviewed\"}", own);
+            v = call(&hu, "schedule.set_prompt", q); CHECK(ok(v)); aj_free(v);
+            CHECK(!strcmp(aj_str(obj_get_t(H, own), "max_mode", ""), "plan")); /* a person's prompt edit does not widen */
+            snprintf(q, sizeof q, "{\"schedule_id\":\"%s\"}", own);
+            v = call(&ag, "schedule.run", q); CHECK_STR(errcode(v), "not_found"); aj_free(v); /* now user-owned */
             snprintf(q, sizeof q, "{\"session_id\":\"%s\"}", a2);
             v = call(&ag, "session.revert", q); CHECK_STR(errcode(v), "not_found"); aj_free(v);
             snprintf(q, sizeof q, "{\"session_id\":\"%s\",\"live\":true}", a2);
