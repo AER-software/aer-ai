@@ -7,7 +7,7 @@ Revision: 38ba14b · Platform: Apple M2 Pro, macOS 26.6.2, Apple clang 21 + gcc-
 make sanitize && make verify && packaging/ios/build.sh
 ```
 Linux: `colima start` then build in the `aer-linux` image (see docs/architecture.md).
-Then, in order: B14 companion benchmark → pending features in
+Then, in order: OPT-5 (inbox growth, docs/benchmarks.md) → pending features in
 docs/parity.csv (63 pending, 39 partial, 0 fully verified) → Android (blocked: NDK not installed;
 installing needs the user's approval).
 
@@ -26,6 +26,8 @@ installing needs the user's approval).
   ran under headless weston; all suites pass on Linux aarch64 gcc-14 incl. ASan+UBSan
 - TSan rerun after UI/remote work: 5/5 pass, 0 reports
 - docs/parity.csv, docs/agents.csv (25 profiles, probed), docs/architecture.md
+- B14 headless benchmark (native SDK path vs web companion; docs/benchmarks.md)
+- Linux app: key repeat
 - Tests: test_core 281, test_host 60, test_cli 19, test_ui 55, test_remote 63 — all pass under
   ASan+UBSan and gcc-14 -O3 
 
@@ -37,4 +39,4 @@ installing needs the user's approval).
 - iOS on a physical device: needs the user's signing identity; not done.
 - No TLS of our own (by design, no custom crypto): remote use relies on Tailscale/WireGuard.
 - QR pairing: encoder verified by CoreImage; terminal rendering and a real camera scan not checked.
-- docs/models/* not written. Fuzzing not run.
+- docs/models/* not written. Fuzzing: 6 libFuzzer harnesses, 4 bugs found and fixed, latest round clean (docs/fuzzing.md); journal harness coverage is low.
