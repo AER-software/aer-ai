@@ -67,7 +67,7 @@ static const aa_cmd T[] = {
     { "events.replay", "diri_events_replay", NULL, "Re-send a past event through routes (new run id)", "log_id:s*", true, c_events_replay },
     { "events.reply", "diri_events_reply", NULL, "Draft a reply to an external thread; waits for your OK", "text:s*,action_kind:s=slack_reply|github_comment|linear_comment|webhook_post,source_name:s,target_label:s,channel_or_url:s,thread_ts_or_ref:s,thread_id:s", true, c_events_reply },
     { "events.ingest", NULL, NULL, "Deliver an external event (authenticated sources verify HMAC)", "source:s*,event:s*,delivery_id:s,conversation:s,payload:o,body:s,signature:s,timestamp_ms:n", true, c_events_ingest },
-    { "inbox", NULL, NULL, "Needs you: pending decisions and unread results", "", false, c_inbox },
+    { "inbox", NULL, NULL, "Needs you: pending decisions and unread results (sessions:false = decisions only)", "sessions:b", false, c_inbox },
     { "decision.resolve", NULL, NULL, "Allow once or deny a pending request", "decision_id:s*,allow:b*,reason:s,revision:i,remember_prefix:s,remember_until:n", true, c_decision_resolve },
     { "approval.request", NULL, NULL, "Agent asks for permission (MCP approval bridge)", "tool_name:s*,input:o,tool_use_id:s", true, c_approval_request },
     { "decision.wait", NULL, NULL, "Wait until a decision is resolved", "decision_id:s*,timeout_s:n", false, c_decision_wait },

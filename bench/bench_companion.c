@@ -170,18 +170,21 @@ int main(int argc, char **argv) {
         b0 = atomic_load(&relay_bytes); t0 = now_ms();
         long long seq = -1;
         for (int k = 0; k < 500 && !did[0]; k++) { /* what an app does: refresh the inbox until the decision shows */
-            o = NULL; aer_ai_call(c, "inbox", "{}", 10, &o);
+            o = NULL; aer_ai_call(c, "inbox", getenv("AA_B14_FULL_INBOX") ? "{}" : "{\"sessions\":false}", 10, &o); /* FULL = before OPT-5 */
+            STEP("  inbox %zu bytes", o ? strlen(o) : 0);
             const char *p = o ? strstr(o, sid) : NULL;
             if (p) { const char *q = p; while (q > o && strncmp(q, "{\"id\":\"", 7)) q--; between(q, "{\"id\":\"", "\"", did, sizeof did); between(q, "\"revision\":", ",", rev, sizeof rev); }
             aer_ai_free(o);
             if (!did[0]) { /* as the apps do: block on the change cursor, then refresh */
                 char wa[96]; snprintf(wa, sizeof wa, "{\"after\":%lld,\"timeout_s\":5}", seq);
                 o = NULL; aer_ai_call(c, "changes.wait", wa, 10, &o);
+                STEP("  wait -> %s", o ? o : "?");
                 const char *sp = o ? strstr(o, "\"seq\":") : NULL; if (sp) seq = atoll(sp + 6);
                 aer_ai_free(o);
             }
         }
         STEP("native seen %s rev %s", did, rev);
+        STEP("  seen-window bytes %ld", atomic_load(&relay_bytes) - b0);
         rec(&n_seen, now_ms() - t0, atomic_load(&relay_bytes) - b0);
         snprintf(a, sizeof a, "{\"decision_id\":\"%s\",\"allow\":true,\"revision\":%s}", did, rev);
         b0 = atomic_load(&relay_bytes); t0 = now_ms(); o = NULL;

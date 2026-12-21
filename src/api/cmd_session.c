@@ -644,6 +644,7 @@ CMD(c_inbox) {
         jw_end_obj(w);
     }
     jw_end_arr(w);
+    if (!aj_bool(a, "sessions", true)) return 0; /* OPT-5: clients that list sessions separately skip the O(unread) part */
     jw_key(w, "sessions"); jw_arr(w);
     aa_coll *ss = aa_host_coll(h, AC_COLL_SESSIONS);
     for (size_t i = ss->n; i-- > 0;) {

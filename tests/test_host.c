@@ -240,6 +240,10 @@ int main(void) {
         v = call(&ag, "session.set_parent", q); CHECK_STR(errcode(v), "permission_denied"); aj_free(v);
     }
 
+    { /* OPT-5: decisions-only inbox omits the session list */
+        aj *iv = call(&CLI, "inbox", "{\"sessions\":false}"); CHECK(ok(iv) && aj_get(iv, "decisions") && !aj_get(iv, "sessions")); aj_free(iv);
+        iv = call(&CLI, "inbox", "{}"); CHECK(ok(iv) && aj_get(iv, "sessions")); aj_free(iv);
+    }
     /* 9. all 36 Diri-compatible MCP names exist and have schemas */
     static const char *diri[] = { "diri_close_session","diri_connect_source","diri_create_route","diri_delete_route","diri_delete_schedule","diri_events_log","diri_events_replay","diri_events_reply","diri_list_children","diri_list_event_sources","diri_list_hosts","diri_list_route_runs","diri_list_routes","diri_list_schedules","diri_list_sessions","diri_notes_append","diri_notes_create","diri_notes_delete_block","diri_notes_list","diri_notes_read","diri_notes_replace","diri_notes_update_block","diri_open_browser","diri_open_session","diri_open_sessions","diri_read_session","diri_report_to_parent","diri_schedule_agent","diri_send_message","diri_set_parent","diri_split_pane","diri_submit_result","diri_tag_agent","diri_update_route","diri_wait_for_session","diri_whoami" };
     int found = 0;

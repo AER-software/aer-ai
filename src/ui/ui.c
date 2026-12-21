@@ -125,7 +125,7 @@ void aa_ui_refresh(aa_ui *u) {
         aj_free(v);
         if (!u->sel[0] && u->nss && !u->compact) cpy(u->sel, sizeof u->sel, u->ss[0].id);
     }
-    v = call(u, "inbox", "{}", false);
+    v = call(u, "inbox", "{\"sessions\":false}", false);
     if (v) {
         char prev_ids[MAXD][48]; int64_t prev_seen[MAXD]; int prev_n = u->nds;
         for (int k = 0; k < prev_n; k++) { cpy(prev_ids[k], 48, u->ds[k].id); prev_seen[k] = u->ds[k].seen_ms; }

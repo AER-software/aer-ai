@@ -1,0 +1,6 @@
+A1   native approval_visible       median    95.49 ms  p95   101.64 ms  bytes/op   17973  (n=20)
+B1   native approval_visible       median    94.14 ms  p95   101.23 ms  bytes/op    3494  (n=20)
+A2   native approval_visible       median    92.38 ms  p95   151.25 ms  bytes/op   17973  (n=20)
+B2   native approval_visible       median   100.38 ms  p95   161.35 ms  bytes/op    3494  (n=20)
+A3   native approval_visible       median    91.28 ms  p95   104.60 ms  bytes/op   17973  (n=20)
+B3   native approval_visible       median    98.37 ms  p95   110.41 ms  bytes/op    3494  (n=20)

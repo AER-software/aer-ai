@@ -113,8 +113,19 @@ Notes, so the rows are not misread:
 - Not measured, because they need a physical device: touch latency and battery. iOS ran only in the Simulator.
 - There is no baseline (B-DIRI-BIN), so no ratios against Diri are made.
 
-### OPT-5 (proposed, not implemented) · inbox size grows with unread history
-- **Hypothesis.** Each inbox refresh costs O(U) bytes, where U is the number of unread finished sessions. Sending `changes.wait` the set of changed session IDs, and letting the app ask only for those, would make a refresh O(changed).
-- **Prediction.** Native approval_visible bytes/op drops from about 19.8 KB to under 3 KB at U≈40. Latency changes by less than 5%, because the network is loopback.
-- **Risk.** A missed change if the cursor gap logic is wrong. That needs a test where the cursor is older than the retained changes.
-- **Decision.** Pending. Measure U on a realistic history first.
+### OPT-5 · inbox size grows with unread history: keep
+- **Hypothesis, revised before coding.** Reading the code showed the apps use only the inbox's `decisions`, because their list comes from `session.list`. The O(U) `sessions` part of the inbox was therefore unused. Revision: add `inbox {"sessions":false}`, used by the UI core and the benchmark. This is smaller than the change-ID design proposed first, which would also have touched `session.list`.
+- **Prediction.** Bytes per op drop from about 19.8 KB to under 3 KB at U≈40. Latency changes by less than 5%.
+- **Measured.** Paired and interleaved A/B on the same binaries: A requests the full inbox (behaviour before OPT-5), B requests decisions only. 3 × 20 runs each, raw output in `bench/raw/OPT5-ab-*.txt`.
+
+| run | A bytes/op | B bytes/op | A median ms | B median ms |
+|---|---|---|---|---|
+| 1 | 17,973 | 3,494 | 95.49 | 94.14 |
+| 2 | 17,973 | 3,494 | 92.38 | 100.38 |
+| 3 | 17,973 | 3,494 | 91.28 | 98.37 |
+
+- **Result.** Bytes fell 80.6% and were deterministic. The prediction was off by 16% (3.49 KB measured against under 3 KB), which is past the 15% revisit threshold. The residual is HTTP/1.1 framing on 5 requests (about 600 B each, one connection per call). The next lever would be connection reuse, not payload size.
+- **Latency.** No significant change: medians are 91–95 ms against 94–100 ms, which is within run-to-run noise on loopback.
+- **Risk.** Low. The parameter is opt-in and the default output is unchanged (test_host checks both).
+- **Decision.** Keep.
+- **Note.** An earlier "after" run used a stale host binary because the build had stopped at a test compile error. That run was discarded; always rebuild cleanly before measuring.
