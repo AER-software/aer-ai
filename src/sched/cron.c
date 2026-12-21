@@ -69,10 +69,14 @@ static int parse_cron(const char *in, aa_spec *sp) {
     char extra[2]; if (sscanf(in, "%*s %*s %*s %*s %*s %1s", extra) == 1) return -1;
     uint64_t b;
     if (field(f[0], 0, 59, &sp->min, NULL)) return -1;
-    if (field(f[1], 0, 23, &b, NULL)) return -1; sp->hour = (uint32_t)b;
-    if (field(f[2], 1, 31, &b, &sp->dom_star)) return -1; sp->dom = (uint32_t)b;
-    if (field(f[3], 1, 12, &b, NULL)) return -1; sp->mon = (uint16_t)b;
-    if (field(f[4], 0, 7, &b, &sp->dow_star)) return -1; sp->dow = (uint8_t)b;
+    if (field(f[1], 0, 23, &b, NULL)) return -1;
+    sp->hour = (uint32_t)b;
+    if (field(f[2], 1, 31, &b, &sp->dom_star)) return -1;
+    sp->dom = (uint32_t)b;
+    if (field(f[3], 1, 12, &b, NULL)) return -1;
+    sp->mon = (uint16_t)b;
+    if (field(f[4], 0, 7, &b, &sp->dow_star)) return -1;
+    sp->dow = (uint8_t)b;
     sp->kind = AA_SPEC_CRON;
     snprintf(sp->text, sizeof sp->text, "cron %s", in);
     return 0;

@@ -204,13 +204,13 @@ int aa_git_restore(const char *wt, const char *to, const char *expected, bool fo
     for (char *l = strtok_r(gone.p, "\n", &save); l; l = strtok_r(NULL, "\n", &save)) {
         if (strstr(l, "..") || l[0] == '/') continue; /* git paths are relative; refuse anything odd */
         char p[PATH_MAX], par[PATH_MAX], rp[PATH_MAX], rw[PATH_MAX];
-        snprintf(p, sizeof p, "%s/%s", wt, l);
+        if ((size_t)snprintf(p, sizeof p, "%s/%s", wt, l) >= sizeof p) continue; /* never act on a truncated path */
         snprintf(par, sizeof par, "%s", p); char *sl = strrchr(par, '/'); if (sl) *sl = 0;
         /* the parent must resolve inside the worktree: a symlinked directory cannot redirect us */
         if (!realpath(par, rp) || !realpath(wt, rw)) continue;
         size_t wl = strlen(rw);
         if (strncmp(rp, rw, wl) || (rp[wl] != 0 && rp[wl] != '/')) continue;
-        char fin[PATH_MAX]; snprintf(fin, sizeof fin, "%s/%s", rp, sl ? sl + 1 : l);
+        char fin[PATH_MAX]; if ((size_t)snprintf(fin, sizeof fin, "%s/%s", rp, sl ? sl + 1 : l) >= sizeof fin) continue;
         unlink(fin); /* removes a symlink itself, never its target */
     }
     aa_buf_free(&gone);

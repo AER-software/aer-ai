@@ -29,5 +29,5 @@ None in tests. Known gaps below.
 - Linux build not yet run (docker/colima available).
 - Native UIs (macOS/iOS/iPadOS/Linux/Android/web): not started.
 - Benchmarks B01–B14, docs/parity.csv, docs/agents.csv, docs/architecture.md, docs/models/*: not started.
-- TSan run, second compiler (gcc-14) run, fuzzing: not run yet.
+- gcc-14 -O3 release build: all suites pass. TSan and fuzzing: not run yet.
 - Real-agent (Claude/Codex) end-to-end runs: not run (would use the user's accounts; needs approval).

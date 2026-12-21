@@ -12,6 +12,8 @@ option(AA_TSAN "ThreadSanitizer" OFF)
 add_library(aa_flags INTERFACE)
 target_compile_options(aa_flags INTERFACE -Wall -Wextra -Wpedantic -Wshadow -Wconversion -Wvla
   -Wformat=2 -Wstrict-prototypes -Wmissing-prototypes -Wno-sign-conversion
+  # bounded snprintf truncation is the intended idiom; paths check the return value explicitly
+  $<$<C_COMPILER_ID:GNU>:-Wno-format-truncation>
   $<$<BOOL:${AA_WERROR}>:-Werror>)
 target_compile_definitions(aa_flags INTERFACE _DARWIN_C_SOURCE _DEFAULT_SOURCE _GNU_SOURCE
   AA_VERSION="${PROJECT_VERSION}")
