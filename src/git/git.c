@@ -74,7 +74,9 @@ static int run_raw(const char *cwd, const char *const *args, const char *const *
     argv[n++] = "-c"; argv[n++] = "diff.external=";
     argv[n++] = "-c"; argv[n++] = "core.pager=cat";
     argv[n++] = "--no-pager";
-    argv[n++] = "--attr-source=" EMPTY_TREE;
+    /* git 2.5x segfaults in `apply` when --attr-source names the (virtual) empty tree; apply then
+     * relies on the filter-driver overrides below plus core.attributesFile=/dev/null */
+    if (!(args[0] && !strcmp(args[0], "apply"))) argv[n++] = "--attr-source=" EMPTY_TREE;
     if (harden) {
         hardening *hd = tl_seq && !strcmp(tl_seq->cwd, cwd) ? tl_seq : (compute_hardening(cwd, &local), &local);
         if (!hd->ok) { if (out) aa_buf_puts(out, "refusing to run git: filter drivers could not be neutralised"); return -1; }

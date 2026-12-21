@@ -1,0 +1,302 @@
+/* Git actions on a session's checkout (F060, F063): status, per-file and per-hunk stage, unstage
+ * and discard (with a recovery patch), exact commit preview, commit, branch switch, fetch,
+ * fast-forward pull, and push with an explicit, previewed target (never forced).
+ * Reads: anyone who can see the session. Changes: people only (agents change files through
+ * their own approved commands). All git runs go through aa_git (repo config hardening). */
+#include "cmd_int.h"
+#include "git/git.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <time.h>
+#include <unistd.h>
+
+static aj *gsess(aa_host *h, const aa_caller *c, const aj *a, bool change, aa_buf *err, int *rc) {
+    const char *sid = sarg(a, "session_id");
+    aj *s = sid ? obj_get(h, AC_COLL_SESSIONS, sid) : NULL;
+    if (!s || !cmd_visible(h, c, s)) { aa_buf_puts(err, "session not found"); *rc = E_NOT_FOUND; return NULL; }
+    if (change && c && c->session_id) { aa_buf_puts(err, "git changes from here are made by people; agents use their own approved commands"); *rc = E_DENIED; return NULL; }
+    return s;
+}
+/* repository-relative path, no traversal, not an option */
+static bool path_ok(const char *p) {
+    if (!p || !*p || p[0] == '/' || p[0] == '-' || strlen(p) > 1024) return false;
+    for (const char *q = p; *q; q++) if ((unsigned char)*q < 0x20) return false;
+    for (const char *q = p; (q = strstr(q, "..")); q += 2)
+        if ((q == p || q[-1] == '/') && (q[2] == 0 || q[2] == '/')) return false;
+    return true;
+}
+static int git(const char *cwd, const char *const *args, aa_buf *out) { if (out) out->n = 0; return aa_git(cwd, args, out, 30000); }
+/* hunk id = hash of the hunk body (context, -, + lines). The @@ line is left out: its line numbers
+ * shift when other hunks are staged, and git appends a function-context label that can change. */
+static uint64_t fnv(const char *s, size_t n);
+static uint64_t hunk_hash(const char *h, size_t n) { const char *nl = memchr(h, '\n', n); size_t k = nl ? (size_t)(nl - h) + 1 : n; return fnv(h + k, n - k); }
+static uint64_t fnv(const char *s, size_t n) { uint64_t h = 1469598103934665603ULL; for (size_t i = 0; i < n; i++) { h ^= (unsigned char)s[i]; h *= 1099511628211ULL; } return h; }
+
+/* ---- status ---- */
+CMD(c_git_status) {
+    int rc = 0; aj *s = gsess(h, c, a, false, err, &rc); if (!s) return rc;
+    const char *cwd = aj_str(s, "cwd", ".");
+    aa_buf o = {0};
+    const char *args[] = { "status", "--porcelain=v2", "--branch", "-z", "--untracked-files=all", NULL };
+    if (git(cwd, args, &o)) { aa_buf_free(&o); FAIL(E_UNAVAILABLE, "not a git checkout"); }
+    jw_key(w, "files"); jw_arr(w);
+    const char *branch = "", *up = ""; char ab[64] = "";
+    for (size_t i = 0; i < o.n; ) {
+        const char *rec = o.p + i; size_t L = strlen(rec); i += L + 1;
+        if (!strncmp(rec, "# branch.head ", 14)) branch = rec + 14;
+        else if (!strncmp(rec, "# branch.upstream ", 18)) up = rec + 18;
+        else if (!strncmp(rec, "# branch.ab ", 12)) snprintf(ab, sizeof ab, "%s", rec + 12);
+        else if (rec[0] == '1' || rec[0] == '2' || rec[0] == 'u') {
+            /* fields are space separated; the path is the last field (for '2', the next NUL record is the source) */
+            int nf = rec[0] == '1' ? 8 : rec[0] == '2' ? 9 : 10;
+            const char *p = rec; for (int f = 0; f < nf && p; f++) { p = strchr(p, ' '); if (p) p++; }
+            if (!p) continue;
+            jw_obj(w); jw_kstr(w, "path", p);
+            jw_key(w, "staged"); jw_bool(w, rec[2] != '.'); jw_key(w, "unstaged"); jw_bool(w, rec[3] != '.');
+            jw_kbool(w, "conflict", rec[0] == 'u');
+            if (rec[0] == '2' && i < o.n) { jw_kstr(w, "from", o.p + i); i += strlen(o.p + i) + 1; }
+            jw_end_obj(w);
+        } else if (rec[0] == '?') { jw_obj(w); jw_kstr(w, "path", rec + 2); jw_kbool(w, "untracked", true); jw_end_obj(w); }
+    }
+    jw_end_arr(w);
+    jw_kstr(w, "branch", branch); jw_kstr(w, "upstream", up); jw_kstr(w, "ahead_behind", ab);
+    jw_kbool(w, "detached", !strcmp(branch, "(detached)"));
+    aa_buf_free(&o);
+    return 0;
+}
+
+/* ---- hunks: header + @@ blocks of `git diff [--cached] -- path` ---- */
+typedef struct { size_t hdr_end; size_t at[256], len[256]; int n; } hunks_t;
+static void split_hunks(const aa_buf *d, hunks_t *hk) {
+    hk->n = 0; hk->hdr_end = d->n;
+    const char *p = d->p ? d->p : "";
+    for (size_t i = 0; i < d->n; ) {
+        const char *nl = memchr(p + i, '\n', d->n - i); size_t e = nl ? (size_t)(nl - p) + 1 : d->n;
+        if (!strncmp(p + i, "@@", 2)) {
+            if (hk->n == 0) hk->hdr_end = i;
+            if (hk->n < 256) { hk->at[hk->n] = i; hk->len[hk->n] = 0; hk->n++; }
+        }
+        if (hk->n && hk->n <= 256) hk->len[hk->n - 1] = e - hk->at[hk->n - 1];
+        i = e;
+    }
+}
+static int file_diff(const char *cwd, const char *path, bool cached, aa_buf *o) {
+    char ps[1100]; snprintf(ps, sizeof ps, ":(literal)%s", path);
+    const char *args[] = { "diff", "--no-color", "--no-ext-diff", "-U3", cached ? "--cached" : "--no-renames", "--", ps, NULL };
+    return git(cwd, args, o);
+}
+CMD(c_git_hunks) {
+    int rc = 0; aj *s = gsess(h, c, a, false, err, &rc); if (!s) return rc;
+    const char *path = sarg(a, "path"); if (!path_ok(path)) FAIL(E_INVALID, "path must be relative to the checkout");
+    aa_buf d = {0}; bool cached = aj_bool(a, "staged", false);
+    if (file_diff(aj_str(s, "cwd", "."), path, cached, &d)) { aa_buf_free(&d); FAIL(E_UNAVAILABLE, "git diff failed"); }
+    hunks_t hk; split_hunks(&d, &hk);
+    jw_key(w, "hunks"); jw_arr(w);
+    for (int i = 0; i < hk.n && i < 256; i++) {
+        char id[24]; snprintf(id, sizeof id, "%016llx", (unsigned long long)hunk_hash(d.p + hk.at[i], hk.len[i]));
+        jw_obj(w); jw_kstr(w, "hunk_id", id); jw_key(w, "text"); jw_strn(w, d.p + hk.at[i], hk.len[i]); jw_end_obj(w);
+    }
+    jw_end_arr(w);
+    jw_kbool(w, "truncated", hk.n > 256);
+    aa_buf_free(&d);
+    return 0;
+}
+/* writes header + one hunk (identified by its content hash = preimage check) to a temp file */
+static int one_hunk_patch(const char *cwd, const char *path, bool cached, const char *hunk_id, char file[64], aa_buf *patch) {
+    aa_buf d = {0};
+    if (file_diff(cwd, path, cached, &d)) { aa_buf_free(&d); return -1; }
+    hunks_t hk; split_hunks(&d, &hk);
+    int found = -1;
+    for (int i = 0; i < hk.n && i < 256; i++) {
+        char id[24]; snprintf(id, sizeof id, "%016llx", (unsigned long long)hunk_hash(d.p + hk.at[i], hk.len[i]));
+        if (!strcmp(id, hunk_id) && found < 0) found = i; /* identical bodies: the first one */
+    }
+    if (found < 0) { aa_buf_free(&d); return -2; } /* the hunk changed since it was shown */
+    patch->n = 0; aa_buf_put(patch, d.p, hk.hdr_end); aa_buf_put(patch, d.p + hk.at[found], hk.len[found]);
+    aa_buf_free(&d);
+    snprintf(file, 64, "/tmp/aa-hunk.XXXXXX");
+    int fd = mkstemp(file); if (fd < 0) return -1;
+    ssize_t k = write(fd, patch->p, patch->n); close(fd);
+    return k == (ssize_t)patch->n ? 0 : -1;
+}
+static int apply_hunk(const char *cwd, const char *path, bool cached_src, const char *hunk_id, const char *const *apply_flags, aa_buf *patch, aa_buf *err) {
+    char f[64]; int r = one_hunk_patch(cwd, path, cached_src, hunk_id, f, patch);
+    if (r == -2) { aa_buf_puts(err, "that hunk changed since it was shown; reload the hunks"); return E_CONFLICT; }
+    if (r) { aa_buf_puts(err, "could not prepare the hunk"); return E_INTERNAL; }
+    const char *args[8]; int n = 0; args[n++] = "apply";
+    for (int i = 0; apply_flags[i] && n < 6; i++) args[n++] = apply_flags[i];
+    args[n++] = f; args[n] = NULL;
+    aa_buf o = {0}; int g = git(cwd, args, &o); unlink(f); aa_buf_free(&o);
+    if (g) { aa_buf_puts(err, "git could not apply the hunk"); return E_CONFLICT; }
+    return 0;
+}
+
+CMD(c_git_stage) {
+    int rc = 0; aj *s = gsess(h, c, a, true, err, &rc); if (!s) return rc;
+    const char *path = sarg(a, "path"), *hunk = sarg(a, "hunk_id"), *cwd = aj_str(s, "cwd", ".");
+    if (!path_ok(path)) FAIL(E_INVALID, "path must be relative to the checkout");
+    aa_buf p = {0};
+    if (hunk) { static const char *const fl[] = { "--cached", NULL }; rc = apply_hunk(cwd, path, false, hunk, fl, &p, err); aa_buf_free(&p); if (rc) return rc; }
+    else { char ps[1100]; snprintf(ps, sizeof ps, ":(literal)%s", path); const char *args[] = { "add", "--", ps, NULL }; if (git(cwd, args, NULL)) FAIL(E_CONFLICT, "git add failed"); }
+    jw_kbool(w, "staged", true);
+    return 0;
+}
+CMD(c_git_unstage) {
+    int rc = 0; aj *s = gsess(h, c, a, true, err, &rc); if (!s) return rc;
+    const char *path = sarg(a, "path"), *hunk = sarg(a, "hunk_id"), *cwd = aj_str(s, "cwd", ".");
+    if (!path_ok(path)) FAIL(E_INVALID, "path must be relative to the checkout");
+    aa_buf p = {0};
+    if (hunk) { static const char *const fl[] = { "--cached", "-R", NULL }; rc = apply_hunk(cwd, path, true, hunk, fl, &p, err); aa_buf_free(&p); if (rc) return rc; }
+    else { char ps[1100]; snprintf(ps, sizeof ps, ":(literal)%s", path); const char *args[] = { "restore", "--staged", "--", ps, NULL }; if (git(cwd, args, NULL)) FAIL(E_CONFLICT, "git restore --staged failed"); }
+    jw_kbool(w, "unstaged", true);
+    return 0;
+}
+/* discard: the reverse of what is thrown away is first saved under <state>/recovery, so
+ * git.restore_discard can put it back */
+CMD(c_git_discard) {
+    int rc = 0; aj *s = gsess(h, c, a, true, err, &rc); if (!s) return rc;
+    const char *path = sarg(a, "path"), *hunk = sarg(a, "hunk_id"), *cwd = aj_str(s, "cwd", ".");
+    if (!path_ok(path)) FAIL(E_INVALID, "path must be relative to the checkout");
+    aa_buf p = {0};
+    if (!hunk) { if (file_diff(cwd, path, false, &p) || !p.n) { aa_buf_free(&p); FAIL(E_CONFLICT, "no unstaged changes in that file"); } }
+    char dir[600], rec[700]; snprintf(dir, sizeof dir, "%s/recovery", aa_host_dir(h)); mkdir(dir, 0700);
+    char id[48]; aa_host_new_id(h, "rec", id);
+    snprintf(rec, sizeof rec, "%s/%s.patch", dir, id);
+    if (hunk) {
+        static const char *const fl[] = { "-R", NULL };
+        char f[64]; int r = one_hunk_patch(cwd, path, false, hunk, f, &p);
+        if (r == -2) { aa_buf_free(&p); FAIL(E_CONFLICT, "that hunk changed since it was shown; reload the hunks"); }
+        if (r) { aa_buf_free(&p); FAIL(E_INTERNAL, "could not prepare the hunk"); }
+        unlink(f);
+        FILE *fp = fopen(rec, "wb"); if (!fp || fwrite(p.p, 1, p.n, fp) != p.n || fclose(fp)) { aa_buf_free(&p); FAIL(E_INTERNAL, "could not save the recovery patch; nothing discarded"); }
+        aa_buf q = {0}; rc = apply_hunk(cwd, path, false, hunk, fl, &q, err); aa_buf_free(&q);
+        if (rc) { unlink(rec); aa_buf_free(&p); return rc; }
+    } else {
+        FILE *fp = fopen(rec, "wb"); if (!fp || fwrite(p.p, 1, p.n, fp) != p.n || fclose(fp)) { aa_buf_free(&p); FAIL(E_INTERNAL, "could not save the recovery patch; nothing discarded"); }
+        char ps[1100]; snprintf(ps, sizeof ps, ":(literal)%s", path); const char *args[] = { "restore", "--worktree", "--", ps, NULL };
+        if (git(cwd, args, NULL)) { aa_buf_free(&p); FAIL(E_CONFLICT, "git restore failed"); }
+    }
+    aa_buf_free(&p);
+    jw_kbool(w, "discarded", true); jw_kstr(w, "recovery_id", id);
+    return 0;
+}
+CMD(c_git_restore_discard) {
+    int rc = 0; aj *s = gsess(h, c, a, true, err, &rc); if (!s) return rc;
+    const char *id = sarg(a, "recovery_id");
+    if (!id || strncmp(id, "rec_", 4) || strspn(id + 4, "0123456789abcdef") != strlen(id + 4)) FAIL(E_INVALID, "unknown recovery id");
+    char rec[700]; snprintf(rec, sizeof rec, "%s/recovery/%s.patch", aa_host_dir(h), id);
+    if (access(rec, R_OK)) FAIL(E_NOT_FOUND, "no such recovery patch");
+    const char *args[] = { "apply", rec, NULL };
+    if (git(aj_str(s, "cwd", "."), args, NULL)) FAIL(E_CONFLICT, "the patch no longer applies cleanly (the file changed since); it is kept at %s", rec);
+    jw_kbool(w, "restored", true);
+    return 0;
+}
+
+/* ---- commit ---- */
+CMD(c_git_commit_preview) {
+    int rc = 0; aj *s = gsess(h, c, a, false, err, &rc); if (!s) return rc;
+    aa_buf o = {0}; const char *args[] = { "diff", "--cached", "--no-color", "--no-ext-diff", "--stat", "--patch", NULL };
+    if (git(aj_str(s, "cwd", "."), args, &o)) { aa_buf_free(&o); FAIL(E_UNAVAILABLE, "git diff --cached failed"); }
+    jw_key(w, "diff"); jw_strn(w, o.p ? o.p : "", o.n); jw_kbool(w, "empty", o.n == 0);
+    char dg[24]; snprintf(dg, sizeof dg, "%016llx", (unsigned long long)fnv(o.p ? o.p : "", o.n));
+    jw_kstr(w, "preview_id", dg);
+    aa_buf_free(&o);
+    return 0;
+}
+CMD(c_git_commit) {
+    int rc = 0; aj *s = gsess(h, c, a, true, err, &rc); if (!s) return rc;
+    const char *msg = sarg(a, "message"), *pv = sarg(a, "preview_id"), *cwd = aj_str(s, "cwd", ".");
+    if (!msg) FAIL(E_INVALID, "message is required");
+    if (!pv) FAIL(E_INVALID, "preview_id from git.commit_preview is required: a commit contains exactly what was shown");
+    aa_buf o = {0}; const char *args[] = { "diff", "--cached", "--no-color", "--no-ext-diff", "--stat", "--patch", NULL };
+    git(cwd, args, &o);
+    char dg[24]; snprintf(dg, sizeof dg, "%016llx", (unsigned long long)fnv(o.p ? o.p : "", o.n));
+    bool empty = o.n == 0; aa_buf_free(&o);
+    if (strcmp(dg, pv)) FAIL(E_CONFLICT, "the staged changes differ from the preview; preview again");
+    if (empty) FAIL(E_INVALID, "nothing is staged");
+    const char *cargs[] = { "commit", "--no-verify", "-q", "-m", msg, NULL };
+    aa_buf e = {0}; if (git(cwd, cargs, &e)) { aa_buf_free(&e); FAIL(E_CONFLICT, "git commit failed (is user.name/email set?)"); }
+    const char *rargs[] = { "rev-parse", "HEAD", NULL };
+    git(cwd, rargs, &e); while (e.n && (e.p[e.n - 1] == '\n')) e.n--;
+    jw_key(w, "commit"); jw_strn(w, e.p ? e.p : "", e.n);
+    aa_buf_free(&e);
+    return 0;
+}
+
+/* ---- branches and remotes ---- */
+static bool ref_ok(const char *r) { return r && *r && r[0] != '-' && strlen(r) < 200 && !strpbrk(r, " ~^:?*[\\") && !strstr(r, ".."); }
+CMD(c_git_switch) {
+    int rc = 0; aj *s = gsess(h, c, a, true, err, &rc); if (!s) return rc;
+    const char *br = sarg(a, "branch"); if (!ref_ok(br)) FAIL(E_INVALID, "not a branch name");
+    const char *args[] = { "switch", aj_bool(a, "create", false) ? "-c" : "--no-guess", br, NULL };
+    aa_buf o = {0}; int g = git(aj_str(s, "cwd", "."), args, &o); aa_buf_free(&o);
+    if (g) FAIL(E_CONFLICT, "could not switch (local changes would be overwritten, or no such branch)");
+    jw_kstr(w, "branch", br);
+    return 0;
+}
+CMD(c_git_fetch) {
+    int rc = 0; aj *s = gsess(h, c, a, true, err, &rc); if (!s) return rc;
+    const char *rm = sarg(a, "remote"); if (rm && !ref_ok(rm)) FAIL(E_INVALID, "not a remote name");
+    const char *args[] = { "fetch", "--prune", "--no-recurse-submodules", rm ? rm : "--all", NULL };
+    aa_buf o = {0}; int g = aa_git(aj_str(s, "cwd", "."), args, &o, 120000); aa_buf_free(&o);
+    if (g) FAIL(E_UNAVAILABLE, "fetch failed (network or credentials)");
+    jw_kbool(w, "fetched", true);
+    return 0;
+}
+CMD(c_git_pull) { /* fast-forward only: anything else is an explicit merge or rebase by a person */
+    int rc = 0; aj *s = gsess(h, c, a, true, err, &rc); if (!s) return rc;
+    const char *args[] = { "pull", "--ff-only", "--no-rebase", NULL };
+    aa_buf o = {0}; int g = aa_git(aj_str(s, "cwd", "."), args, &o, 120000); aa_buf_free(&o);
+    if (g) FAIL(E_CONFLICT, "not a fast-forward (or no upstream): merge or rebase explicitly");
+    jw_kbool(w, "pulled", true);
+    return 0;
+}
+/* the exact target: remote name, its push URL, local and remote branch, ahead/behind */
+static int push_target(const char *cwd, const char *remote, const char *branch, char *url, size_t un, char *target, size_t tn) {
+    aa_buf o = {0}; char key[300]; snprintf(key, sizeof key, "remote.%s.pushurl", remote);
+    const char *a1[] = { "config", "--get", key, NULL };
+    if (git(cwd, a1, &o) || !o.n) { snprintf(key, sizeof key, "remote.%s.url", remote); const char *a2[] = { "config", "--get", key, NULL }; if (git(cwd, a2, &o) || !o.n) { aa_buf_free(&o); return -1; } }
+    while (o.n && o.p[o.n - 1] == '\n') o.n--;
+    snprintf(url, un, "%.*s", (int)o.n, o.p); aa_buf_free(&o);
+    snprintf(target, tn, "%s %s HEAD:refs/heads/%s", remote, url, branch);
+    return 0;
+}
+CMD(c_git_push_preview) {
+    int rc = 0; aj *s = gsess(h, c, a, false, err, &rc); if (!s) return rc;
+    const char *rm = sarg(a, "remote") ? sarg(a, "remote") : "origin", *cwd = aj_str(s, "cwd", ".");
+    aa_buf o = {0}; const char *hb[] = { "symbolic-ref", "--short", "-q", "HEAD", NULL };
+    if (git(cwd, hb, &o) || !o.n) { aa_buf_free(&o); FAIL(E_CONFLICT, "detached HEAD: switch to a branch (or create one) before pushing"); }
+    while (o.n && o.p[o.n - 1] == '\n') o.n--;
+    char br[256]; snprintf(br, sizeof br, "%.*s", (int)o.n, o.p); aa_buf_free(&o);
+    const char *branch = sarg(a, "branch") ? sarg(a, "branch") : br;
+    if (!ref_ok(rm) || !ref_ok(branch)) FAIL(E_INVALID, "bad remote or branch");
+    char url[600], target[1200];
+    if (push_target(cwd, rm, branch, url, sizeof url, target, sizeof target)) FAIL(E_NOT_FOUND, "no remote named %s", rm);
+    jw_kstr(w, "remote", rm); jw_kstr(w, "url", url); jw_kstr(w, "local_branch", br); jw_kstr(w, "remote_branch", branch);
+    jw_kstr(w, "target", target); jw_kbool(w, "force", false);
+    return 0;
+}
+CMD(c_git_push) {
+    int rc = 0; aj *s = gsess(h, c, a, true, err, &rc); if (!s) return rc;
+    const char *rm = sarg(a, "remote") ? sarg(a, "remote") : "origin", *cwd = aj_str(s, "cwd", "."), *confirm = sarg(a, "confirm_target");
+    aa_buf o = {0}; const char *hb[] = { "symbolic-ref", "--short", "-q", "HEAD", NULL };
+    if (git(cwd, hb, &o) || !o.n) { aa_buf_free(&o); FAIL(E_CONFLICT, "detached HEAD: switch to a branch before pushing"); }
+    while (o.n && o.p[o.n - 1] == '\n') o.n--;
+    char br[256]; snprintf(br, sizeof br, "%.*s", (int)o.n, o.p); aa_buf_free(&o);
+    const char *branch = sarg(a, "branch") ? sarg(a, "branch") : br;
+    if (!ref_ok(rm) || !ref_ok(branch)) FAIL(E_INVALID, "bad remote or branch");
+    char url[600], target[1200], spec[300];
+    if (push_target(cwd, rm, branch, url, sizeof url, target, sizeof target)) FAIL(E_NOT_FOUND, "no remote named %s", rm);
+    if (!confirm || strcmp(confirm, target)) FAIL(E_CONFLICT, "confirm_target must equal the target shown by git.push_preview: %s", target);
+    snprintf(spec, sizeof spec, "HEAD:refs/heads/%s", branch);
+    const char *args[] = { "push", "--no-verify", "--porcelain", rm, spec, NULL }; /* never --force */
+    int g = aa_git(cwd, args, &o, 120000);
+    bool rejected = o.p && (strstr(o.p, "[rejected]") || strstr(o.p, "non-fast-forward") || strstr(o.p, "fetch first"));
+    aa_buf_free(&o);
+    if (g && rejected) FAIL(E_CONFLICT, "the remote has commits you do not have (non-fast-forward). Pull or rebase, then push again. No force push is done.");
+    if (g) FAIL(E_UNAVAILABLE, "push failed (network, credentials or permissions)");
+    jw_kbool(w, "pushed", true); jw_kstr(w, "target", target);
+    return 0;
+}

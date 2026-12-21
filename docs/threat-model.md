@@ -22,6 +22,14 @@ MCP clients; event sources (HMAC-signed webhooks); scheduled and routed runs.
   (reparented to launchd/init) and connects without its token is treated as a user client.
   Closing this needs OS sandboxing of agents (macOS sandbox profiles / Linux namespaces), which
   is not implemented. Agents in `full` mode can also simply edit files directly.
+  The same residual risk covers every person-only command, since "person" means a client that is
+  not pinned to an agent: decision.resolve, session.redact, session.purge, and the git.* changes
+  (stage, discard, commit, push). A purge cannot be undone. Caller identity is derived on the server
+  (process ancestry and process group); the label a client sends is never trusted alone.
+- **Repository attributes and `git apply`.** All git runs pass `--attr-source=<empty tree>` so a
+  repository's .gitattributes cannot select filters. Git 2.50.1 segfaults in `apply` with that
+  option, so `apply` (hunk stage, unstage, discard) runs without it. There it relies on the
+  per-sequence filter-driver overrides and `core.attributesFile=/dev/null`.
 - **Agent CLIs' own permission systems.** For PTY-only agents without an approval protocol, ask
   and plan modes are refused rather than emulated.
 - **External side effects.** A decision guarantees one local use, not exactly-once at a provider.

@@ -17,6 +17,7 @@ static aa_host *H;
 static aa_caller CLI = { "cli", "cli", NULL, "local-user", "" };
 
 static aj *obj_get_t(aa_host *h, const char *id) { aa_obj *o = aa_coll_get(aa_host_coll(h, AC_COLL_SCHEDULES), id); return o ? o->v : NULL; }
+static aj *obj_get_s(aa_host *h, const char *id) { aa_obj *o = aa_coll_get(aa_host_coll(h, AC_COLL_SESSIONS), id); return o ? o->v : NULL; }
 static aj *call(const aa_caller *c, const char *cmd, const char *json) {
     const char *e;
     aj *a = aj_parse(json, strlen(json), &e);
@@ -270,6 +271,69 @@ int main(void) {
         r = call(&CLI, "history.search", "{\"query\":\"quokka-7731\"}"); CHECK(ok(r) && !aj_at(aj_get(r, "results"), 0)); aj_free(r);
         snprintf(cmd, sizeof cmd, "grep -rl 'quokka-7731' '%s' >/dev/null", state);
         CHECK(system(cmd) != 0);
+    }
+    { /* F060/F063: hunk staging/discard with recovery, exact commit, previewed push, no force */
+        char g[48], rp[600], bare[600];
+        snprintf(rp, sizeof rp, "%s/gitrepo", root); snprintf(bare, sizeof bare, "%s/remote.git", root);
+        snprintf(cmd, sizeof cmd, "git init -q --bare '%s' && git init -q -b main '%s' && cd '%s' && git config user.email t@t && git config user.name t && "
+                 "seq 1 40 > f.txt && git add . && git commit -qm init && git remote add origin '%s' && git push -q origin main", bare, rp, rp, bare);
+        CHECK(system(cmd) == 0);
+        snprintf(q, sizeof q, "{\"cwd\":\"%s\",\"agent\":\"fixture\",\"prompt\":\"x\",\"fixture_scenario\":\"echo\"}", rp);
+        open_sess(q, g); CHECK(pump_until(g, "succeeded"));
+        aj *r = call(&CLI, "session.read", "{}"); aj_free(r);
+        { aj *sv = obj_get_s(H, g); snprintf(rp, sizeof rp, "%s", aj_str(sv, "cwd", rp)); } /* the session's checkout */
+        snprintf(cmd, sizeof cmd, "cd '%s' && sed -i.bak -e 's/^3$/three/' -e 's/^35$/thirty-five/' f.txt && rm f.txt.bak", rp);
+        CHECK(system(cmd) == 0);
+        snprintf(q, sizeof q, "{\"session_id\":\"%s\",\"path\":\"f.txt\"}", g);
+        r = call(&CLI, "git.hunks", q);
+        aj *hs = aj_get(r, "hunks"); CHECK(hs && aj_at(hs, 0) && aj_at(hs, 1));
+        char h1[32] = "", h2[32] = "";
+        snprintf(h1, sizeof h1, "%s", aj_str(aj_at(hs, 0), "hunk_id", "")); snprintf(h2, sizeof h2, "%s", aj_str(aj_at(hs, 1), "hunk_id", ""));
+        aj_free(r);
+        aa_caller ag3 = { "agent", "agent", g, "local-user", "" };
+        snprintf(q, sizeof q, "{\"session_id\":\"%s\",\"path\":\"f.txt\",\"hunk_id\":\"%s\"}", g, h1);
+        r = call(&ag3, "git.stage", q); CHECK_STR(errcode(r), "permission_denied"); aj_free(r);
+        r = call(&CLI, "git.stage", q); CHECK(ok(r)); aj_free(r);
+        snprintf(q, sizeof q, "{\"session_id\":\"%s\",\"path\":\"f.txt\",\"hunk_id\":\"%s\"}", g, h2);
+        r = call(&CLI, "git.discard", q); CHECK(ok(r));
+        char recid[64]; snprintf(recid, sizeof recid, "%s", aj_str(r, "recovery_id", "")); aj_free(r);
+        snprintf(cmd, sizeof cmd, "cd '%s' && grep -q '^three$' f.txt && ! grep -q thirty-five f.txt && git diff --cached | grep -q '^+three$'", rp);
+        CHECK(system(cmd) == 0); /* staged hunk kept, other hunk discarded */
+        r = call(&CLI, "git.discard", q); CHECK_STR(errcode(r), "conflict"); aj_free(r); /* stale hunk id: preimage recheck */
+        snprintf(q, sizeof q, "{\"session_id\":\"%s\",\"recovery_id\":\"%s\"}", g, recid);
+        r = call(&CLI, "git.restore_discard", q); CHECK(ok(r)); aj_free(r);
+        snprintf(cmd, sizeof cmd, "cd '%s' && grep -q '^thirty-five$' f.txt", rp); CHECK(system(cmd) == 0);
+        snprintf(q, sizeof q, "{\"session_id\":\"%s\",\"path\":\"../etc/passwd\"}", g);
+        r = call(&CLI, "git.stage", q); CHECK_STR(errcode(r), "invalid_argument"); aj_free(r);
+        snprintf(q, sizeof q, "{\"session_id\":\"%s\"}", g);
+        r = call(&CLI, "git.commit_preview", q);
+        CHECK(ok(r) && strstr(aj_str(r, "diff", ""), "+three") && !strstr(aj_str(r, "diff", ""), "thirty-five"));
+        char pv[32]; snprintf(pv, sizeof pv, "%s", aj_str(r, "preview_id", "")); aj_free(r);
+        snprintf(q, sizeof q, "{\"session_id\":\"%s\",\"message\":\"m\",\"preview_id\":\"0000000000000000\"}", g);
+        r = call(&CLI, "git.commit", q); CHECK_STR(errcode(r), "conflict"); aj_free(r);
+        snprintf(q, sizeof q, "{\"session_id\":\"%s\",\"message\":\"three\",\"preview_id\":\"%s\"}", g, pv);
+        r = call(&CLI, "git.commit", q); CHECK(ok(r) && strlen(aj_str(r, "commit", "")) >= 40); aj_free(r);
+        snprintf(cmd, sizeof cmd, "cd '%s' && git show --stat HEAD | grep -q 'f.txt' && git diff | grep -q '^+thirty-five$'", rp);
+        CHECK(system(cmd) == 0); /* the unstaged hunk stayed out of the commit */
+        snprintf(q, sizeof q, "{\"session_id\":\"%s\"}", g);
+        r = call(&CLI, "git.status", q); CHECK(ok(r) && aj_at(aj_get(r, "files"), 0) && aj_bool(aj_at(aj_get(r, "files"), 0), "unstaged", false)); aj_free(r);
+        r = call(&CLI, "git.push_preview", q); CHECK(ok(r) && strstr(aj_str(r, "target", ""), bare) && !aj_bool(r, "force", true));
+        char tgt[1300]; snprintf(tgt, sizeof tgt, "%s", aj_str(r, "target", "")); aj_free(r);
+        snprintf(q, sizeof q, "{\"session_id\":\"%s\",\"confirm_target\":\"origin elsewhere\"}", g);
+        r = call(&CLI, "git.push", q); CHECK_STR(errcode(r), "conflict"); aj_free(r);
+        aa_buf qb = {0}; aa_buf_printf(&qb, "{\"session_id\":\"%s\",\"confirm_target\":", g); aa_json_escape(&qb, tgt, strlen(tgt)); aa_buf_putc(&qb, '}');
+        r = call(&CLI, "git.push", aa_buf_cstr(&qb)); CHECK(ok(r)); aj_free(r);
+        snprintf(cmd, sizeof cmd, "git -C '%s' log --oneline main | grep -q three", bare); CHECK(system(cmd) == 0);
+        /* someone else pushes: ours is now non-fast-forward and must not be forced */
+        snprintf(cmd, sizeof cmd, "cd '%s' && git clone -q '%s' other && cd other && git -c user.email=o@o -c user.name=o commit -q --allow-empty -m theirs && git push -q origin main && "
+                 "cd '%s' && git -c user.email=t@t -c user.name=t commit -q --allow-empty -m ours", root, bare, rp);
+        CHECK(system(cmd) == 0);
+        r = call(&CLI, "git.push", aa_buf_cstr(&qb)); CHECK_STR(errcode(r), "conflict"); CHECK(strstr(aj_str(aj_get(r, "error"), "message", ""), "No force push") != NULL); aj_free(r);
+        snprintf(cmd, sizeof cmd, "git -C '%s' log --oneline main | grep -q theirs", bare); CHECK(system(cmd) == 0);
+        aa_buf_free(&qb);
+        snprintf(cmd, sizeof cmd, "cd '%s' && git checkout -q --detach HEAD", rp); CHECK(system(cmd) == 0);
+        snprintf(q, sizeof q, "{\"session_id\":\"%s\"}", g);
+        r = call(&CLI, "git.push_preview", q); CHECK_STR(errcode(r), "conflict"); aj_free(r);
     }
     /* 9. all 36 Diri-compatible MCP names exist and have schemas */
     static const char *diri[] = { "diri_close_session","diri_connect_source","diri_create_route","diri_delete_route","diri_delete_schedule","diri_events_log","diri_events_replay","diri_events_reply","diri_list_children","diri_list_event_sources","diri_list_hosts","diri_list_route_runs","diri_list_routes","diri_list_schedules","diri_list_sessions","diri_notes_append","diri_notes_create","diri_notes_delete_block","diri_notes_list","diri_notes_read","diri_notes_replace","diri_notes_update_block","diri_open_browser","diri_open_session","diri_open_sessions","diri_read_session","diri_report_to_parent","diri_schedule_agent","diri_send_message","diri_set_parent","diri_split_pane","diri_submit_result","diri_tag_agent","diri_update_route","diri_wait_for_session","diri_whoami" };

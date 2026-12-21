@@ -58,10 +58,10 @@ F056,"05 Projects, worktrees and delivery",partial,macOS arm64; Linux aarch64 (c
 F057,"05 Projects, worktrees and delivery",pending,,,,,not implemented yet
 F058,"05 Projects, worktrees and delivery",partial,macOS arm64; Linux aarch64 (container),test_host#7,tests/ ; docs/screens,cfa315d,checkpoint and live diffs; staged/unstaged split views missing
 F059,"05 Projects, worktrees and delivery",pending,,,,,not implemented yet
-F060,"05 Projects, worktrees and delivery",pending,,,,,not implemented yet
+F060,"05 Projects, worktrees and delivery",partial,"macOS arm64 (clang+ASan, gcc-14)",test_host#F060,tests/test_host.c,(this commit),git.hunks/stage/unstage/discard per file or hunk; hunk ids = body hash (preimage recheck); recovery patch on discard + git.restore_discard; commit_preview shows exactly the staged diff and commit requires its id. Missing: diff UI in the apps
 F061,"05 Projects, worktrees and delivery",pending,,,,,not implemented yet
 F062,"05 Projects, worktrees and delivery",partial,macOS arm64; Linux aarch64 (container),test_host#7,tests/ ; docs/screens,cfa315d,per-turn checkpoints without rewriting commits; attribution UI missing
-F063,"05 Projects, worktrees and delivery",pending,,,,,not implemented yet
+F063,"05 Projects, worktrees and delivery",partial,"macOS arm64 (clang+ASan, gcc-14)",test_host#F063,tests/test_host.c,(this commit),"git.status, commit, fetch, pull (ff-only), switch, push_preview (exact remote URL + branch) and push requiring confirm_target; non-fast-forward reported, never forced; detached HEAD refused. Missing: rebase/merge/conflict-resolution UI, open externally"
 F064,"05 Projects, worktrees and delivery",pending,,,,,not implemented yet
 F065,"05 Projects, worktrees and delivery",pending,,,,,not implemented yet
 F066,"05 Projects, worktrees and delivery",pending,,,,,not implemented yet
