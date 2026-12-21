@@ -409,6 +409,7 @@ static void arm(aa_host *h, const char *id) {
     int64_t nx = aa_spec_next(&sp, aa_host_now(h), aj_str(s, "zone", ""));
     if (nx > 0) aa_host_arm_timer(h, aj_bool(s, "wake", false) ? nx - 120000 : nx, id); /* optional wake 2 min early */
 }
+static aj *sched_ctl(aa_host *h, const aa_caller *c, const char *id);
 CMD(c_schedule_preview) {
     (void)c;
     const char *when = sarg(a, "when") ? sarg(a, "when") : sarg(a, "cron");
@@ -432,8 +433,10 @@ CMD(c_schedule_preview) {
 }
 CMD(c_schedule_create) {
     const char *sid0 = sarg(a, "schedule_id");
+    if (sid0 && !sched_ctl(h, c, sid0)) FAIL(E_NOT_FOUND, "schedule not found");
     aj *s = sid0 ? obj_copy(h, AC_COLL_SCHEDULES, sid0) : aj_new(AJ_OBJ);
     if (sid0 && !s) FAIL(E_NOT_FOUND, "schedule not found");
+    if (!sid0) aj_set_str(s, "created_by_session", c && c->session_id ? c->session_id : "");
     char when[160] = "";
     if (sarg(a, "when")) snprintf(when, sizeof when, "%s", sarg(a, "when"));
     else if (sarg(a, "cron")) snprintf(when, sizeof when, "%s", sarg(a, "cron"));
@@ -469,6 +472,14 @@ static aj *sched_vis(aa_host *h, const aa_caller *c, const char *id) {
     aj *s = id ? obj_get(h, AC_COLL_SCHEDULES, id) : NULL;
     return s && !strcmp(aj_str(s, "org", ""), c && c->org ? c->org : "") ? s : NULL;
 }
+/* Changing or running a schedule: humans always; an agent only for schedules that it or one of its
+ * descendants created (an agent must not repurpose automation set up by the user). */
+static aj *sched_ctl(aa_host *h, const aa_caller *c, const char *id) {
+    aj *s = sched_vis(h, c, id);
+    if (!s || !c || !c->session_id) return s;
+    const char *by = aj_str(s, "created_by_session", "");
+    return *by && cmd_agent_controls(h, c, by) ? s : NULL;
+}
 CMD(c_schedule_list) {
     (void)a; (void)err;
     aa_coll *sc = aa_host_coll(h, AC_COLL_SCHEDULES);
@@ -480,14 +491,14 @@ CMD(c_schedule_list) {
 CMD(c_schedule_retrieve) { const char *id = sarg(a, "schedule_id"); aj *s = sched_vis(h, c, id); if (!s) FAIL(E_NOT_FOUND, "schedule not found"); jw_key(w, "schedule"); sched_out(h, w, id, s); return 0; }
 CMD(c_schedule_delete) {
     const char *id = sarg(a, "schedule_id");
-    if (!sched_vis(h, c, id)) FAIL(E_NOT_FOUND, "schedule not found");
+    if (!sched_ctl(h, c, id)) FAIL(E_NOT_FOUND, "schedule not found");
     aa_host_del(h, AC_COLL_SCHEDULES, id);
     jw_kbool(w, "deleted", true); jw_kstr(w, "note", "sessions it opened remain");
     return 0;
 }
 static int set_paused(aa_host *h, const aa_caller *c, const aj *a, aa_jw *w, aa_buf *err, bool p) {
     const char *id = sarg(a, "schedule_id");
-    aj *s0 = sched_vis(h, c, id); if (!s0) FAIL(E_NOT_FOUND, "schedule not found");
+    aj *s0 = sched_ctl(h, c, id); if (!s0) FAIL(E_NOT_FOUND, "schedule not found");
     aj *s = aj_clone(s0); aj_set_bool(s, "paused", p);
     aa_host_put(h, AC_COLL_SCHEDULES, id, s);
     if (!p) arm(h, id);
@@ -499,9 +510,11 @@ CMD(c_schedule_resume) { return set_paused(h, c, a, w, err, false); }
 CMD(c_schedule_get_prompt) { aj *s = sched_vis(h, c, sarg(a, "schedule_id")); if (!s) FAIL(E_NOT_FOUND, "schedule not found"); jw_kstr(w, "prompt", aj_str(s, "prompt", "")); return 0; }
 CMD(c_schedule_set_prompt) {
     const char *id = sarg(a, "schedule_id");
-    aj *s0 = sched_vis(h, c, id); if (!s0) FAIL(E_NOT_FOUND, "schedule not found");
+    aj *s0 = sched_ctl(h, c, id); if (!s0) FAIL(E_NOT_FOUND, "schedule not found");
     if (!sarg(a, "prompt")) FAIL(E_INVALID, "prompt is required");
-    aj *s = aj_clone(s0); aj_set_str(s, "prompt", sarg(a, "prompt")); aa_host_put(h, AC_COLL_SCHEDULES, id, s);
+    aj *s = aj_clone(s0); aj_set_str(s, "prompt", sarg(a, "prompt"));
+    stamp_cap(h, c, s); /* every edit re-applies the editor's mode cap */
+    aa_host_put(h, AC_COLL_SCHEDULES, id, s);
     jw_kbool(w, "updated", true);
     return 0;
 }
@@ -554,7 +567,7 @@ static void run_schedule(aa_host *h, const char *id, int64_t now, bool manual) {
 }
 CMD(c_schedule_run) {
     const char *id = sarg(a, "schedule_id");
-    if (!sched_vis(h, c, id)) FAIL(E_NOT_FOUND, "schedule not found");
+    if (!sched_ctl(h, c, id)) FAIL(E_NOT_FOUND, "schedule not found");
     run_schedule(h, id, aa_host_now(h), true); /* runs even if paused; does not unpause (F081) */
     jw_key(w, "schedule"); sched_out(h, w, id, obj_get(h, AC_COLL_SCHEDULES, id));
     return 0;

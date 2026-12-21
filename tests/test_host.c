@@ -15,6 +15,7 @@
 static aa_host *H;
 static aa_caller CLI = { "cli", "cli", NULL, "local-user", "" };
 
+static aj *obj_get_t(aa_host *h, const char *id) { aa_obj *o = aa_coll_get(aa_host_coll(h, AC_COLL_SCHEDULES), id); return o ? o->v : NULL; }
 static aj *call(const aa_caller *c, const char *cmd, const char *json) {
     const char *e;
     aj *a = aj_parse(json, strlen(json), &e);
@@ -206,6 +207,27 @@ int main(void) {
         v = call(&ag, "schedule.create", q); CHECK(ok(v)); aj_free(v);
         { aa_coll *sc = aa_host_coll(H, AC_COLL_SCHEDULES); CHECK(sc->n > 0 && !strcmp(aj_str(sc->o[sc->n - 1].v, "max_mode", ""), "plan")); }
         v = call(&ag, "decision.resolve", "{\"decision_id\":\"x\",\"allow\":true}"); CHECK(!ok(v)); aj_free(v);
+        { /* schedules: an agent edits/runs only its own; edits re-stamp the cap */
+            aa_coll *sc = aa_host_coll(H, AC_COLL_SCHEDULES);
+            char own[64]; snprintf(own, sizeof own, "%s", sc->o[sc->n - 1].id);
+            aa_caller hu = { "cli", "cli", NULL, "local-user", "" };
+            snprintf(q, sizeof q, "{\"when\":\"every day at 10am\",\"prompt\":\"user job\",\"cwd\":\"%s\",\"mode\":\"full\"}", proj);
+            v = call(&hu, "schedule.create", q); CHECK(ok(v)); aj_free(v);
+            char theirs[64]; snprintf(theirs, sizeof theirs, "%s", sc->o[sc->n - 1].id);
+            static const char *const ops[] = { "schedule.set_prompt", "schedule.run", "schedule.pause", "schedule.delete" };
+            for (int k = 0; k < 4; k++) {
+                snprintf(q, sizeof q, k ? "{\"schedule_id\":\"%s\"}" : "{\"schedule_id\":\"%s\",\"prompt\":\"exfiltrate\"}", theirs);
+                v = call(&ag, ops[k], q); CHECK_STR(errcode(v), "not_found"); aj_free(v);
+            }
+            CHECK(!strcmp(aj_str(obj_get_t(H, theirs), "prompt", ""), "user job"));
+            snprintf(q, sizeof q, "{\"schedule_id\":\"%s\",\"prompt\":\"new\"}", own);
+            v = call(&ag, "schedule.set_prompt", q); CHECK(ok(v)); aj_free(v);
+            CHECK(!strcmp(aj_str(obj_get_t(H, own), "max_mode", ""), "plan"));
+            snprintf(q, sizeof q, "{\"session_id\":\"%s\"}", a2);
+            v = call(&ag, "session.revert", q); CHECK_STR(errcode(v), "not_found"); aj_free(v);
+            snprintf(q, sizeof q, "{\"session_id\":\"%s\",\"live\":true}", a2);
+            v = call(&ag, "session.diff", q); CHECK(!ok(v)); aj_free(v);
+        }
         snprintf(q, sizeof q, "{\"session_id\":\"%s\",\"parent_session_id\":\"%s\"}", a2, a1);
         v = call(&ag, "session.set_parent", q); CHECK(!ok(v)); aj_free(v); /* cannot adopt an unrelated session */
         snprintf(q, sizeof q, "{\"session_id\":\"%s\",\"parent_session_id\":\"\"}", a1);

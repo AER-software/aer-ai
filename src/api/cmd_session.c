@@ -544,6 +544,7 @@ CMD(c_session_diff) {
     if (!cp) FAIL(E_NOT_FOUND, "no turn has run yet");
     char live[64];
     const char *to = aj_str(cp, "after", NULL);
+    if ((!to || aj_bool(a, "live", false)) && !controlled_session(h, c, sid)) FAIL(E_DENIED, "a live diff snapshots the checkout; agents may do that only for their own sessions");
     if (!to || aj_bool(a, "live", false)) { if (aa_git_checkpoint(aj_str(s, "cwd", "."), live)) FAIL(E_INTERNAL, "could not snapshot the working tree"); to = live; }
     aa_buf d = {0}, st = {0}, names = {0};
     aa_git_diff(aj_str(s, "cwd", "."), aj_str(cp, "before", ""), to, true, &st);
@@ -561,7 +562,8 @@ CMD(c_session_diff) {
 }
 CMD(c_session_revert) {
     const char *sid = sarg(a, "session_id");
-    aj *s = sid ? visible_session(h, c, sid) : NULL;
+    aj *s = sid ? controlled_session(h, c, sid) : NULL; /* reverting changes files: agents only on their own subtree */
+    if (s && c && c->session_id && aj_bool(a, "force", false)) FAIL(E_DENIED, "only a person may force a revert over newer changes");
     if (!s) FAIL(E_NOT_FOUND, "session not found");
     if (aa_host_find_run(h, sid)) FAIL(E_CONFLICT, "stop the running turn before reverting");
     if (!aj_bool(s, "git", false)) FAIL(E_UNAVAILABLE, "revert needs a Git repository (checkpoints are Git objects)");
