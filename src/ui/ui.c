@@ -320,13 +320,15 @@ static const char *ev_text(const aj *e, char *buf, size_t n, int *font, int *ton
 static double approval_panel(aa_ui *u, aa_canvas *cv, double x, double bottom, double w, dec_t *d, int di) {
     bool q = !strcmp(d->kind, "question");
     double pad = 16, inner = w - 2 * pad;
-    char head[700], meta[900];
-    char opk[64]; cpy(opk, sizeof opk, d->op); char *c = strchr(opk, ':'); if (c) *c = 0;
-    if (q) snprintf(head, sizeof head, "%s", d->text[0] ? d->text : d->detail);
-    else snprintf(head, sizeof head, "Wants to %s: %s", opk, d->detail[0] ? d->detail : d->op);
+    static char head[8192], meta[4096]; /* large enough for every field; overflow below marks the decision cut */
+    char opk[64]; cpy(opk, sizeof opk, d->op); char *c = strchr(opk, ':'); if (c) *c = 0; else if (strlen(d->op) >= sizeof opk) d->cut = true;
+    int hk = q ? snprintf(head, sizeof head, "%s", d->text[0] ? d->text : d->detail)
+               : snprintf(head, sizeof head, "Wants to %s: %s", opk, d->detail[0] ? d->detail : d->op);
+    if (hk < 0 || (size_t)hk >= sizeof head) d->cut = true; /* what is drawn must be all there is */
     long mins = d->expires ? (long)((d->expires - (int64_t)time(NULL) * 1000) / 60000) : 0;
-    if (q) snprintf(meta, sizeof meta, "%s%s", d->by[0] ? "Asked by " : "The agent waits for your answer", d->by);
-    else snprintf(meta, sizeof meta, "in %s · on %s · requested by %s%s%s", d->cwd, d->host, d->by, mins > 0 ? " · denies itself in " : "", "");
+    int mk = q ? snprintf(meta, sizeof meta, "%s%s", d->by[0] ? "Asked by " : "The agent waits for your answer", d->by)
+               : snprintf(meta, sizeof meta, "in %s · on %s · requested by %s%s", d->cwd, d->host, d->by, mins > 0 ? " · denies itself in " : "");
+    if (mk < 0 || (size_t)mk >= sizeof meta - 200) d->cut = true; /* keep room for the suffixes below */
     if (!q && mins > 0) { size_t l = strlen(meta); snprintf(meta + l, sizeof meta - l, "%ld min", mins); }
     if (!q && d->destructive) { size_t l = strlen(meta); snprintf(meta + l, sizeof meta - l, " · cannot be remembered"); }
     if (d->cut) { size_t l = strlen(meta); snprintf(meta + l, sizeof meta - l, " · TOO LONG TO SHOW IN FULL: review it with `aer-ai inspect %s` before allowing", d->session); }
