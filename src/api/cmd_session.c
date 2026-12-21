@@ -512,6 +512,7 @@ CMD(c_set_parent) {
     if (!s || !np) FAIL(E_INVALID, "session_id and parent_session_id are required");
     if (c && c->session_id) { /* agents rearrange only their own subtree, and never detach themselves from their parent */
         if (!strcmp(sid, c->session_id)) FAIL(E_DENIED, "an agent cannot change its own parent");
+        if (!*np) FAIL(E_DENIED, "an agent cannot move a session out of its own tree");
         if (!cmd_agent_controls(h, c, sid) || (*np && !cmd_agent_controls(h, c, np))) FAIL(E_NOT_FOUND, "session not found");
     }
     if (*np) {

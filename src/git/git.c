@@ -42,14 +42,18 @@ static int run_raw(const char *cwd, const char *const *args, const char *const *
         const char *q[] = { "config", "--null", "--name-only", "--get-regexp", "^filter\\.", NULL };
         int qr = run_raw(cwd, q, NULL, &drv, 10000, false);
         bool overflow = qr != 0 && qr != 1; /* 1 = no filters configured; anything else is unknown, so refuse */
+        char drvname[8][160]; size_t drvlen[8], ndrv = 0;
         for (size_t off = 0; off < drv.n; ) {
             const char *name = drv.p + off; size_t len = strlen(name); off += len + 1;
             const char *last = strrchr(name, '.');
             if (!last) continue;
             int base = (int)(last - name);
-            bool seen = false; /* one driver has several keys; override each driver once */
-            for (size_t k = 0; k < nov; k += 4) if (!strncmp(ov[k], name, (size_t)base) && !strncmp(ov[k] + base, ".clean=", 7)) seen = true; /* whole driver name */
+            if (memchr(name, '=', (size_t)base)) { overflow = true; break; } /* not expressible as a -c key: refuse */
+            bool seen = false; /* one driver has several keys; override each driver once (exact name match) */
+            for (size_t k = 0; k < ndrv; k++) if (drvlen[k] == (size_t)base && !memcmp(drvname[k], name, (size_t)base)) seen = true;
             if (seen) continue;
+            if (ndrv == 8 || base >= 160) { overflow = true; break; }
+            memcpy(drvname[ndrv], name, (size_t)base); drvlen[ndrv++] = (size_t)base;
             if (len > 150 || nov + 4 > 32) { overflow = true; break; } /* fail closed: never run with an unneutralized filter */
             snprintf(ov[nov], 200, "%.*s.clean=cat", base, name); argv[n++] = "-c"; argv[n++] = ov[nov++];
             snprintf(ov[nov], 200, "%.*s.smudge=cat", base, name); argv[n++] = "-c"; argv[n++] = ov[nov++];

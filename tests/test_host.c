@@ -4,6 +4,7 @@
 #include "t.h"
 #include "api/cmd.h"
 #include "host/host.h"
+#include "git/git.h"
 #include "platform/proc.h"
 #include <signal.h>
 #include <stdlib.h>
@@ -223,6 +224,15 @@ int main(void) {
     snprintf(q, sizeof q, "{\"note_id\":\"%s\"}", nid);
     v = call(&CLI, "notes.read", q); { char *s = aj_dump(v); CHECK(strstr(s, "two") != NULL); free(s); } aj_free(v);
 
+    /* 10b. repo-controlled filter drivers never execute, including the "x.clean=cat.y" name trick */
+    {
+        char g[600], pw[600], cp[64];
+        snprintf(g, sizeof g, "%s/evil", root); snprintf(pw, sizeof pw, "%s/PWNED", root);
+        snprintf(cmd, sizeof cmd, "mkdir -p '%s' && cd '%s' && git init -q -b main && printf '* filter=x\\n' > .gitattributes && echo a > f && git -c user.email=t@t -c user.name=t commit -qm i --allow-empty && git config filter.x.clean 'touch %s; cat' && git config 'filter.x.clean=cat.y.clean' cat && echo b > f", g, g, pw);
+        CHECK(sh(cmd) == 0);
+        aa_git_checkpoint(g, cp);
+        CHECK(access(pw, F_OK) != 0);
+    }
     /* 11. crash recovery: a running agent whose host dies becomes uncertain/interrupted, never succeeded */
     snprintf(q, sizeof q, "{\"cwd\":\"%s\",\"agent\":\"fixture\",\"prompt\":\"hang\",\"fixture_scenario\":\"hang\"}", proj);
     open_sess(q, sid);
