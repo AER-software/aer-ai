@@ -84,6 +84,7 @@ aa_transcript *aa_host_transcript(aa_host *h, const char *sid);
 int aa_host_put(aa_host *h, aa_coll_id c, const char *id, aj *v);
 void aa_host_gc(aa_host *h);
 int aa_host_sync(aa_host *h); /* 0 when everything written so far is durable */
+int64_t aa_host_seq(const aa_host *h); /* last committed change */
 #include <sys/types.h>
 const char *aa_host_session_for_pgid(aa_host *h, pid_t pgid); /* frees values replaced since the last call; call between operations */
 int aa_host_del(aa_host *h, aa_coll_id c, const char *id);

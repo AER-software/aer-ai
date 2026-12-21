@@ -58,19 +58,28 @@ static int try_connect(const char *dir) {
     return fd;
 }
 
-static int self_exe(char *out, size_t n) {
-    const char *e = getenv("AER_AI_EXE");
-    if (e && e[0] == '/') { snprintf(out, n, "%s", e); return 0; }
+static int own_exe(char *out, size_t n) {
 #ifdef __APPLE__
     extern int _NSGetExecutablePath(char *, unsigned *);
-    unsigned sz = (unsigned)n; char tmp[PATH_MAX];
-    if (_NSGetExecutablePath(tmp, &sz) == 0 && realpath(tmp, out)) return 0;
-    return -1;
+    (void)n; unsigned sz = PATH_MAX; char tmp[PATH_MAX]; /* out must hold PATH_MAX (checked by caller) */
+    return _NSGetExecutablePath(tmp, &sz) == 0 && realpath(tmp, out) ? 0 : -1;
 #else
     ssize_t k = readlink("/proc/self/exe", out, n - 1);
     if (k <= 0) return -1;
     out[k] = 0; return 0;
 #endif
+}
+/* The host binary: AER_AI_EXE, else this program if it is aer-ai, else the aer-ai next to it
+ * (an app bundle or a package ships both side by side). Never searched in PATH or the cwd. */
+static int self_exe(char *out, size_t n) {
+    const char *e = getenv("AER_AI_EXE");
+    if (e && e[0] == '/') { snprintf(out, n, "%s", e); return 0; }
+    if (n < PATH_MAX || own_exe(out, n)) return -1;
+    char *slash = strrchr(out, '/');
+    if (!slash || !strcmp(slash + 1, "aer-ai")) return slash ? 0 : -1;
+    if ((size_t)(slash + 1 - out) + sizeof "aer-ai" > n) return -1;
+    memcpy(slash + 1, "aer-ai", sizeof "aer-ai");
+    return access(out, X_OK) ? -1 : 0;
 }
 
 aer_ai_status aer_ai_connect(const char *state_dir, unsigned flags, aer_ai_client **out) {

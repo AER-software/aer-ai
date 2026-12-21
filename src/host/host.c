@@ -895,3 +895,4 @@ const char *aa_host_session_for_pgid(aa_host *h, pid_t pgid) {
 }
 /* Nothing is acknowledged while earlier writes are not durable: retries the pending sync. */
 int aa_host_sync(aa_host *h) { return aa_journal_sync(h->j); }
+int64_t aa_host_seq(const aa_host *h) { return (int64_t)aa_journal_last_seq(h->j); }

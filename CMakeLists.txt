@@ -51,6 +51,22 @@ endif()
 
 add_executable(aer-ai src/cli/main.c)
 target_link_libraries(aer-ai PRIVATE aa_core)
+add_library(aa_ui STATIC src/ui/ui.c)
+target_link_libraries(aa_ui PUBLIC aa_core)
+
+if(APPLE AND CMAKE_C_COMPILER_ID MATCHES "Clang")
+  # Apple framework headers need clang blocks; gcc builds check the portable core only.
+  # macOS app in C: AppKit via the Objective-C runtime, CoreGraphics/CoreText drawing.
+  add_executable(aer-ai-app MACOSX_BUNDLE src/platform/apple/app_mac.c src/platform/apple/cg_canvas.c)
+  target_link_libraries(aer-ai-app PRIVATE aa_ui "-framework AppKit" "-framework CoreText" "-framework CoreGraphics" "-framework ImageIO" objc)
+  set_target_properties(aer-ai-app PROPERTIES OUTPUT_NAME "aer-ai-app"
+    MACOSX_BUNDLE_INFO_PLIST ${PROJECT_SOURCE_DIR}/packaging/macos/Info.plist.in
+    MACOSX_BUNDLE_BUNDLE_NAME "aer ai" MACOSX_BUNDLE_GUI_IDENTIFIER "dev.aer.ai" MACOSX_BUNDLE_BUNDLE_VERSION "0.1.0")
+  # the bundle ships the host binary next to the app binary (the SDK autostarts it from there)
+  add_custom_command(TARGET aer-ai-app POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:aer-ai> $<TARGET_FILE_DIR:aer-ai-app>/aer-ai)
+  add_dependencies(aer-ai-app aer-ai)
+endif()
+
 add_executable(aer-ai-fake-agent tools/fake_agent.c)
 target_link_libraries(aer-ai-fake-agent PRIVATE aa_core)
 
@@ -59,7 +75,7 @@ file(GLOB AA_TESTS CONFIGURE_DEPENDS tests/test_*.c)
 foreach(t ${AA_TESTS})
   get_filename_component(n ${t} NAME_WE)
   add_executable(${n} ${t})
-  target_link_libraries(${n} PRIVATE aa_core)
+  target_link_libraries(${n} PRIVATE aa_ui)
   add_test(NAME ${n} COMMAND ${n})
   set_tests_properties(${n} PROPERTIES ENVIRONMENT
     "AA_FAKE_AGENT=$<TARGET_FILE:aer-ai-fake-agent>;AA_CLI=$<TARGET_FILE:aer-ai>;AA_SRC=${PROJECT_SOURCE_DIR}")

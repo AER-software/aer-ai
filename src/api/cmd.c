@@ -7,6 +7,7 @@
 
 static const aa_cmd T[] = {
     { "version", NULL, NULL, "Version and API level", "", false, c_version },
+    { "changes.wait", NULL, "changes.wait", "Wait until anything changes after a sequence number (UI push)", "after:i,timeout_s:n", false, c_changes_wait },
     { "doctor", NULL, NULL, "Check setup: state, git, agents with a distinct fix for each problem", "", false, c_doctor },
     { "agents.list", NULL, "agents.list", "Agent profiles with capabilities", "probe:b,include_catalog:b", false, c_agents_list },
     { "agents.create", NULL, "agents.create", "Register a custom agent executable", "name:s*,command:s*,protocol:s=pty|acp|fixture-ndjson,args:a", true, c_agents_create },

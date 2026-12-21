@@ -27,7 +27,7 @@ bool cmd_visible(aa_host *h, const aa_caller *c, const aj *session);
 
 #define CMD(n) int n(ARGS)
 /* sessions & delegation */
-CMD(c_version); CMD(c_doctor); CMD(c_agents_list); CMD(c_agents_create); CMD(c_project_open); CMD(c_projects_list); CMD(c_clone);
+CMD(c_version); CMD(c_changes_wait); CMD(c_doctor); CMD(c_agents_list); CMD(c_agents_create); CMD(c_project_open); CMD(c_projects_list); CMD(c_clone);
 CMD(c_session_open); CMD(c_session_open_many); CMD(c_session_list); CMD(c_session_read); CMD(c_session_send);
 CMD(c_session_wait); CMD(c_session_stop); CMD(c_session_close); CMD(c_session_tag); CMD(c_session_update);
 CMD(c_whoami); CMD(c_children); CMD(c_report_to_parent); CMD(c_submit_result); CMD(c_set_parent);

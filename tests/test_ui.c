@@ -1,0 +1,138 @@
+/* Portable UI core against a real host: theme contrast floors (aer design system), then pointer and
+ * key input driving real commands (allow an approval by clicking it, answer a question by number,
+ * start a session from the New view), checked through the host's own state. */
+#include "t.h"
+#include "ui/ui.h"
+#include "aer_ai/aer_ai.h"
+#include <limits.h>
+#include <stdlib.h>
+#include <unistd.h>
+
+/* recording canvas: 7 px per byte, remembers where each label was drawn */
+typedef struct { char s[128]; double x, y; } rec;
+static rec R[4096]; static int nR;
+static void f_fill(void *c, double x, double y, double w, double h, double r, aa_rgba k) { (void)c; (void)x; (void)y; (void)w; (void)h; (void)r; (void)k; }
+static void f_stroke(void *c, double x, double y, double w, double h, double r, double lw, aa_rgba k) { (void)c; (void)x; (void)y; (void)w; (void)h; (void)r; (void)lw; (void)k; }
+static void f_seg(void *c, double a, double b, double d, double e, double lw, aa_rgba k) { (void)c; (void)a; (void)b; (void)d; (void)e; (void)lw; (void)k; }
+static double f_text(void *c, double x, double y, const char *s, size_t n, int font, aa_rgba k) {
+    (void)c; (void)font; (void)k;
+    if (nR < 4096) { snprintf(R[nR].s, sizeof R[nR].s, "%.*s", (int)(n < 127 ? n : 127), s); R[nR].x = x; R[nR].y = y; nR++; }
+    return 7.0 * (double)n;
+}
+static double f_measure(void *c, const char *s, size_t n, int font) { (void)c; (void)s; (void)font; return 7.0 * (double)n; }
+static void f_clip(void *c, double x, double y, double w, double h) { (void)c; (void)x; (void)y; (void)w; (void)h; }
+static void f_unclip(void *c) { (void)c; }
+static aa_canvas CV = { NULL, f_fill, f_stroke, f_seg, f_text, f_measure, f_clip, f_unclip, 13, 12, 18 };
+
+static void draw(aa_ui *u, double w, double h) { nR = 0; aa_ui_draw(u, &CV, w, h); }
+static const rec *find(const char *prefix) { for (int i = nR - 1; i >= 0; i--) if (!strncmp(R[i].s, prefix, strlen(prefix))) return &R[i]; return NULL; }
+static bool click(aa_ui *u, const char *label) {
+    const rec *r = find(label);
+    if (!r) { fprintf(stderr, "  no '%s' on screen\n", label); return false; }
+    double x = r->x + 3, y = r->y - 4;
+    aa_ui_pointer(u, AA_PTR_DOWN, x, y);
+    aa_ui_pointer(u, AA_PTR_UP, x, y);
+    return true;
+}
+static aer_ai_client *cl;
+static char out_state[64];
+static const char *state_of(const char *sid) {
+    char a[200], *o = NULL; snprintf(a, sizeof a, "{\"session_id\":\"%s\"}", sid);
+    out_state[0] = 0;
+    if (aer_ai_call(cl, "session.read", a, 10, &o) == AER_AI_OK && o) {
+        const char *p = strstr(o, "\"state\":\"");
+        if (p) { p += 9; size_t n = strcspn(p, "\""); snprintf(out_state, sizeof out_state, "%.*s", (int)n, p); }
+    }
+    aer_ai_free(o);
+    return out_state;
+}
+static bool wait_state(const char *sid, const char *want) {
+    for (int i = 0; i < 300; i++) { if (!strcmp(state_of(sid), want)) return true; usleep(20000); }
+    fprintf(stderr, "  %s: state %s, wanted %s\n", sid, out_state, want);
+    return false;
+}
+static void open_sess(const char *cwd, const char *title, const char *scen, const char *args, char *sid) {
+    char a[1200], *o = NULL;
+    snprintf(a, sizeof a, "{\"agent\":\"fixture\",\"cwd\":\"%s\",\"title\":\"%s\",\"prompt\":\"go\",\"mode\":\"ask\",\"fixture_scenario\":\"%s\"%s}", cwd, title, scen, args);
+    CHECK(aer_ai_call(cl, "session.open", a, 10, &o) == AER_AI_OK);
+    const char *p = o ? strstr(o, "\"id\":\"") : NULL;
+    snprintf(sid, 48, "%.*s", p ? (int)strcspn(p + 6, "\"") : 0, p ? p + 6 : "");
+    aer_ai_free(o);
+}
+
+int main(void) {
+    /* 1. design-system contrast floors, both themes */
+    for (int d = 0; d < 2; d++) {
+        aa_theme t; aa_theme_init(&t, d);
+        CHECK(aa_contrast(t.text, t.bg) >= 7.0);
+        CHECK(aa_contrast(t.text, t.surface) >= 7.0);
+        CHECK(aa_contrast(t.muted, t.bg) >= 4.5);
+        CHECK(aa_contrast(t.muted, t.surface) >= 4.5);
+        CHECK(aa_contrast(t.accent_text, t.accent) >= 4.5);
+        CHECK(aa_contrast(t.green, t.bg) >= 4.5);
+        CHECK(aa_contrast(t.red, t.bg) >= 4.5);
+    }
+    const char *cli = getenv("AA_CLI"), *fa = getenv("AA_FAKE_AGENT");
+    if (!cli || !fa) { fprintf(stderr, "AA_CLI/AA_FAKE_AGENT not set\n"); return 1; }
+    char tmpl[] = "/tmp/aa_ui_XXXXXX", rbuf[PATH_MAX], *root = realpath(mkdtemp(tmpl), rbuf), st[300], proj[300], cmd[900];
+    snprintf(st, sizeof st, "%s/state", root); snprintf(proj, sizeof proj, "%s/proj", root);
+    setenv("AER_AI_EXE", cli, 1); setenv("AER_AI_NO_FSYNC", "1", 1);
+    snprintf(cmd, sizeof cmd, "mkdir -p '%s' && cd '%s' && git init -q && echo x > a && git add a && git -c user.email=t@t -c user.name=t commit -qm i", proj, proj);
+    CHECK(system(cmd) == 0);
+
+    /* 2. empty state, both layouts */
+    aa_ui *u = aa_ui_new(st, true, false, false);
+    CHECK(u != NULL && aa_ui_connected(u));
+    draw(u, 1100, 720); CHECK(find("No sessions yet") != NULL);
+    aa_ui_set_compact(u, true); draw(u, 390, 844); CHECK(find("No sessions yet") != NULL);
+    aa_ui_set_compact(u, false);
+    CHECK(aer_ai_connect(st, 0, &cl) == AER_AI_OK);
+
+    /* 3. approval: clicking Allow once resolves it and the turn finishes */
+    char s1[48], s2[48];
+    open_sess(proj, "Run it", "exec", ",\"fixture_args\":[\"--exec\",\"true\"]", s1);
+    CHECK(wait_state(s1, "waiting_approval"));
+    aa_ui_refresh(u); draw(u, 1100, 720);
+    CHECK(find("Run it") != NULL);
+    CHECK(find("Wants to exec") != NULL);
+    char desc[512]; aa_ui_describe(u, desc, sizeof desc);
+    CHECK(strstr(desc, "Approval needed") != NULL);
+    CHECK(click(u, "Allow once"));
+    CHECK(wait_state(s1, "succeeded"));
+
+    /* 4. question: number key answers with that choice */
+    open_sess(proj, "Choose", "ask", "", s2);
+    CHECK(wait_state(s2, "waiting_reply"));
+    aa_ui_refresh(u); draw(u, 1100, 720);
+    CHECK(click(u, "Choose")); draw(u, 1100, 720);
+    CHECK(find("1  ") != NULL);
+    CHECK(aa_ui_text(u, "1"));
+    CHECK(wait_state(s2, "succeeded"));
+
+    /* 5. New view: type a task, Return opens a session in the selected project */
+    CHECK(click(u, "+")); draw(u, 1100, 720);
+    CHECK(find("New session") != NULL);
+    CHECK(find(proj) != NULL);
+    CHECK(click(u, "fixture")); draw(u, 1100, 720);
+    aa_ui_text(u, "héllo wörld"); aa_ui_key(u, AA_KEY_BACKSPACE, 0); aa_ui_text(u, "d");
+    aa_ui_key(u, AA_KEY_ENTER, 0);
+    draw(u, 1100, 720);
+    CHECK(find("héllo wörld") != NULL); /* UTF-8 backspace removed one code point */
+    aa_ui_describe(u, desc, sizeof desc);
+    CHECK(strstr(desc, "3 sessions") != NULL);
+
+    /* 6. keyboard approve (cmd+Return) */
+    char s3[48];
+    open_sess(proj, "Again", "exec", ",\"fixture_args\":[\"--exec\",\"true\"]", s3);
+    CHECK(wait_state(s3, "waiting_approval"));
+    aa_ui_refresh(u); draw(u, 1100, 720);
+    CHECK(click(u, "Again")); draw(u, 1100, 720);
+    CHECK(aa_ui_key(u, AA_KEY_ENTER, AA_MOD_CMD));
+    CHECK(wait_state(s3, "succeeded"));
+
+    aa_ui_free(u);
+    char *o = NULL; aer_ai_call(cl, "host.stop", "{}", 10, &o); aer_ai_free(o);
+    aer_ai_disconnect(cl);
+    snprintf(cmd, sizeof cmd, "rm -rf '%s'", root); (void)system(cmd);
+    return T_DONE();
+}

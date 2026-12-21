@@ -997,3 +997,12 @@ CMD(c_host_stop) {
     jw_kbool(w, "stopping", true);
     return 0;
 }
+/* Long-poll for UIs: returns at once if anything committed after `after`, else waits (deferred
+ * reply in the server loop). No client needs a periodic timer. */
+CMD(c_changes_wait) {
+    (void)c; (void)err;
+    int64_t seq = aa_host_seq(h), after = (int64_t)aj_num(a, "after", -1);
+    if (after >= 0 && seq <= after && aj_num(a, "_deadline", 0) > (double)aa_host_now(h)) return AA_RC_PENDING;
+    jw_kint(w, "seq", seq);
+    return 0;
+}

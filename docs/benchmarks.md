@@ -84,3 +84,10 @@ Timer overhead: below clock resolution (0 ns at the reported precision).
 - Decision: **keep**. Statistics: quick-profile medians only (5 reps); the pre-registered
   30-block randomized protocol of §6 has not been run, so these are engineering measurements, not
   confirmatory results.
+
+### OPT-4 · Cache agent version probes
+- Measured directly: version probe 8.7 ms (fixture), 57.5 ms (Claude Code 2.1.353) per spawn.
+- B05 with the fixture: no change beyond noise (quick profile: 8 sessions 910 ms vs 981 ms;
+  1 session and 32 sessions moved in opposite directions) → below this benchmark's floor.
+- Kept because the Claude/Codex saving is a direct, repeatable 57 ms per spawn and the change is
+  small; cache keyed by binary identity (dev, inode, size, mtime, ctime), flushed by doctor.
