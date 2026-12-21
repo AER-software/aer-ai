@@ -9,7 +9,7 @@ All authored executable code is C17 (about 8.8k lines in `src/` at cfa315d). The
 ┌──────────────────────── host (one per user) ────────────────────────┐   UIs: src/ui (portable C)
 │ host.c   session lifecycle, adapters, decisions, scheduler tick    │◄── macOS  apple/app_mac.c  (AppKit via objc_msgSend)
 │ store/journal.c  event-sourced journal + group commit + snapshots  │◄── iOS/iPadOS apple/app_ios.c (UIKit via objc_msgSend)
-│ api/cmd*.c  one validated command table (85 commands)             │◄── Linux  linux/app_wayland.c (xdg-shell, wl_shm)
+│ api/cmd*.c  one validated command table (84 commands)             │◄── Linux  linux/app_wayland.c (xdg-shell, wl_shm)
 │ policy/decision.c  approval state machine, canonical request text  │◄── CLI    cli/main.c
 │ git/git.c  checkpoints (async), diff, guarded revert, hardening    │◄── SDK    include/aer_ai/aer_ai.h (local + remote)
 │ sched/  cron + TZif + natural language, ready queue with aging     │◄── MCP    mcp/mcp.c (36 diri_* tools over stdio)
