@@ -215,6 +215,18 @@ static bool host_ok(const req_t *r) {
     bool loop = !strncmp(g_addr, "127.", 4) || !strncmp(g_addr, "[::1]", 5);
     return loop && vl == strlen(lh) && !memcmp(v, lh, vl);
 }
+/* Browsers send Sec-Fetch-Site and Origin on form posts; when present they must name this origin. */
+static bool same_origin(const req_t *r) {
+    size_t vl; const char *v = hdr(r->head, r->hn, "Sec-Fetch-Site", &vl);
+    if (v && !(vl == 11 && !strncasecmp(v, "same-origin", 11)) && !(vl == 4 && !strncasecmp(v, "none", 4))) return false;
+    v = hdr(r->head, r->hn, "Origin", &vl);
+    if (!v) return true;
+    char o[200]; snprintf(o, sizeof o, "http://%s", g_addr);
+    if (vl == strlen(o) && !memcmp(v, o, vl)) return true;
+    const char *port = strrchr(g_addr, ':');
+    snprintf(o, sizeof o, "http://localhost%s", port ? port : "");
+    return (!strncmp(g_addr, "127.", 4) || !strncmp(g_addr, "[::1]", 5)) && vl == strlen(o) && !memcmp(v, o, vl);
+}
 static void url_decode(const char *s, size_t n, char *out, size_t on) {
     size_t k = 0;
     for (size_t i = 0; i < n && k + 1 < on; i++) {
@@ -432,8 +444,9 @@ int aa_remote_handle(aa_host *h, const char *raw, size_t n, aa_buf *resp, aa_rem
         aa_http_json(resp, 200, out, (size_t)k);
         return 0;
     }
+    bool api = !strncmp(r.path, "/api/", 5);
     size_t al; const char *auth = hdr(r.head, r.hn, "Authorization", &al), *tok = NULL; size_t tn = 0;
-    if (auth && al > 7 && !strncasecmp(auth, "Bearer ", 7)) { tok = auth + 7; tn = al - 7; }
+    if (api) { if (auth && al > 7 && !strncasecmp(auth, "Bearer ", 7)) { tok = auth + 7; tn = al - 7; } } /* the API never accepts the browser cookie */
     else {
         const char *ck = hdr(r.head, r.hn, "Cookie", &al);
         for (const char *p = ck; p && p < ck + al; ) {
@@ -445,7 +458,6 @@ int aa_remote_handle(aa_host *h, const char *raw, size_t n, aa_buf *resp, aa_rem
     }
     const char *did = NULL;
     const aj *dev = tok ? device_for(h, tok, tn, &did) : NULL;
-    bool api = !strncmp(r.path, "/api/", 5);
     aa_caller c = { .kind = api ? "mobile" : "web", .client_id = did, .principal = "local-user", .org = "" };
     if (!strcmp(r.path, "/api/call") && post) {
         if (!dev) { json_err(resp, 401, "permission_denied", "pair this device first"); return 0; }
@@ -471,7 +483,8 @@ int aa_remote_handle(aa_host *h, const char *raw, size_t n, aa_buf *resp, aa_rem
     }
     if (api) { json_err(resp, 404, "not_found", "unknown endpoint"); return 0; }
 
-    /* web companion */
+    /* web companion: state-changing requests must come from our own pages */
+    if (post && !same_origin(&r)) { respond(resp, 403, "text/plain", NULL, "cross-site request refused", 26); return 0; }
     aa_buf b = {0};
     if (!strcmp(r.path, "/pair") && post) {
         char code[32], name[64], tk[80], id[40] = { 0 }, why[160];

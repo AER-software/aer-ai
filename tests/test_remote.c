@@ -37,6 +37,21 @@ static int http(const char *method, const char *path, const char *host, const ch
     int st = 0; sscanf(resp, "HTTP/1.1 %d", &st);
     return st;
 }
+static int conn(void) {
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    struct sockaddr_in a = { .sin_family = AF_INET, .sin_port = htons((uint16_t)PORT) };
+    inet_pton(AF_INET, "127.0.0.1", &a.sin_addr);
+    if (connect(fd, (struct sockaddr *)&a, sizeof a)) { close(fd); return -1; }
+    return fd;
+}
+static int raw(const char *req) { /* sends a hand-written request, returns status */
+    int fd = conn(); if (fd < 0) return -1;
+    if (write(fd, req, strlen(req)) < 0) { close(fd); return -1; }
+    size_t k = 0; ssize_t r;
+    while (k < sizeof resp - 1 && (r = read(fd, resp + k, sizeof resp - 1 - k)) > 0) k += (size_t)r;
+    resp[k] = 0; close(fd);
+    int st = 0; sscanf(resp, "HTTP/1.1 %d", &st); return st;
+}
 static const char *body_of(void) { const char *b = strstr(resp, "\r\n\r\n"); return b ? b + 4 : ""; }
 static void jfield(const char *key, char *out, size_t n) {
     char k[64]; snprintf(k, sizeof k, "\"%s\":\"", key);
@@ -133,6 +148,23 @@ int main(void) {
     CHECK(http("POST", "/act", NULL, NULL, ck, "application/x-www-form-urlencoded", act) == 403); /* CSRF */
     snprintf(act, sizeof act, "t=%s&id=%s&rev=1&a=allow", t, id);
     CHECK(http("POST", "/act", NULL, NULL, ck, "application/x-www-form-urlencoded", act) == 303);
+    { /* the browser cookie never authenticates the API; cross-site form posts are refused */
+        char rq[1200];
+        snprintf(rq, sizeof rq, "POST /api/call HTTP/1.1\r\nHost: 127.0.0.1:%d\r\nCookie: aad=%s\r\nContent-Type: text/plain\r\nContent-Length: 22\r\n\r\n{\"cmd\":\"session.list\"}", PORT, ck);
+        CHECK(raw(rq) == 401);
+        snprintf(rq, sizeof rq, "POST /act HTTP/1.1\r\nHost: 127.0.0.1:%d\r\nCookie: aad=%s\r\nOrigin: http://evil.example\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: %zu\r\n\r\n%s", PORT, ck, strlen(act), act);
+        CHECK(raw(rq) == 403);
+        snprintf(rq, sizeof rq, "POST /act HTTP/1.1\r\nHost: 127.0.0.1:%d\r\nCookie: aad=%s\r\nSec-Fetch-Site: cross-site\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: %zu\r\n\r\n%s", PORT, ck, strlen(act), act);
+        CHECK(raw(rq) == 403);
+        snprintf(rq, sizeof rq, "POST /act HTTP/1.1\r\nHost: 127.0.0.1:%d\r\nCookie: aad=%s\r\nOrigin: http://127.0.0.1:%d\r\nSec-Fetch-Site: same-origin\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: 5\r\n\r\na=bad", PORT, ck, PORT);
+        CHECK(raw(rq) == 403); /* passes the origin check, then fails the form token */
+    }
+    { /* 60 idle remote connections cannot take local client slots */
+        int idle[60]; for (int i = 0; i < 60; i++) idle[i] = conn();
+        usleep(100000);
+        CHECK(run("list") == 0);
+        for (int i = 0; i < 60; i++) if (idle[i] >= 0) close(idle[i]);
+    }
     bool done = false;
     for (int i = 0; i < 200 && !done; i++) { CHECK(run("list") == 0); done = strstr(out, "succeeded") != NULL; if (!done) usleep(20000); }
     CHECK(done);

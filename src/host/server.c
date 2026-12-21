@@ -34,7 +34,8 @@
 
 typedef struct { int fd; aa_buf in, out; char kind[16]; bool closing; char pinned[48];
                  bool http, got, drain; int64_t since; } client; /* http: one request, reply, close after flush */
-#define HTTP_HEADER_MS 30000
+#define HTTP_HEADER_MS 10000
+#define MAX_HTTP 32 /* remote connections have their own pool: they can never take local client slots */
 
 /* peer process -> agent session pin (same-uid agents cannot pose as the user by omitting their token) */
 static pid_t parent_of(pid_t p) {
@@ -187,10 +188,10 @@ int aa_host_serve(aa_host *h, const char *dir, int idle_exit_ms, int tcp) {
     char pidp[PATH_MAX]; snprintf(pidp, sizeof pidp, "%s/host.pid", dir);
     FILE *pf = fopen(pidp, "w"); if (pf) { fprintf(pf, "%ld\n", (long)getpid()); fclose(pf); }
 
-    client cl[MAX_CLIENTS]; int ncl = 0;
+    client cl[MAX_CLIENTS + MAX_HTTP]; int ncl = 0, nhttp = 0, nlocal = 0;
     static pending pq[MAX_PENDING]; int npq = 0;
     int64_t idle_since = aa_mono_ms();
-    struct pollfd fds[2 + MAX_CLIENTS + 1024];
+    struct pollfd fds[2 + MAX_CLIENTS + MAX_HTTP + 1024];
     while (!g_stop) {
         int n = 0;
         fds[n++] = (struct pollfd){ ls, POLLIN, 0 };
@@ -225,7 +226,7 @@ int aa_host_serve(aa_host *h, const char *dir, int idle_exit_ms, int tcp) {
                 int fd = accept(ls, NULL, NULL);
                 if (fd < 0) break;
                 uid_t euid; gid_t egid;
-                if (getpeereid(fd, &euid, &egid) || euid != getuid() || ncl >= MAX_CLIENTS) { close(fd); continue; }
+                if (getpeereid(fd, &euid, &egid) || euid != getuid() || nlocal >= MAX_CLIENTS) { close(fd); continue; }
                 fcntl(fd, F_SETFD, FD_CLOEXEC); aa_set_nonblock(fd);
 #ifdef SO_NOSIGPIPE
                 int one = 1; setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof one);
@@ -234,19 +235,19 @@ int aa_host_serve(aa_host *h, const char *dir, int idle_exit_ms, int tcp) {
                 pid_t pp = peer_pid(fd);
                 const char *ps = pp > 0 ? agent_of_peer(h, pp) : NULL;
                 if (ps) snprintf(cl[ncl].pinned, sizeof cl[ncl].pinned, "%s", ps);
-                ncl++;
+                ncl++; nlocal++;
             }
         }
         if (fds[1].revents & POLLIN) {
             for (;;) { /* device connections: authenticated per request by device token (remote.c) */
                 int fd = accept(tcp, NULL, NULL);
                 if (fd < 0) break;
-                if (ncl >= MAX_CLIENTS) { close(fd); continue; }
+                if (nhttp >= MAX_HTTP) { close(fd); continue; }
                 fcntl(fd, F_SETFD, FD_CLOEXEC); aa_set_nonblock(fd);
 #ifdef SO_NOSIGPIPE
                 int one = 1; setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof one);
 #endif
-                cl[ncl++] = (client){ .fd = fd, .http = true, .since = aa_mono_ms() };
+                cl[ncl++] = (client){ .fd = fd, .http = true, .since = aa_mono_ms() }; nhttp++;
             }
         }
         for (int i = 0; i < polled; i++) {
@@ -315,6 +316,7 @@ int aa_host_serve(aa_host *h, const char *dir, int idle_exit_ms, int tcp) {
             if (!cl[i].closing || cl[i].out.n) { if (!cl[i].closing) continue; }
             /* a closing client's leftover output is dropped: it disconnected */
             close(cl[i].fd); aa_buf_free(&cl[i].in); aa_buf_free(&cl[i].out);
+            if (cl[i].http) nhttp--; else nlocal--;
             cl[i] = cl[--ncl]; i--;
         }
     }
