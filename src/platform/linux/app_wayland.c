@@ -17,6 +17,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/timerfd.h>
 #include <unistd.h>
 
 typedef struct {
@@ -28,6 +29,7 @@ typedef struct {
     int w, h, scale; bool configured, dirty, closed, maximized;
     double px, py; uint32_t ptr_serial;
     aa_ui *ui; aa_sw *sw; int wake_r, wake_w;
+    int rep_fd, rep_rate, rep_delay; uint32_t rep_key; /* key repeat: compositor rate (Hz) and delay (ms) */
 } app;
 
 /* ---- shm buffers: one per frame, released by the compositor ---- */
@@ -122,6 +124,7 @@ static void p_discrete(void *d, struct wl_pointer *p, uint32_t ax, int32_t v) { 
 static const struct wl_pointer_listener ptr_l = { p_enter, p_leave, p_motion, p_button, p_axis, p_frame, p_src, p_stop, p_discrete, NULL, NULL };
 
 /* ---- keyboard ---- */
+static void arm_repeat(app *a, uint32_t key, bool on);
 static void k_keymap(void *d, struct wl_keyboard *k, uint32_t fmt, int fd, uint32_t size) {
     (void)k; app *a = d;
     if (fmt != WL_KEYBOARD_KEYMAP_FORMAT_XKB_V1) { close(fd); return; }
@@ -135,11 +138,27 @@ static void k_keymap(void *d, struct wl_keyboard *k, uint32_t fmt, int fd, uint3
     a->km = km; a->xst = xkb_state_new(km);
 }
 static void k_enter(void *d, struct wl_keyboard *k, uint32_t s, struct wl_surface *sf, struct wl_array *keys) { (void)d; (void)k; (void)s; (void)sf; (void)keys; }
-static void k_leave(void *d, struct wl_keyboard *k, uint32_t s, struct wl_surface *sf) { (void)d; (void)k; (void)s; (void)sf; }
-/* shortcut: no key repeat and no clipboard paste yet; add wl_keyboard repeat_info and wl_data_device */
+static void k_leave(void *d, struct wl_keyboard *k, uint32_t s, struct wl_surface *sf) { (void)k; (void)s; (void)sf; arm_repeat(d, 0, false); }
+/* shortcut: no clipboard paste yet; add wl_data_device when needed */
+static void arm_repeat(app *a, uint32_t key, bool on) {
+    struct itimerspec it = { 0 };
+    if (on && a->rep_rate > 0) {
+        it.it_value.tv_sec = a->rep_delay / 1000; it.it_value.tv_nsec = (long)(a->rep_delay % 1000) * 1000000L;
+        it.it_interval.tv_nsec = 1000000000L / a->rep_rate;
+        if (a->rep_rate == 1) { it.it_interval.tv_sec = 1; it.it_interval.tv_nsec = 0; }
+    }
+    a->rep_key = on ? key : 0;
+    timerfd_settime(a->rep_fd, 0, &it, NULL);
+}
+static void key_press(app *a, uint32_t key);
 static void k_key(void *d, struct wl_keyboard *k, uint32_t serial, uint32_t t, uint32_t key, uint32_t state) {
     (void)k; (void)serial; (void)t; app *a = d;
-    if (!a->xst || state != WL_KEYBOARD_KEY_STATE_PRESSED) return;
+    if (!a->xst) return;
+    if (state != WL_KEYBOARD_KEY_STATE_PRESSED) { if (key == a->rep_key) arm_repeat(a, 0, false); return; }
+    key_press(a, key);
+    if (a->km && xkb_keymap_key_repeats(a->km, key + 8)) arm_repeat(a, key, true);
+}
+static void key_press(app *a, uint32_t key) {
     xkb_keycode_t kc = key + 8;
     xkb_keysym_t sym = xkb_state_key_get_one_sym(a->xst, kc);
     int mods = (xkb_state_mod_name_is_active(a->xst, XKB_MOD_NAME_SHIFT, XKB_STATE_MODS_EFFECTIVE) > 0 ? AA_MOD_SHIFT : 0) |
@@ -157,7 +176,7 @@ static void k_key(void *d, struct wl_keyboard *k, uint32_t serial, uint32_t t, u
 static void k_mods(void *d, struct wl_keyboard *k, uint32_t s, uint32_t dep, uint32_t lat, uint32_t lock, uint32_t grp) {
     (void)k; (void)s; app *a = d; if (a->xst) xkb_state_update_mask(a->xst, dep, lat, lock, 0, 0, grp);
 }
-static void k_repeat(void *d, struct wl_keyboard *k, int32_t r, int32_t dl) { (void)d; (void)k; (void)r; (void)dl; }
+static void k_repeat(void *d, struct wl_keyboard *k, int32_t r, int32_t dl) { (void)k; app *a = d; a->rep_rate = r > 0 && r <= 100 ? r : 0; a->rep_delay = dl >= 0 && dl <= 5000 ? dl : 600; }
 static const struct wl_keyboard_listener kbd_l = { k_keymap, k_enter, k_leave, k_key, k_mods, k_repeat };
 
 static void seat_caps(void *d, struct wl_seat *s, uint32_t caps) {
@@ -206,7 +225,9 @@ int main(int argc, char **argv) {
         return r ? 1 : 0;
     }
 
-    app a = { .w = 1100, .h = 720, .scale = 1 };
+    app a = { .w = 1100, .h = 720, .scale = 1, .rep_rate = 25, .rep_delay = 600 };
+    a.rep_fd = timerfd_create(CLOCK_MONOTONIC, TFD_CLOEXEC | TFD_NONBLOCK);
+    if (a.rep_fd < 0) return 1;
     const char *sc = getenv("AER_AI_SCALE"); if (sc && atoi(sc) > 0 && atoi(sc) <= 4) a.scale = atoi(sc); /* shortcut: no wl_output scale tracking yet */
     g_app = &a;
     a.dpy = wl_display_connect(NULL);
@@ -242,10 +263,11 @@ int main(int argc, char **argv) {
         if (a.dirty) draw(&a);
         while (wl_display_prepare_read(a.dpy) != 0) wl_display_dispatch_pending(a.dpy);
         wl_display_flush(a.dpy);
-        struct pollfd fds[2] = { { wl_display_get_fd(a.dpy), POLLIN, 0 }, { a.wake_r, POLLIN, 0 } };
-        if (poll(fds, 2, -1) < 0 && errno != EINTR) { wl_display_cancel_read(a.dpy); break; }
+        struct pollfd fds[3] = { { wl_display_get_fd(a.dpy), POLLIN, 0 }, { a.wake_r, POLLIN, 0 }, { a.rep_fd, POLLIN, 0 } };
+        if (poll(fds, 3, -1) < 0 && errno != EINTR) { wl_display_cancel_read(a.dpy); break; }
         if (fds[0].revents & POLLIN) { if (wl_display_read_events(a.dpy) < 0) break; } else wl_display_cancel_read(a.dpy);
         if (wl_display_dispatch_pending(a.dpy) < 0) break;
+        if (fds[2].revents & POLLIN) { uint64_t n; if (read(a.rep_fd, &n, sizeof n) == (ssize_t)sizeof n && a.rep_key) key_press(&a, a.rep_key); }
         if (fds[1].revents & POLLIN) { char b[64]; while (read(a.wake_r, b, sizeof b) > 0) {} aa_ui_refresh(a.ui); a.dirty = true; }
     }
     watch.stop = 1;
