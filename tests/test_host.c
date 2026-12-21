@@ -421,6 +421,21 @@ int main(void) {
         CHECK(system(cmd) == 0);
         snprintf(cmd, sizeof cmd, "grep -q changed '%s/t.txt'", wr); CHECK(system(cmd) == 0); /* source untouched */
     }
+    { /* F068 editor handoff: known editors only, inside the session folder, people only */
+        char es[48];
+        snprintf(q, sizeof q, "{\"cwd\":\"%s\",\"agent\":\"fixture\",\"title\":\"ed\"}", root); open_sess(q, es);
+        snprintf(cmd, sizeof cmd, "echo hi > '%s/ed.txt'", root); CHECK(system(cmd) == 0);
+        snprintf(q, sizeof q, "{\"session_id\":\"%s\",\"path\":\"ed.txt\",\"line\":7,\"reveal\":true,\"dry_run\":true}", es);
+        aj *r = call(&CLI, "open.editor", q);
+        CHECK(ok(r) && aj_get(r, "argv") && aj_get(r, "argv")->len >= 2); aj_free(r);
+        snprintf(q, sizeof q, "{\"session_id\":\"%s\",\"path\":\"../../../etc/hosts\",\"dry_run\":true,\"reveal\":true}", es);
+        r = call(&CLI, "open.editor", q); CHECK_STR(errcode(r), "permission_denied"); aj_free(r);
+        snprintf(q, sizeof q, "{\"session_id\":\"%s\",\"path\":\"ed.txt\",\"editor\":\"sh -c id\",\"dry_run\":true}", es);
+        r = call(&CLI, "open.editor", q); CHECK_STR(errcode(r), "invalid_argument"); aj_free(r);
+        aa_caller ag6 = { "agent", "agent", es, "local-user", "" };
+        snprintf(q, sizeof q, "{\"session_id\":\"%s\",\"path\":\"ed.txt\",\"reveal\":true,\"dry_run\":true}", es);
+        r = call(&ag6, "open.editor", q); CHECK_STR(errcode(r), "permission_denied"); aj_free(r);
+    }
     /* 9. all 36 Diri-compatible MCP names exist and have schemas */
     static const char *diri[] = { "diri_close_session","diri_connect_source","diri_create_route","diri_delete_route","diri_delete_schedule","diri_events_log","diri_events_replay","diri_events_reply","diri_list_children","diri_list_event_sources","diri_list_hosts","diri_list_route_runs","diri_list_routes","diri_list_schedules","diri_list_sessions","diri_notes_append","diri_notes_create","diri_notes_delete_block","diri_notes_list","diri_notes_read","diri_notes_replace","diri_notes_update_block","diri_open_browser","diri_open_session","diri_open_sessions","diri_read_session","diri_report_to_parent","diri_schedule_agent","diri_send_message","diri_set_parent","diri_split_pane","diri_submit_result","diri_tag_agent","diri_update_route","diri_wait_for_session","diri_whoami" };
     int found = 0;

@@ -817,3 +817,29 @@ void *aa_ui_watch_main(void *arg) {
     aer_ai_disconnect(c);
     return NULL;
 }
+
+/* F068 direct links: navigation only. Known shapes are routed; anything else is refused with a
+ * status line and changes nothing (a link can never run a command or change a setting). */
+bool aa_ui_open_link(aa_ui *u, const char *link) {
+    if (!link) return false;
+    if (!strncmp(link, "aerai://pair?", 13)) return aa_ui_pair_link(u, link);
+    static const char pre[] = "aerai://session/";
+    if (!strncmp(link, pre, sizeof pre - 1)) {
+        const char *id = link + sizeof pre - 1; size_t L = strcspn(id, "?#");
+        bool okid = L > 0 && L < sizeof u->sel;
+        for (size_t i = 0; okid && i < L; i++) okid = isalnum((unsigned char)id[i]) || id[i] == '_' || id[i] == '-';
+        if (okid) {
+            char sid[sizeof u->sel]; memcpy(sid, id, L); sid[L] = 0;
+            aa_ui_refresh(u);
+            for (int i = 0; i < u->nss; i++) if (!strcmp(u->ss[i].id, sid)) {
+                cpy(u->sel, sizeof u->sel, sid); u->view = V_WORK; u->detail = true; u->tr_scroll = 0;
+                aa_ui_refresh(u);
+                return true;
+            }
+            snprintf(u->status, sizeof u->status, "That link points to a session this account cannot see.");
+            return false;
+        }
+    }
+    snprintf(u->status, sizeof u->status, "Ignored a link aer ai does not know.");
+    return false;
+}

@@ -66,7 +66,7 @@ F064,"05 Projects, worktrees and delivery",pending,,,,,not implemented yet
 F065,"05 Projects, worktrees and delivery",pending,,,,,not implemented yet
 F066,"05 Projects, worktrees and delivery",pending,,,,,not implemented yet
 F067,"05 Projects, worktrees and delivery",pending,,,,,not implemented yet
-F068,"05 Projects, worktrees and delivery",pending,,,,,not implemented yet
+F068,"05 Projects, worktrees and delivery",partial,"macOS arm64 (clang+ASan, gcc-14); iOS sim build","test_host#F068, test_ui#F068","tests/test_host.c, tests/test_ui.c",(this commit),"open.editor (code/cursor/windsurf/zed/subl/idea/fleet/xed at file:line, resolved on trusted PATH, never a request-named command; reveal in Finder/xdg-open; inside session folder; people only); aerai://session/<id> links navigate only, unknown/unseen refused (iOS openURL). Missing: macOS URL-scheme registration, project/workspace/diff/task links"
 F069,"06 Notes, editing, previews and interaction",partial,macOS arm64; Linux aarch64 (container),test_host#10,tests/ ; docs/screens,cfa315d,notes create/read/list/append/blocks with ids; Markdown import/export UI missing
 F070,"06 Notes, editing, previews and interaction",pending,,,,,not implemented yet
 F071,"06 Notes, editing, previews and interaction",partial,macOS arm64; Linux aarch64 (container),test_host#10,tests/ ; docs/screens,cfa315d,agents list/read/create/append/update/replace/delete blocks via MCP

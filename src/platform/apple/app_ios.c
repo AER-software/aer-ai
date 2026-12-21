@@ -202,7 +202,7 @@ static BOOL open_url(id self, SEL _c, id app, id url, id opts) {
     (void)self; (void)_c; (void)app; (void)opts;
     id str = MSG(id (*)(id, SEL), url, S("absoluteString"));
     const char *u = str ? MSG(const char *(*)(id, SEL), str, S("UTF8String")) : NULL;
-    if (!u || !aa_ui_pair_link(g_ui, u)) return NO;
+    if (!u || !aa_ui_open_link(g_ui, u)) return NO;
     MSG(void (*)(id, SEL), g_view, S("setNeedsDisplay"));
     return YES;
 }

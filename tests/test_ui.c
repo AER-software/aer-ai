@@ -156,6 +156,17 @@ int main(void) {
         bool left = false; for (int i = 0; i < 300 && !left; i++) { left = strcmp(state_of(s4), "waiting_approval") != 0; usleep(20000); }
         CHECK(left);
     }
+    { /* F068 direct links navigate only; unknown or unseen targets change nothing */
+        char s5[48]; open_sess(proj, "Linked", "echo", "", s5);
+        aa_ui_refresh(u);
+        char lk[128]; snprintf(lk, sizeof lk, "aerai://session/%s", s5);
+        CHECK(aa_ui_open_link(u, lk)); draw(u, 1100, 720);
+        CHECK(find("Linked") != NULL);
+        CHECK(!aa_ui_open_link(u, "aerai://session/s_doesnotexist"));
+        CHECK(!aa_ui_open_link(u, "aerai://settings?agent=evil"));
+        CHECK(!aa_ui_open_link(u, "aerai://session/../../x"));
+        CHECK(!aa_ui_open_link(u, "https://example.com"));
+    }
 
     aa_ui_free(u);
     char *o = NULL; aer_ai_call(cl, "host.stop", "{}", 10, &o); aer_ai_free(o);

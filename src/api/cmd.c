@@ -69,6 +69,7 @@ static const aa_cmd T[] = {
     { "events.reply", "diri_events_reply", NULL, "Draft a reply to an external thread; waits for your OK", "text:s*,action_kind:s=slack_reply|github_comment|linear_comment|webhook_post,source_name:s,target_label:s,channel_or_url:s,thread_ts_or_ref:s,thread_id:s", true, c_events_reply },
     { "events.ingest", NULL, NULL, "Deliver an external event (authenticated sources verify HMAC)", "source:s*,event:s*,delivery_id:s,conversation:s,payload:o,body:s,signature:s,timestamp_ms:n", true, c_events_ingest },
     { "worktree.copy_preview", NULL, NULL, "What a new worktree would get copied: paths, bytes and why others are left out", "cwd:s*,copy:a,include_untracked:b,include_secrets:b,include_deps:b", false, c_wt_copy_preview },
+    { "open.editor", NULL, NULL, "Open a file of a session in your editor at a line, or reveal it (people only)", "session_id:s*,path:s*,line:i,editor:s=code|cursor|windsurf|zed|subl|idea|fleet|xed,reveal:b,dry_run:b", true, c_open_editor },
     { "git.status", NULL, NULL, "Branch, upstream and changed files of a session's checkout", "session_id:s*", false, c_git_status },
     { "git.hunks", NULL, NULL, "Hunks of one file (unstaged, or staged) with ids", "session_id:s*,path:s*,staged:b", false, c_git_hunks },
     { "git.stage", NULL, NULL, "Stage a file, or one hunk by id", "session_id:s*,path:s*,hunk_id:s", true, c_git_stage },

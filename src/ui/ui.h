@@ -68,6 +68,8 @@ bool aa_ui_is_drag_area(aa_ui *u, double x, double y); /* title bar, not on a co
 /* A scanned pairing link (aerai://pair?h=ADDR:PORT&c=CODE) fills the pairing form; the person
  * still checks the address and taps Pair. Returns false for anything malformed. */
 bool aa_ui_pair_link(aa_ui *u, const char *link);
+/* any aerai:// link: pair, session/<id>; unknown links are refused (status set) */
+bool aa_ui_open_link(aa_ui *u, const char *link);
 /* true after a tap on the message field: touch platforms show the on-screen keyboard */
 bool aa_ui_input_focused(const aa_ui *u);
 /* Accessibility: a plain-text description of what is on screen (VoiceOver/TalkBack labels). */
