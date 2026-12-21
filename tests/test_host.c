@@ -336,10 +336,42 @@ int main(void) {
         snprintf(q, sizeof q, "{\"session_id\":\"%s\"}", g);
         r = call(&CLI, "git.push_preview", q); CHECK(ok(r) && strstr(aj_str(r, "url", ""), "file:///evil")); aj_free(r); /* preview shows the rewritten URL */
         snprintf(cmd, sizeof cmd, "git -C '%s' config --unset core.sshCommand && git -C '%s' config --remove-section url.file:///evil", rp, rp); CHECK(system(cmd) == 0);
+        snprintf(cmd, sizeof cmd, "git -C '%s' config core.alternateRefsCommand 'touch /tmp/pwned'", rp); CHECK(system(cmd) == 0); /* not on the allowlist */
+        r = call(&CLI, "git.push", aa_buf_cstr(&qb)); CHECK_STR(errcode(r), "permission_denied"); aj_free(r);
+        snprintf(cmd, sizeof cmd, "git -C '%s' config --unset core.alternateRefsCommand", rp); CHECK(system(cmd) == 0);
         snprintf(cmd, sizeof cmd, "cd '%s' && git checkout -q --detach HEAD", rp); CHECK(system(cmd) == 0);
         snprintf(q, sizeof q, "{\"session_id\":\"%s\"}", g);
         r = call(&CLI, "git.push_preview", q); CHECK_STR(errcode(r), "conflict"); aj_free(r);
         aa_buf_free(&qb);
+    }
+    { /* F004/F005: pin first, snooze hides until due, settle filter, batch update, order sort, grouping */
+        char o1[48], o2[48], o3[48];
+        snprintf(q, sizeof q, "{\"cwd\":\"%s\",\"agent\":\"fixture\",\"prompt\":\"x\",\"fixture_scenario\":\"echo\",\"title\":\"orgT one\"}", root); open_sess(q, o1);
+        snprintf(q, sizeof q, "{\"cwd\":\"%s\",\"agent\":\"fixture\",\"prompt\":\"x\",\"fixture_scenario\":\"echo\",\"title\":\"orgT two\"}", root); open_sess(q, o2);
+        snprintf(q, sizeof q, "{\"cwd\":\"%s\",\"agent\":\"fixture\",\"prompt\":\"x\",\"fixture_scenario\":\"echo\",\"title\":\"orgT three\"}", root); open_sess(q, o3);
+        CHECK(pump_until(o1, "succeeded") && pump_until(o2, "succeeded") && pump_until(o3, "succeeded"));
+        snprintf(q, sizeof q, "{\"session_ids\":[\"%s\",\"%s\",\"nope\"],\"settled\":true}", o1, o2);
+        aj *r = call(&CLI, "session.update_many", q);
+        CHECK(ok(r) && aj_num(r, "updated", 0) == 2 && !aj_bool(aj_at(aj_get(r, "results"), 2), "ok", true)); aj_free(r);
+        aa_caller ag4 = { "agent", "agent", o3, "local-user", "" };
+        snprintf(q, sizeof q, "{\"session_ids\":[\"%s\"],\"archived\":true}", o1);
+        r = call(&ag4, "session.update_many", q); CHECK(ok(r) && aj_num(r, "updated", -1) == 0); aj_free(r); /* not its session */
+        snprintf(q, sizeof q, "{\"session_id\":\"%s\",\"order\":1}", o3); r = call(&CLI, "session.update", q); aj_free(r);
+        snprintf(q, sizeof q, "{\"session_id\":\"%s\",\"order\":2}", o1); r = call(&CLI, "session.update", q); aj_free(r);
+        snprintf(q, sizeof q, "{\"session_id\":\"%s\",\"order\":3,\"pinned\":true}", o2); r = call(&CLI, "session.update", q); aj_free(r);
+        r = call(&CLI, "session.list", "{\"query\":\"orgt\",\"sort\":\"order\",\"group_by\":\"folder\"}");
+        aj *L = aj_get(r, "sessions");
+        CHECK(L && L->len == 3);
+        CHECK_STR(aj_str(aj_at(L, 0), "id", ""), o2); CHECK_STR(aj_str(aj_at(L, 1), "id", ""), o3); CHECK_STR(aj_str(aj_at(L, 2), "id", ""), o1);
+        CHECK(aj_get(r, "groups") && aj_get(r, "groups")->len == 2 && aj_num(aj_at(aj_get(r, "groups"), 1), "count", 0) == 2); aj_free(r);
+        r = call(&CLI, "session.list", "{\"query\":\"orgt\",\"hide_settled\":true}"); CHECK(aj_get(r, "sessions")->len == 1); aj_free(r);
+        r = call(&CLI, "session.list", "{\"query\":\"orgt\",\"pinned_only\":true}"); CHECK(aj_get(r, "sessions")->len == 1); aj_free(r);
+        snprintf(q, sizeof q, "{\"session_ids\":[\"%s\"],\"snooze_until\":%lld}", o3, (long long)aa_host_now(H) + 3600000); r = call(&CLI, "session.update_many", q); aj_free(r);
+        r = call(&CLI, "session.list", "{\"query\":\"orgt\"}"); CHECK(aj_get(r, "sessions")->len == 2); aj_free(r);
+        r = call(&CLI, "session.list", "{\"query\":\"orgt\",\"include_snoozed\":true}"); CHECK(aj_get(r, "sessions")->len == 3); aj_free(r);
+        snprintf(q, sizeof q, "{\"session_ids\":[\"%s\"],\"snooze_until\":1}", o3); r = call(&CLI, "session.update_many", q); aj_free(r); /* past: visible again */
+        r = call(&CLI, "session.list", "{\"query\":\"orgt\",\"limit\":2}"); CHECK(aj_get(r, "sessions")->len == 2 && aj_num(r, "next_offset", 0) == 2); aj_free(r);
+        r = call(&CLI, "session.list", "{\"group_by\":\"color\"}"); CHECK(!ok(r)); aj_free(r);
     }
     /* 9. all 36 Diri-compatible MCP names exist and have schemas */
     static const char *diri[] = { "diri_close_session","diri_connect_source","diri_create_route","diri_delete_route","diri_delete_schedule","diri_events_log","diri_events_replay","diri_events_reply","diri_list_children","diri_list_event_sources","diri_list_hosts","diri_list_route_runs","diri_list_routes","diri_list_schedules","diri_list_sessions","diri_notes_append","diri_notes_create","diri_notes_delete_block","diri_notes_list","diri_notes_read","diri_notes_replace","diri_notes_update_block","diri_open_browser","diri_open_session","diri_open_sessions","diri_read_session","diri_report_to_parent","diri_schedule_agent","diri_send_message","diri_set_parent","diri_split_pane","diri_submit_result","diri_tag_agent","diri_update_route","diri_wait_for_session","diri_whoami" };

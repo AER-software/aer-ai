@@ -28,11 +28,17 @@ MCP clients; event sources (HMAC-signed webhooks); scheduled and routed runs.
   (process ancestry and process group); the label a client sends is never trusted alone.
 - **Agent-planted repository config.** An agent can write its checkout's `.git/config`. Every
   person-side git change (git.stage ... git.push) first lists the repository's own config
-  (local/worktree scope, includes counted) and refuses if it sets core.sshCommand, gitProxy,
-  askPass, credential.*, url.* (insteadOf), http.*, protocol.* or gpg.*. Diffs run with
-  --no-textconv and --no-ext-diff. Filters, hooks, fsmonitor and pager are overridden on every call.
-  The push preview uses `git remote get-url --push --all` (rewrites applied); a remote with several
-  push URLs is refused. Residual risk: a global `insteadOf` set by the user is trusted.
+  (local/worktree scope, includes counted). It refuses while any key outside an allowlist is set
+  (format and core flags, remote url/pushurl/fetch, branch tracking, user, LFS filter; see
+  `safe_key` in src/api/cmd_git.c). Commit, fetch, pull and push also pin the program-running keys
+  through GIT_CONFIG_COUNT (command scope, above local): core.sshCommand, askPass, gitProxy,
+  alternateRefsCommand, gpg programs and protocol.ext. Each takes the user's global or system value,
+  or a safe default; credential.helper is reset to the user's own list. A rewrite between the check
+  and the run therefore cannot start a program. Diffs run with --no-textconv and --no-ext-diff;
+  push, pull and switch never recurse into submodules. The push preview uses
+  `git remote get-url --push --all` (rewrites applied); several push URLs are refused.
+  Residual risks: a remote URL or url.insteadOf rewritten inside that millisecond window redirects
+  the push (data, not code execution); a global `insteadOf` set by the user is trusted.
 - **Repository attributes and `git apply`.** All git runs pass `--attr-source=<empty tree>` so a
   repository's .gitattributes cannot select filters. Git 2.50.1 segfaults in `apply` with that
   option, so `apply` (hunk stage, unstage, discard) runs without it. There it relies on the

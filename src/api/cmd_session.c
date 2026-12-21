@@ -209,28 +209,73 @@ CMD(c_session_open_many) {
     return 0;
 }
 
+static bool ci_find(const char *hay, const char *needle, bool prefix, size_t *at);
+/* F004/F005 ordering: pinned first, then optional group, then the chosen sort */
+typedef struct { const aj *s; const char *id; const char *grp; } lrow;
+static int g_sort; /* 0 recent, 1 order, 2 created; the host is single-threaded */
+static int lrow_cmp(const void *x, const void *y) {
+    const lrow *a = x, *b = y;
+    int pa = aj_bool(a->s, "pinned", false), pb = aj_bool(b->s, "pinned", false);
+    if (pa != pb) return pb - pa;
+    int g = strcmp(a->grp, b->grp); if (g) return g;
+    double ka, kb;
+    if (g_sort == 1) { ka = aj_num(a->s, "order", 1e15); kb = aj_num(b->s, "order", 1e15); if (ka != kb) return ka < kb ? -1 : 1; }
+    const char *f = g_sort == 2 ? "created" : "updated";
+    ka = aj_num(a->s, f, aj_num(a->s, "created", 0)); kb = aj_num(b->s, f, aj_num(b->s, "created", 0));
+    if (ka != kb) return ka > kb ? -1 : 1;
+    return strcmp(b->id, a->id); /* newer ids sort later in time: most recent first */
+}
+static const char *group_key(const aj *s, const char *by) {
+    if (!by) return "";
+    if (!strcmp(by, "folder")) return aj_str(s, "project", aj_str(s, "cwd", ""));
+    if (!strcmp(by, "host")) return aj_str(s, "host", "local");
+    if (!strcmp(by, "parent")) return aj_str(s, "parent", "");
+    return "";
+}
 CMD(c_session_list) {
     bool arch = aj_bool(a, "include_archived", false), running = aj_bool(a, "running_only", false);
-    const char *proj = sarg(a, "project"), *parent = sarg(a, "parent_session_id"), *host = sarg(a, "host");
+    bool snoozed = aj_bool(a, "include_snoozed", false), pinned_only = aj_bool(a, "pinned_only", false), hide_settled = aj_bool(a, "hide_settled", false);
+    const char *proj = sarg(a, "project"), *parent = sarg(a, "parent_session_id"), *host = sarg(a, "host"), *state = sarg(a, "state"), *qry = sarg(a, "query");
+    const char *sort = sarg(a, "sort"), *by = sarg(a, "group_by");
+    g_sort = sort && !strcmp(sort, "order") ? 1 : sort && !strcmp(sort, "created") ? 2 : 0;
+    if (by && strcmp(by, "folder") && strcmp(by, "host") && strcmp(by, "parent")) FAIL(E_INVALID, "group_by is folder, host or parent");
+    int64_t now = aa_host_now(h); size_t qat;
     aa_coll *ss = aa_host_coll(h, AC_COLL_SESSIONS);
-    jw_key(w, "sessions"); jw_arr(w);
-    size_t limit = AJ_INT(size_t, a, "limit", 500), off = AJ_INT(size_t, a, "offset", 0), seen = 0, emitted = 0;
-    for (size_t i = ss->n; i-- > 0;) { /* most recent first */
+    lrow *rows = calloc(ss->n + 1, sizeof *rows); size_t nr = 0;
+    if (!rows) FAIL(E_INTERNAL, "out of memory");
+    for (size_t i = ss->n; i-- > 0;) {
         aj *s = ss->o[i].v;
         if (!cmd_visible(h, c, s)) continue;
         if (!arch && aj_bool(s, "archived", false)) continue;
+        if (!snoozed && aj_num(s, "snoozed_until", 0) > (double)now) continue;
+        if (pinned_only && !aj_bool(s, "pinned", false)) continue;
+        if (hide_settled && aj_bool(s, "settled", false)) continue;
         const char *st = aj_str(s, "state", "");
         if (running && (aa_state_terminal((aa_state)aa_state_parse(st)))) continue;
+        if (state && strcmp(st, state)) continue;
         if (proj && !strstr(aj_str(s, "project", ""), proj) && !strstr(aj_str(s, "title", ""), proj)) continue;
+        if (qry && !ci_find(aj_str(s, "title", ""), qry, false, &qat) && !ci_find(aj_str(s, "cwd", ""), qry, false, &qat)) continue;
         if (parent && strcmp(aj_str(s, "parent", ""), parent)) continue;
         if (host && strcmp(aj_str(s, "host", "local"), host)) continue;
         if (!strcmp(aj_str(s, "kind", ""), "workspace")) continue;
-        if (seen++ < off) continue;
-        if (emitted++ >= limit) break;
-        cmd_write_session(w, h, ss->o[i].id, s);
+        rows[nr++] = (lrow){ s, ss->o[i].id, group_key(s, by) };
     }
+    qsort(rows, nr, sizeof *rows, lrow_cmp);
+    size_t limit = AJ_INT(size_t, a, "limit", 500), off = AJ_INT(size_t, a, "offset", 0), emitted = 0;
+    jw_key(w, "sessions"); jw_arr(w);
+    for (size_t i = off; i < nr && emitted < limit; i++, emitted++) cmd_write_session(w, h, rows[i].id, rows[i].s);
     jw_end_arr(w);
-    jw_kint(w, "next_offset", (long long)(emitted > limit ? off + limit : 0));
+    jw_kint(w, "next_offset", (long long)(off + emitted < nr ? off + emitted : 0));
+    if (by) {
+        jw_key(w, "groups"); jw_arr(w);
+        for (size_t i = 0; i < nr; ) {
+            size_t k = i; while (k < nr && !strcmp(rows[k].grp, rows[i].grp) && aj_bool(rows[k].s, "pinned", false) == aj_bool(rows[i].s, "pinned", false)) k++;
+            jw_obj(w); jw_kstr(w, "key", rows[i].grp); jw_kbool(w, "pinned", aj_bool(rows[i].s, "pinned", false)); jw_kint(w, "count", (long long)(k - i)); jw_end_obj(w);
+            i = k;
+        }
+        jw_end_arr(w);
+    }
+    free(rows);
     return 0;
 }
 
@@ -428,6 +473,27 @@ CMD(c_session_update) {
     return 0;
 }
 
+/* F005 batch: the same update on many sessions (a UI range selection sends its ids) */
+CMD(c_session_update_many) {
+    aj *ids = aj_get(a, "session_ids");
+    if (!ids || ids->t != AJ_ARR || ids->len == 0 || ids->len > 200) FAIL(E_INVALID, "session_ids: 1 to 200 ids");
+    jw_key(w, "results"); jw_arr(w);
+    int okn = 0;
+    for (size_t i = 0; i < ids->len; i++) {
+        const aj *e = aj_at(ids, i); const char *id = e && e->t == AJ_STR ? e->s : "";
+        aj *one = aj_clone(a); aj_set_str(one, "session_id", id);
+        aa_jw sub; aa_buf sb = {0}, se = {0}; jw_init(&sub, &sb); jw_obj(&sub);
+        int r = c_session_update(h, c, one, &sub, &se);
+        aj_free(one);
+        jw_obj(w); jw_kstr(w, "session_id", id); jw_kbool(w, "ok", r == 0);
+        if (r) jw_kstr(w, "error", aa_buf_cstr(&se)); else okn++;
+        jw_end_obj(w);
+        aa_buf_free(&sb); aa_buf_free(&se);
+    }
+    jw_end_arr(w);
+    jw_kint(w, "updated", okn);
+    return 0;
+}
 CMD(c_whoami) {
     const char *sid = c && c->session_id ? c->session_id : NULL;
     jw_kstr(w, "session_id", sid ? sid : "");

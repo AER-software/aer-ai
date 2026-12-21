@@ -5,6 +5,7 @@
  * their own approved commands). All git runs go through aa_git (repo config hardening). */
 #include "cmd_int.h"
 #include "git/git.h"
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -12,15 +13,24 @@
 #include <time.h>
 #include <unistd.h>
 
-/* An agent can write its checkout's .git/config. Keys there that run a program or redirect a URL
- * would run (or send code elsewhere) when a person clicks commit/push, so a change refuses while
- * the repository's own config (local/worktree scope, includes counted) sets any of them.
- * The user's global and system settings are not affected. Returns the first offending key. */
-static bool risky_key(const char *k) {
-    /* filters, textconv, external diff, hooks, fsmonitor and pager are neutralised per call; these are not */
-    static const char *const pre[] = { "core.sshcommand", "core.gitproxy", "core.askpass", "credential.", "url.", "http.", "protocol.", "gpg.", NULL };
-    for (int i = 0; pre[i]; i++) if (!strncmp(k, pre[i], strlen(pre[i]))) return true;
-    if (!strncmp(k, "remote.", 7)) { const char *d = strrchr(k, '.'); return d && (!strcmp(d, ".uploadpack") || !strcmp(d, ".receivepack") || !strcmp(d, ".proxy") || !strcmp(d, ".vcs")); }
+/* An agent can write its checkout's .git/config. A person-side change refuses while the repository's
+ * own config (local/worktree scope, includes counted) sets any key outside this allowlist, and the
+ * keys that run programs are also pinned per run (pinned_env) so a rewrite after the check is ignored.
+ * The user's global and system settings are not affected. */
+static bool safe_key(const char *k) {
+    static const char *const exact[] = { "core.repositoryformatversion", "core.filemode", "core.bare", "core.logallrefupdates",
+        "core.ignorecase", "core.precomposeunicode", "core.symlinks", "core.autocrlf", "core.eol", "core.safecrlf", "core.quotepath",
+        "core.untrackedcache", "core.splitindex", "core.checkstat", "core.trustctime", "core.longpaths", "core.commentchar",
+        "user.name", "user.email", "user.signingkey", "init.defaultbranch", "pull.rebase", "pull.ff", "push.default", "push.autosetupremote",
+        "extensions.worktreeconfig", "extensions.objectformat", "extensions.refstorage", "extensions.preciousobjects", "extensions.partialclone",
+        "lfs.repositoryformatversion", "filter.lfs.clean", "filter.lfs.smudge", "filter.lfs.process", "filter.lfs.required",
+        "include.path", "index.version", "feature.manyfiles", "fetch.prune", "gc.auto", "rerere.enabled", "commit.gpgsign", NULL };
+    for (int i = 0; exact[i]; i++) if (!strcmp(k, exact[i])) return true;
+    const char *d = strrchr(k, '.');
+    if (!d) return false;
+    if (!strncmp(k, "remote.", 7)) return !strcmp(d, ".url") || !strcmp(d, ".pushurl") || !strcmp(d, ".fetch") || !strcmp(d, ".tagopt") || !strcmp(d, ".prune") || !strcmp(d, ".promisor") || !strcmp(d, ".partialclonefilter");
+    if (!strncmp(k, "branch.", 7)) return !strcmp(d, ".remote") || !strcmp(d, ".merge") || !strcmp(d, ".rebase") || !strcmp(d, ".pushremote") || !strcmp(d, ".description");
+    if (!strncmp(k, "submodule.", 10)) return !strcmp(d, ".url") || !strcmp(d, ".active"); /* never recursed into here */
     return false;
 }
 static int repo_config_risk(const char *cwd, char *bad, size_t bn) {
@@ -30,9 +40,53 @@ static int repo_config_risk(const char *cwd, char *bad, size_t bn) {
     for (size_t i = 0; i < o.n && !r; ) { /* -z: "scope\0key\0" pairs */
         const char *scope = o.p + i; i += strlen(scope) + 1; if (i >= o.n) break;
         const char *key = o.p + i; i += strlen(key) + 1;
-        if ((!strcmp(scope, "local") || !strcmp(scope, "worktree")) && risky_key(key)) { snprintf(bad, bn, "%s", key); r = 1; }
+        if ((!strcmp(scope, "local") || !strcmp(scope, "worktree")) && !safe_key(key)) { snprintf(bad, bn, "%s", key); r = 1; }
     }
     aa_buf_free(&o);
+    return r;
+}
+/* GIT_CONFIG_COUNT pins (command scope, above local): program-running keys take the user's global or
+ * system value, else a safe default. Built fresh per run; strings live in *store. */
+typedef struct { char *e[64]; int n; } envset;
+static void env_add(envset *v, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
+static void env_add(envset *v, const char *fmt, ...) {
+    if (v->n >= 63) return;
+    char b[1200]; va_list ap; va_start(ap, fmt); vsnprintf(b, sizeof b, fmt, ap); va_end(ap);
+    v->e[v->n] = strdup(b); if (v->e[v->n]) v->n++;
+}
+static void env_free(envset *v) { for (int i = 0; i < v->n; i++) free(v->e[i]); v->n = 0; }
+static void global_get(const char *key, bool all, aa_buf *o) { /* run outside any repository: global + system only */
+    const char *a1[] = { "config", all ? "--get-all" : "--get", key, NULL };
+    o->n = 0; if (aa_git("/", a1, o, 5000)) o->n = 0;
+}
+static const char *const *pinned_env(envset *v) {
+    static const struct { const char *k, *dflt; } one[] = { { "core.sshCommand", "ssh" }, { "core.askPass", "" }, { "gpg.program", "gpg" },
+        { "gpg.ssh.program", "ssh-keygen" }, { "gpg.x509.program", "gpgsm" }, { "core.alternateRefsCommand", "" }, { "protocol.ext.allow", "never" }, { "core.gitProxy", "" } };
+    int n = 0; aa_buf o = {0};
+    for (size_t i = 0; i < sizeof one / sizeof *one; i++) {
+        global_get(one[i].k, false, &o); while (o.n && o.p[o.n - 1] == '\n') o.n--;
+        env_add(v, "GIT_CONFIG_KEY_%d=%s", n, one[i].k);
+        if (o.n) env_add(v, "GIT_CONFIG_VALUE_%d=%.*s", n, (int)o.n, o.p); else env_add(v, "GIT_CONFIG_VALUE_%d=%s", n, one[i].dflt);
+        n++;
+    }
+    env_add(v, "GIT_CONFIG_KEY_%d=credential.helper", n); env_add(v, "GIT_CONFIG_VALUE_%d=", n); n++; /* reset the list... */
+    global_get("credential.helper", true, &o);
+    for (size_t i = 0; i < o.n && n < 24; ) { /* ...then the user's own helpers */
+        const char *nl = memchr(o.p + i, '\n', o.n - i); size_t e = nl ? (size_t)(nl - o.p) : o.n;
+        if (e > i) { env_add(v, "GIT_CONFIG_KEY_%d=credential.helper", n); env_add(v, "GIT_CONFIG_VALUE_%d=%.*s", n, (int)(e - i), o.p + i); n++; }
+        i = e + 1;
+    }
+    aa_buf_free(&o);
+    env_add(v, "GIT_CONFIG_COUNT=%d", n);
+    v->e[v->n] = NULL;
+    return (const char *const *)v->e;
+}
+/* a change: pinned program keys */
+static int gitc(const char *cwd, const char *const *args, aa_buf *out, int timeout_ms) {
+    envset v = { .n = 0 }; const char *const *env = pinned_env(&v);
+    if (out) out->n = 0;
+    int r = aa_git_env(cwd, args, env, out, timeout_ms);
+    env_free(&v);
     return r;
 }
 static aj *gsess(aa_host *h, const aa_caller *c, const aj *a, bool change, aa_buf *err, int *rc) {
@@ -245,7 +299,7 @@ CMD(c_git_commit) {
     if (strcmp(dg, pv)) FAIL(E_CONFLICT, "the staged changes differ from the preview; preview again");
     if (empty) FAIL(E_INVALID, "nothing is staged");
     const char *cargs[] = { "commit", "--no-verify", "-q", "-m", msg, NULL };
-    aa_buf e = {0}; if (git(cwd, cargs, &e)) { aa_buf_free(&e); FAIL(E_CONFLICT, "git commit failed (is user.name/email set?)"); }
+    aa_buf e = {0}; if (gitc(cwd, cargs, &e, 30000)) { aa_buf_free(&e); FAIL(E_CONFLICT, "git commit failed (is user.name/email set?)"); }
     const char *rargs[] = { "rev-parse", "HEAD", NULL };
     git(cwd, rargs, &e); while (e.n && (e.p[e.n - 1] == '\n')) e.n--;
     jw_key(w, "commit"); jw_strn(w, e.p ? e.p : "", e.n);
@@ -258,7 +312,7 @@ static bool ref_ok(const char *r) { return r && *r && r[0] != '-' && strlen(r) <
 CMD(c_git_switch) {
     int rc = 0; aj *s = gsess(h, c, a, true, err, &rc); if (!s) return rc;
     const char *br = sarg(a, "branch"); if (!ref_ok(br)) FAIL(E_INVALID, "not a branch name");
-    const char *args[] = { "switch", aj_bool(a, "create", false) ? "-c" : "--no-guess", br, NULL };
+    const char *args[] = { "switch", "--no-recurse-submodules", aj_bool(a, "create", false) ? "-c" : "--no-guess", br, NULL };
     aa_buf o = {0}; int g = git(aj_str(s, "cwd", "."), args, &o); aa_buf_free(&o);
     if (g) FAIL(E_CONFLICT, "could not switch (local changes would be overwritten, or no such branch)");
     jw_kstr(w, "branch", br);
@@ -268,7 +322,7 @@ CMD(c_git_fetch) {
     int rc = 0; aj *s = gsess(h, c, a, true, err, &rc); if (!s) return rc;
     const char *rm = sarg(a, "remote"); if (rm && !ref_ok(rm)) FAIL(E_INVALID, "not a remote name");
     const char *args[] = { "fetch", "--prune", "--no-recurse-submodules", rm ? rm : "--all", NULL };
-    aa_buf o = {0}; int g = aa_git(aj_str(s, "cwd", "."), args, &o, 120000); aa_buf_free(&o);
+    aa_buf o = {0}; int g = gitc(aj_str(s, "cwd", "."), args, &o, 120000); aa_buf_free(&o);
     if (g) FAIL(E_UNAVAILABLE, "fetch failed (network or credentials)");
     jw_kbool(w, "fetched", true);
     return 0;
@@ -276,7 +330,7 @@ CMD(c_git_fetch) {
 CMD(c_git_pull) { /* fast-forward only: anything else is an explicit merge or rebase by a person */
     int rc = 0; aj *s = gsess(h, c, a, true, err, &rc); if (!s) return rc;
     const char *args[] = { "pull", "--ff-only", "--no-rebase", "--no-recurse-submodules", NULL };
-    aa_buf o = {0}; int g = aa_git(aj_str(s, "cwd", "."), args, &o, 120000); aa_buf_free(&o);
+    aa_buf o = {0}; int g = gitc(aj_str(s, "cwd", "."), args, &o, 120000); aa_buf_free(&o);
     if (g) FAIL(E_CONFLICT, "not a fast-forward (or no upstream): merge or rebase explicitly");
     jw_kbool(w, "pulled", true);
     return 0;
@@ -325,8 +379,8 @@ CMD(c_git_push) {
     if (pt) FAIL(E_NOT_FOUND, "no remote named %s", rm);
     if (!confirm || strcmp(confirm, target)) FAIL(E_CONFLICT, "confirm_target must equal the target shown by git.push_preview: %s", target);
     snprintf(spec, sizeof spec, "HEAD:refs/heads/%s", branch);
-    const char *args[] = { "push", "--no-verify", "--porcelain", rm, spec, NULL }; /* never --force */
-    int g = aa_git(cwd, args, &o, 120000);
+    const char *args[] = { "push", "--no-verify", "--porcelain", "--recurse-submodules=no", rm, spec, NULL }; /* never --force */
+    int g = gitc(cwd, args, &o, 120000);
     bool rejected = o.p && (strstr(o.p, "[rejected]") || strstr(o.p, "non-fast-forward") || strstr(o.p, "fetch first"));
     aa_buf_free(&o);
     if (g && rejected) FAIL(E_CONFLICT, "the remote has commits you do not have (non-fast-forward). Pull or rebase, then push again. No force push is done.");

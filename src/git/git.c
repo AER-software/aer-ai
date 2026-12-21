@@ -115,6 +115,7 @@ static int run_raw(const char *cwd, const char *const *args, const char *const *
     return aa_proc_exit_code(&p);
 }
 int aa_git(const char *cwd, const char *const *args, aa_buf *out, int timeout_ms) { return run(cwd, args, NULL, out, timeout_ms); }
+int aa_git_env(const char *cwd, const char *const *args, const char *const *env, aa_buf *out, int timeout_ms) { return run(cwd, args, env, out, timeout_ms); }
 
 static void chomp(aa_buf *b) { while (b->n && (b->p[b->n - 1] == '\n' || b->p[b->n - 1] == '\r')) b->p[--b->n] = 0; }
 

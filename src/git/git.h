@@ -10,6 +10,8 @@ typedef struct { bool is_git; char root[1024]; char branch[256]; char head[64]; 
 int aa_git_inspect(const char *path, aa_repo *out); /* 0 ok (is_git may be false) */
 /* Run git with argv (no "git" in argv). out may be NULL. Returns exit code, or <0 on spawn error. */
 int aa_git(const char *cwd, const char *const *args, aa_buf *out, int timeout_ms);
+/* same, with extra environment entries (e.g. GIT_CONFIG_COUNT pins) */
+int aa_git_env(const char *cwd, const char *const *args, const char *const *env, aa_buf *out, int timeout_ms);
 /* Creates a worktree at dest on new branch from base ("" = HEAD). */
 int aa_git_worktree_add(const char *repo, const char *dest, const char *branch, const char *base, aa_buf *err);
 /* Removes a managed worktree only if clean and without unpushed work unless force. Returns 0,
