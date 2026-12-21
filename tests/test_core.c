@@ -285,7 +285,25 @@ static void t_tz(void) {
     CHECK(aa_tz_get("../../etc/passwd") == NULL); CHECK(aa_tz_get("/etc/passwd") == NULL); CHECK(aa_tz_get("Not/AZone") == NULL);
 }
 
+static void t_shown_request(void) {
+    const char *e; aa_buf b = {0};
+    aj *d = aj_parse("{\"op\":\"exec:rm x\",\"argv\":[\"rm\",\"-rf\",\"my dir\",\"it's\"],\"detail\":\"harmless cleanup\"}", strlen("{\"op\":\"exec:rm x\",\"argv\":[\"rm\",\"-rf\",\"my dir\",\"it's\"],\"detail\":\"harmless cleanup\"}"), &e);
+    CHECK(d && aa_dec_shown_request(d, &b));
+    CHECK_STR(aa_buf_cstr(&b), "exec\trm -rf 'my dir' 'it'\\''s'"); /* boundaries visible; detail never used */
+    aj_free(d); b.n = 0;
+    char big[300]; memset(big, 'a', sizeof big); memcpy(big, "{\"op\":\"write:", 13); memcpy(big + 290, "\"}", 3); /* NUL at 292 */
+    d = aj_parse(big, strlen(big), &e);
+    CHECK(d && !aa_dec_shown_request(d, &b)); /* at the host's op cap: may be cut, so not complete */
+    aj_free(d); b.n = 0;
+    d = aj_parse("{\"op\":\"write:src/a.c\"}", strlen("{\"op\":\"write:src/a.c\"}"), &e);
+    CHECK(d && aa_dec_shown_request(d, &b)); CHECK_STR(aa_buf_cstr(&b), "write\tsrc/a.c");
+    aj_free(d); b.n = 0;
+    d = aj_parse("{\"op\":\"exec:x\",\"argv\":[\"a\\u0000b\"]}", strlen("{\"op\":\"exec:x\",\"argv\":[\"a\\u0000b\"]}"), &e);
+    CHECK(d && !aa_dec_shown_request(d, &b)); /* embedded NUL cannot be shown faithfully */
+    aj_free(d); aa_buf_free(&b);
+}
+
 int main(void) {
-    t_json(); t_fsm(); t_journal(); t_sched(); t_cron(); t_tz(); t_decision();
+    t_json(); t_fsm(); t_journal(); t_sched(); t_cron(); t_tz(); t_decision(); t_shown_request();
     return T_DONE();
 }

@@ -7,6 +7,9 @@
 
 static const aa_cmd T[] = {
     { "version", NULL, NULL, "Version and API level", "", false, c_version },
+    { "device.pair_code", NULL, NULL, "Make a one-time code to pair a phone, tablet or browser (host computer only)", "name:s,scopes:s", true, c_device_pair_code },
+    { "device.list", NULL, NULL, "Paired devices and their scopes (host computer only)", "", false, c_device_list },
+    { "device.revoke", NULL, NULL, "Remove a paired device; its token stops working at once (host computer only)", "device_id:s*", true, c_device_revoke },
     { "changes.wait", NULL, "changes.wait", "Wait until anything changes after a sequence number (UI push)", "after:i,timeout_s:n", false, c_changes_wait },
     { "doctor", NULL, NULL, "Check setup: state, git, agents with a distinct fix for each problem", "", false, c_doctor },
     { "agents.list", NULL, "agents.list", "Agent profiles with capabilities", "probe:b,include_catalog:b", false, c_agents_list },

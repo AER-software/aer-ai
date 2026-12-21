@@ -1,0 +1,175 @@
+/* Remote companion endpoint end to end, over real TCP to a real host process:
+ * listener policy, Host check, pairing (single use, throttle), device scopes, local-only commands,
+ * the web companion (no JavaScript, CSRF token, allow through a form), long-poll over HTTP and
+ * revocation. */
+#include "t.h"
+#include <arpa/inet.h>
+#include <limits.h>
+#include <netinet/in.h>
+#include <signal.h>
+#include <stdbool.h>
+#include <stdlib.h>
+#include <sys/socket.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+static int PORT;
+static char resp[1 << 20];
+/* one request, whole response into resp; returns HTTP status */
+static int http(const char *method, const char *path, const char *host, const char *auth, const char *cookie, const char *ctype, const char *body) {
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    struct sockaddr_in a = { .sin_family = AF_INET, .sin_port = htons((uint16_t)PORT) };
+    inet_pton(AF_INET, "127.0.0.1", &a.sin_addr);
+    if (connect(fd, (struct sockaddr *)&a, sizeof a)) { close(fd); return -1; }
+    static char req[1 << 16];
+    char hb[96]; snprintf(hb, sizeof hb, "127.0.0.1:%d", PORT);
+    int n = snprintf(req, sizeof req, "%s %s HTTP/1.1\r\nHost: %s\r\n%s%s%s%s%s%s%s%sContent-Length: %zu\r\n\r\n%s", method, path, host ? host : hb,
+                     auth ? "Authorization: Bearer " : "", auth ? auth : "", auth ? "\r\n" : "", cookie ? "Cookie: aad=" : "", cookie ? cookie : "", cookie ? "\r\n" : "",
+                     ctype ? "Content-Type: " : "", ctype ? ctype : "", body ? strlen(body) : 0, body ? body : "");
+    if (ctype) { /* add the header line terminator after the content type */
+        char *p = strstr(req, ctype); memmove(p + strlen(ctype) + 2, p + strlen(ctype), strlen(p + strlen(ctype)) + 1); memcpy(p + strlen(ctype), "\r\n", 2); n += 2;
+    }
+    if (write(fd, req, (size_t)n) != n) { close(fd); return -1; }
+    size_t k = 0; ssize_t r;
+    while (k < sizeof resp - 1 && (r = read(fd, resp + k, sizeof resp - 1 - k)) > 0) k += (size_t)r;
+    resp[k] = 0; close(fd);
+    int st = 0; sscanf(resp, "HTTP/1.1 %d", &st);
+    return st;
+}
+static const char *body_of(void) { const char *b = strstr(resp, "\r\n\r\n"); return b ? b + 4 : ""; }
+static void jfield(const char *key, char *out, size_t n) {
+    char k[64]; snprintf(k, sizeof k, "\"%s\":\"", key);
+    const char *p = strstr(resp, k); out[0] = 0;
+    if (p) { p += strlen(k); snprintf(out, n, "%.*s", (int)strcspn(p, "\""), p); }
+}
+static void hfield(const char *name, char *out, size_t n) { /* value="..." after name="..." */
+    char k[64]; snprintf(k, sizeof k, "name=%s value=\"", name);
+    const char *p = strstr(resp, k); out[0] = 0;
+    if (p) { p += strlen(k); snprintf(out, n, "%.*s", (int)strcspn(p, "\""), p); }
+}
+static char cli[PATH_MAX], st[PATH_MAX], out[1 << 16];
+static int run(const char *args) {
+    char c[4096]; snprintf(c, sizeof c, "AER_AI_NO_FSYNC=1 '%s' --state '%s' %s", cli, st, args);
+    FILE *p = popen(c, "r"); if (!p) return -1;
+    size_t n = fread(out, 1, sizeof out - 1, p); out[n] = 0;
+    int s = pclose(p); return WIFEXITED(s) ? WEXITSTATUS(s) : -1;
+}
+static void code(const char *scopes, char *c, size_t n) {
+    char a[200]; snprintf(a, sizeof a, "--json devices pair%s%s", scopes ? " --scopes " : "", scopes ? scopes : "");
+    CHECK(run(a) == 0);
+    const char *p = strstr(out, "\"code\":\""); c[0] = 0;
+    if (p) snprintf(c, n, "%.11s", p + 8);
+}
+
+int main(void) {
+    const char *c0 = getenv("AA_CLI"), *fa = getenv("AA_FAKE_AGENT");
+    if (!c0 || !fa) { fprintf(stderr, "AA_CLI/AA_FAKE_AGENT not set\n"); return 1; }
+    snprintf(cli, sizeof cli, "%s", c0);
+    char tmpl[] = "/tmp/aa_rm_XXXXXX", rb[PATH_MAX], *root = realpath(mkdtemp(tmpl), rb);
+    snprintf(st, sizeof st, "%s/state", root);
+    PORT = 20000 + (int)(getpid() % 20000);
+    char proj[PATH_MAX + 8], cmd[PATH_MAX * 2];
+    snprintf(proj, sizeof proj, "%s/p", root);
+    snprintf(cmd, sizeof cmd, "mkdir -p '%s' && cd '%s' && git init -q && echo x > a && git add a && git -c user.email=t@t -c user.name=t commit -qm i", proj, proj);
+    CHECK(system(cmd) == 0);
+
+    /* listener policy: a LAN address is refused without --allow-lan */
+    CHECK(run("host serve --listen 192.168.77.1:9 2>&1") == 2);
+    CHECK(strstr(out, "Tailscale") != NULL);
+
+    char lis[64]; snprintf(lis, sizeof lis, "127.0.0.1:%d", PORT);
+    pid_t hp = fork();
+    if (hp == 0) {
+        setenv("AER_AI_NO_FSYNC", "1", 1); setenv("AA_FAKE_AGENT", fa, 1);
+        execl(cli, cli, "--state", st, "host", "serve", "--listen", lis, "--idle-exit", "-1", (char *)NULL); _exit(127);
+    }
+    for (int i = 0; i < 200 && http("GET", "/", NULL, NULL, NULL, NULL, NULL) != 200; i++) usleep(20000);
+
+    /* Host header must name the listener (DNS rebinding) */
+    CHECK(http("GET", "/", "evil.example:80", NULL, NULL, NULL, NULL) == 403);
+    CHECK(http("GET", "/", NULL, NULL, NULL, NULL, NULL) == 200);
+    CHECK(strstr(body_of(), "Pair this device") != NULL);
+    CHECK(strstr(body_of(), "<script") == NULL);
+    char lh[64]; snprintf(lh, sizeof lh, "localhost:%d", PORT);
+    CHECK(http("GET", "/", lh, NULL, NULL, NULL, NULL) == 200);
+
+    /* API needs pairing; codes are single use; local-only commands */
+    CHECK(http("POST", "/api/call", NULL, NULL, NULL, NULL, "{\"cmd\":\"session.list\"}") == 401);
+    char c1[16]; code("read,respond", c1, sizeof c1);
+    CHECK(strlen(c1) == 11);
+    char pb[200]; snprintf(pb, sizeof pb, "{\"code\":\"%s\",\"name\":\"phone\"}", c1);
+    CHECK(http("POST", "/api/pair", NULL, NULL, NULL, NULL, pb) == 200);
+    char tok[100]; jfield("token", tok, sizeof tok);
+    CHECK(!strncmp(tok, "aad_", 4));
+    CHECK(http("POST", "/api/pair", NULL, NULL, NULL, NULL, pb) == 403); /* used */
+    CHECK(http("POST", "/api/call", NULL, tok, NULL, NULL, "{\"cmd\":\"session.list\"}") == 200);
+    CHECK(strstr(resp, "\"ok\":true") != NULL);
+    CHECK(http("POST", "/api/call", NULL, tok, NULL, NULL, "{\"cmd\":\"host.stop\"}") == 403);
+    CHECK(http("POST", "/api/call", NULL, tok, NULL, NULL, "{\"cmd\":\"device.pair_code\"}") == 403);
+    char ob[1200]; snprintf(ob, sizeof ob, "{\"cmd\":\"session.open\",\"args\":{\"agent\":\"fixture\",\"cwd\":\"%s\",\"prompt\":\"x\"}}", proj);
+    CHECK(http("POST", "/api/call", NULL, tok, NULL, NULL, ob) == 403); /* no work scope */
+    CHECK(strstr(resp, "may not start") != NULL);
+    CHECK(http("POST", "/api/call", NULL, tok, NULL, NULL, "{\"cmd\":\"decision.resolve\",\"args\":{\"decision_id\":\"x\",\"allow\":true,\"remember_prefix\":\"exec:\"}}") == 403);
+
+    /* a full-scope browser device through the web companion */
+    char c2[16]; code(NULL, c2, sizeof c2);
+    char form[300]; snprintf(form, sizeof form, "code=%s&name=laptop", c2);
+    CHECK(http("POST", "/pair", NULL, NULL, NULL, "application/x-www-form-urlencoded", form) == 303);
+    const char *sc = strstr(resp, "Set-Cookie: aad="); char ck[100] = { 0 };
+    if (sc) snprintf(ck, sizeof ck, "%.*s", (int)strcspn(sc + 16, ";"), sc + 16);
+    CHECK(strstr(resp, "HttpOnly") && strstr(resp, "SameSite=Strict"));
+    /* open a session needing approval (from the host side) and approve it from the browser */
+    char a2[1400]; snprintf(a2, sizeof a2, "call session.open '{\"agent\":\"fixture\",\"cwd\":\"%s\",\"title\":\"Remote\",\"prompt\":\"go\",\"mode\":\"ask\",\"fixture_scenario\":\"exec\",\"fixture_args\":[\"--exec\",\"true\"]}'", proj);
+    CHECK(run(a2) == 0);
+    for (int i = 0; i < 200; i++) { http("GET", "/", NULL, NULL, ck, NULL, NULL); if (strstr(resp, "Allow once")) break; usleep(20000); }
+    CHECK(strstr(resp, "Wants to exec") != NULL);
+    CHECK(strstr(resp, "<code>true</code>") != NULL);
+    CHECK(strstr(resp, "<script") == NULL);
+    CHECK(strstr(resp, "Content-Security-Policy: default-src 'none'") != NULL);
+    char t[80], id[64]; hfield("t", t, sizeof t); hfield("id", id, sizeof id);
+    char act[400];
+    snprintf(act, sizeof act, "t=wrong&id=%s&rev=1&a=allow", id);
+    CHECK(http("POST", "/act", NULL, NULL, ck, "application/x-www-form-urlencoded", act) == 403); /* CSRF */
+    snprintf(act, sizeof act, "t=%s&id=%s&rev=1&a=allow", t, id);
+    CHECK(http("POST", "/act", NULL, NULL, ck, "application/x-www-form-urlencoded", act) == 303);
+    bool done = false;
+    for (int i = 0; i < 200 && !done; i++) { CHECK(run("list") == 0); done = strstr(out, "succeeded") != NULL; if (!done) usleep(20000); }
+    CHECK(done);
+    CHECK(http("GET", "/sessions", NULL, NULL, ck, NULL, NULL) == 200 && strstr(resp, "Remote") != NULL);
+
+    /* long-poll over HTTP: changes.wait returns when something changes */
+    CHECK(http("POST", "/api/call", NULL, tok, NULL, NULL, "{\"cmd\":\"changes.wait\",\"args\":{\"after\":-1}}") == 200);
+    char seq[32]; const char *sp = strstr(resp, "\"seq\":"); snprintf(seq, sizeof seq, "%lld", sp ? atoll(sp + 6) : 0);
+    pid_t w = fork();
+    if (w == 0) { usleep(300000); (void)run("call notes.create '{\"title\":\"ping\",\"markdown\":\"x\"}' >/dev/null"); _exit(0); }
+    char wb[200]; snprintf(wb, sizeof wb, "{\"cmd\":\"changes.wait\",\"args\":{\"after\":%s,\"timeout_s\":5}}", seq);
+    CHECK(http("POST", "/api/call", NULL, tok, NULL, NULL, wb) == 200);
+    sp = strstr(resp, "\"seq\":");
+    CHECK(sp && atoll(sp + 6) > atoll(seq));
+    waitpid(w, NULL, 0);
+
+    /* revocation takes effect at once, for that device only */
+    CHECK(run("--json devices list") == 0);
+    char pid_[40] = { 0 }, lid[40] = { 0 };
+    for (const char *p = out; (p = strstr(p, "\"id\":\"d_")) != NULL; p++) {
+        char id_[40]; snprintf(id_, sizeof id_, "%.*s", (int)strcspn(p + 6, "\""), p + 6);
+        const char *nm = strstr(p, "\"name\":\"");
+        if (nm && !strncmp(nm + 8, "phone", 5)) snprintf(pid_, sizeof pid_, "%s", id_); else snprintf(lid, sizeof lid, "%s", id_);
+    }
+    char rv[100]; snprintf(rv, sizeof rv, "devices revoke %s", pid_);
+    CHECK(pid_[0] && lid[0] && run(rv) == 0);
+    CHECK(http("POST", "/api/call", NULL, tok, NULL, NULL, "{\"cmd\":\"session.list\"}") == 401);
+    CHECK(http("GET", "/", NULL, NULL, ck, NULL, NULL) == 200 && strstr(body_of(), "Pair this device") == NULL);
+    snprintf(rv, sizeof rv, "devices revoke %s", lid);
+    CHECK(run(rv) == 0);
+    CHECK(http("GET", "/", NULL, NULL, ck, NULL, NULL) == 200 && strstr(body_of(), "Pair this device") != NULL);
+
+    /* wrong codes are throttled */
+    int last = 0;
+    for (int i = 0; i < 12; i++) last = http("POST", "/api/pair", NULL, NULL, NULL, NULL, "{\"code\":\"AAAAA-AAAAA\"}");
+    CHECK(last == 429);
+
+    kill(hp, SIGTERM); waitpid(hp, NULL, 0);
+    snprintf(cmd, sizeof cmd, "rm -rf '%s'", root); (void)system(cmd);
+    return T_DONE();
+}

@@ -6,6 +6,7 @@
 #include "core/json.h"
 #include "host/host.h"
 #include "host/server.h"
+#include "remote/remote.h"
 #include "mcp/mcp.h"
 #include "platform/proc.h"
 #include <limits.h>
@@ -72,6 +73,13 @@ typedef struct { aj *o; } A;
 static A args_new(void) { return (A){ aj_new(AJ_OBJ) }; }
 static char *args_take(A *a) { char *s = aj_dump(a->o); aj_free(a->o); a->o = NULL; return s; }
 
+static void h_pair(const aj *r) {
+    printf("Pairing code: %s  (works once, for 10 minutes)\n", aj_str(r, "code", ""));
+    const char *url = aj_str(r, "url", "");
+    if (*url) printf("On the phone or tablet, open %s or the aer ai app, and enter the code.\n", url);
+    else printf("This host is not listening for devices. Restart it with: aer-ai host stop && aer-ai host serve --listen 127.0.0.1:8765\n"
+                "(use your Tailscale address instead of 127.0.0.1 to reach it from a phone)\n");
+}
 static int run_simple(const char *cmd, A *a, void (*human)(const aj *)) {
     char *js = args_take(a);
     aj *res = NULL;
@@ -172,8 +180,15 @@ static int host_cmd(int argc, char **argv) {
         const char *err;
         aa_host *h = aa_host_open(g_state, &o, &err);
         if (!h) { fprintf(stderr, "aer-ai host: %s\n", err); return 1; }
-        const char *ie = opt(argc, argv, "--idle-exit");
-        int r = aa_host_serve(h, g_state, ie ? atoi(ie) : 30000);
+        const char *ie = opt(argc, argv, "--idle-exit"), *la = opt(argc, argv, "--listen");
+        int tcp = -1;
+        if (la) {
+            bool lan = false; for (int i = 0; i < argc; i++) if (!strcmp(argv[i], "--allow-lan")) lan = true;
+            char why[300];
+            if ((tcp = aa_remote_listen(la, lan, why, sizeof why)) < 0) { fprintf(stderr, "aer-ai host: %s\n", why); aa_host_close(h); return 2; }
+            fprintf(stderr, "aer-ai host: devices can connect at http://%s/ (pair with `aer-ai devices pair`)\n", la);
+        }
+        int r = aa_host_serve(h, g_state, ie ? atoi(ie) : 30000, tcp);
         aa_host_close(h);
         if (r == -17 /* EEXIST */) { fprintf(stderr, "aer-ai host: another host already serves %s\n", g_state); return 5; }
         return r ? 1 : 0;
@@ -213,7 +228,7 @@ int main(int argc, char **argv) {
         if (!strcmp(cmd, "completion")) {
             const char *sh = ac ? av[0] : "bash";
             printf(!strcmp(sh, "zsh") ? "#compdef aer-ai\n_arguments '1: :(%s)'\n" : "complete -W \"%s\" aer-ai\n",
-                   "open run doctor agents list inbox inspect follow send wait stop revert allow deny answer schedule notes host mcp call commands completion version help");
+                   "open run doctor agents list inbox inspect follow send wait stop revert allow deny answer schedule notes host devices mcp call commands completion version help");
             return 0;
         }
         if (g_json) { putchar('['); for (size_t k = 0; k < n; k++) printf("%s{\"name\":\"%s\",\"mcp\":%s%s%s,\"sdk\":%s%s%s,\"args\":\"%s\"}", k ? "," : "", t[k].name, t[k].mcp ? "\"" : "", t[k].mcp ? t[k].mcp : "null", t[k].mcp ? "\"" : "", t[k].sdk ? "\"" : "", t[k].sdk ? t[k].sdk : "null", t[k].sdk ? "\"" : "", t[k].schema); puts("]"); }
@@ -225,6 +240,19 @@ int main(int argc, char **argv) {
     if (!strcmp(cmd, "mcp")) {
         if (!ac || strcmp(av[0], "serve")) { fputs("usage: aer-ai mcp serve --stdio\n", stderr); return 2; }
         return aa_mcp_serve_stdio(g_state);
+    }
+    if (!strcmp(cmd, "devices")) {
+        const char *sub = ac ? av[0] : "list";
+        A a = args_new();
+        if (!strcmp(sub, "pair")) {
+            const char *nm = opt(ac, av, "--name"), *sc = opt(ac, av, "--scopes");
+            if (nm) aj_set_str(a.o, "name", nm);
+            if (sc) aj_set_str(a.o, "scopes", sc);
+            return run_simple("device.pair_code", &a, h_pair);
+        }
+        if (!strcmp(sub, "list")) return run_simple("device.list", &a, NULL);
+        if (!strcmp(sub, "revoke") && ac > 1) { aj_set_str(a.o, "device_id", av[1]); return run_simple("device.revoke", &a, NULL); }
+        aj_free(a.o); fputs("usage: aer-ai devices pair [--name N] [--scopes read,respond,work] | list | revoke ID\n", stderr); return 2;
     }
     if (!strcmp(cmd, "doctor")) { A a = args_new(); return run_simple("doctor", &a, h_doctor); }
     if (!strcmp(cmd, "agents")) { A a = args_new(); aj_set_bool(a.o, "probe", flag(ac, av, "--probe")); aj_set_bool(a.o, "include_catalog", flag(ac, av, "--all")); return run_simple("agents.list", &a, NULL); }

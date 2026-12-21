@@ -6,6 +6,7 @@
 #define AA_DECISION_H
 #include <stdint.h>
 #include <stdbool.h>
+#include "core/json.h"
 
 typedef enum { AD_PENDING, AD_ALLOWED, AD_DENIED, AD_EXPIRED, AD_CANCELLED, AD_REVOKED, AD_USED } aa_dec_state;
 typedef enum {
@@ -67,4 +68,10 @@ aa_dec_err aa_grant_from(const aa_decision *d, const char *op_prefix, int64_t ex
 /* Fail-closed: true unless argv is on a small allowlist of known non-destructive commands
  * (test runners, builds, read-only git). Only allowlisted operations may get reusable grants. */
 bool aa_op_destructive(const char *const *argv);
+
+/* What a person must see before allowing a pending decision (an inbox entry): the exact argv,
+ * shell-quoted so argument boundaries are visible, else the canonical op target. Writes
+ * "kind\ttarget". Returns false if that is not the complete request (the host truncated the op),
+ * in which case no one-click allow may be offered. The agent's free-text detail is never used. */
+bool aa_dec_shown_request(const aj *inbox_entry, aa_buf *out);
 #endif

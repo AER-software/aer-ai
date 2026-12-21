@@ -3,6 +3,7 @@
 #include "ui.h"
 #include "aer_ai/aer_ai.h"
 #include "core/json.h"
+#include "policy/decision.h"
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -25,6 +26,7 @@ typedef struct { char id[48], title[128], agent[32], state[24], cwd[512], branch
 typedef struct {
     char id[48], session[48], kind[16], op[1024], detail[4096], cwd[1024], host[64], by[64], title[128], text[2048];
     char choices[6][64]; int nchoices, rev; bool destructive, cut; int64_t expires, seen_ms;
+    char rkind[32], req[8192]; /* the exact request (argv or canonical op), never the agent's own description */
 } dec_t;
 
 enum { V_WORK, V_INBOX, V_NEW };
@@ -127,7 +129,15 @@ void aa_ui_refresh(aa_ui *u) {
             x->cut |= cpy_shown(x->op, sizeof x->op, aj_str(d, "op", "")); x->cut |= cpy_shown(x->detail, sizeof x->detail, aj_str(d, "detail", ""));
             x->cut |= cpy_shown(x->cwd, sizeof x->cwd, aj_str(d, "cwd", "")); x->cut |= cpy_shown(x->host, sizeof x->host, aj_str(d, "host", ""));
             x->cut |= cpy_shown(x->by, sizeof x->by, aj_str(d, "requested_by", "")); cpy_shown(x->title, sizeof x->title, aj_str(d, "session_title", ""));
-            x->cut |= cpy_shown(x->text, sizeof x->text, aj_str(d, "text", "")); x->rev = (int)aj_num(d, "revision", 1); x->destructive = aj_bool(d, "destructive", false);
+            x->cut |= cpy_shown(x->text, sizeof x->text, aj_str(d, "text", ""));
+            if (strcmp(x->kind, "question")) {
+                aa_buf rq = {0};
+                if (!aa_dec_shown_request(d, &rq)) x->cut = true;
+                const char *tab = memchr(rq.p ? rq.p : "", '\t', rq.n);
+                if (!tab) x->cut = true;
+                else { char k[32]; snprintf(k, sizeof k, "%.*s", (int)(tab - rq.p), rq.p); x->cut |= cpy_shown(x->rkind, sizeof x->rkind, k); x->cut |= cpy_shown(x->req, sizeof x->req, tab + 1); }
+                aa_buf_free(&rq);
+            } x->rev = (int)aj_num(d, "revision", 1); x->destructive = aj_bool(d, "destructive", false);
             x->expires = aj_get(d, "expires_in_ms") ? (int64_t)time(NULL) * 1000 + (int64_t)aj_num(d, "expires_in_ms", 0) : 0;
             for (aj *c = aj_get(d, "choices") ? aj_get(d, "choices")->child : NULL; c && x->nchoices < 6; c = c->next)
                 x->cut |= cpy_shown(x->choices[x->nchoices++], 64, c->t == AJ_STR ? c->s : aj_str(c, "label", ""));
@@ -321,9 +331,9 @@ static double approval_panel(aa_ui *u, aa_canvas *cv, double x, double bottom, d
     bool q = !strcmp(d->kind, "question");
     double pad = 16, inner = w - 2 * pad;
     static char head[8192], meta[4096]; /* large enough for every field; overflow below marks the decision cut */
-    char opk[64]; cpy(opk, sizeof opk, d->op); char *c = strchr(opk, ':'); if (c) *c = 0; else if (strlen(d->op) >= sizeof opk) d->cut = true;
+
     int hk = q ? snprintf(head, sizeof head, "%s", d->text[0] ? d->text : d->detail)
-               : snprintf(head, sizeof head, "Wants to %s: %s", opk, d->detail[0] ? d->detail : d->op);
+               : snprintf(head, sizeof head, "Wants to %s: %s", d->rkind, d->req);
     if (hk < 0 || (size_t)hk >= sizeof head) d->cut = true; /* what is drawn must be all there is */
     long mins = d->expires ? (long)((d->expires - (int64_t)time(NULL) * 1000) / 60000) : 0;
     int mk = q ? snprintf(meta, sizeof meta, "%s%s", d->by[0] ? "Asked by " : "The agent waits for your answer", d->by)
@@ -331,6 +341,7 @@ static double approval_panel(aa_ui *u, aa_canvas *cv, double x, double bottom, d
     if (mk < 0 || (size_t)mk >= sizeof meta - 200) d->cut = true; /* keep room for the suffixes below */
     if (!q && mins > 0) { size_t l = strlen(meta); snprintf(meta + l, sizeof meta - l, "%ld min", mins); }
     if (!q && d->destructive) { size_t l = strlen(meta); snprintf(meta + l, sizeof meta - l, " · cannot be remembered"); }
+    if (!q && d->detail[0] && strcmp(d->detail, d->req)) { size_t l = strlen(meta); snprintf(meta + l, sizeof meta - l, " · the agent's note (not checked): %.300s%s", d->detail, strlen(d->detail) > 300 ? "…" : ""); }
     if (d->cut) { size_t l = strlen(meta); snprintf(meta + l, sizeof meta - l, " · TOO LONG TO SHOW IN FULL: review it with `aer-ai inspect %s` before allowing", d->session); }
     double hh = wrap(cv, 0, 0, inner, head, strlen(head), AA_FONT_BOLD, u->th.text, false);
     double mh = wrap(cv, 0, 0, inner, meta, strlen(meta), AA_FONT_UI, u->th.muted, false);

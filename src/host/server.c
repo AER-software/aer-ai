@@ -9,6 +9,7 @@
 #include "server.h"
 #include "api/cmd.h"
 #include "platform/digest.h"
+#include "remote/remote.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
@@ -31,7 +32,9 @@
 #define MAX_PENDING 256
 #define MAX_OUTBUF (64u << 20) /* a client that stops reading is disconnected, never buffered without bound */
 
-typedef struct { int fd; aa_buf in, out; char kind[16]; bool closing; char pinned[48]; } client;
+typedef struct { int fd; aa_buf in, out; char kind[16]; bool closing; char pinned[48];
+                 bool http, got, drain; int64_t since; } client; /* http: one request, reply, close after flush */
+#define HTTP_HEADER_MS 30000
 
 /* peer process -> agent session pin (same-uid agents cannot pose as the user by omitting their token) */
 static pid_t parent_of(pid_t p) {
@@ -72,9 +75,9 @@ static pid_t peer_pid(int fd) {
     (void)fd; return -1;
 #endif
 }
-typedef struct { int cfd; long long id; char cmd[64]; aj *args; aa_caller c; char sess[48], kind[16], org[64]; } pending;
+typedef struct { int cfd; long long id; char cmd[64]; aj *args; aa_caller c; char sess[48], kind[16], org[64], dev[48]; } pending;
 /* caller strings live inside the slot; re-point after every copy or move */
-static void fixptr(pending *p) { p->c.session_id = p->sess[0] ? p->sess : NULL; p->c.kind = p->kind; p->c.client_id = p->kind; p->c.org = p->org; p->c.principal = "local-user"; }
+static void fixptr(pending *p) { p->c.session_id = p->sess[0] ? p->sess : NULL; p->c.kind = p->kind; p->c.client_id = p->dev[0] ? p->dev : p->kind; p->c.org = p->org; p->c.principal = "local-user"; }
 
 static volatile sig_atomic_t g_stop;
 static void on_sig(int s) { (void)s; g_stop = 1; }
@@ -86,6 +89,7 @@ int aa_sock_path(const char *dir, char *out, size_t n) {
 }
 
 static void reply(client *cl, long long id, const char *json, size_t n) {
+    if (cl->http) { aa_http_json(&cl->out, 200, json, n); cl->drain = true; return; }
     aa_buf_printf(&cl->out, "{\"id\":%lld,\"result\":", id);
     aa_buf_put(&cl->out, json, n);
     aa_buf_puts(&cl->out, "}\n");
@@ -159,7 +163,7 @@ static bool needs_host(aa_host *h) {
     return src->n > 0;
 }
 
-int aa_host_serve(aa_host *h, const char *dir, int idle_exit_ms) {
+int aa_host_serve(aa_host *h, const char *dir, int idle_exit_ms, int tcp) {
     char lockp[PATH_MAX]; snprintf(lockp, sizeof lockp, "%s/host.lock", dir);
     int lk = open(lockp, O_RDWR | O_CREAT | O_CLOEXEC, 0600);
     int got = -1;
@@ -186,10 +190,11 @@ int aa_host_serve(aa_host *h, const char *dir, int idle_exit_ms) {
     client cl[MAX_CLIENTS]; int ncl = 0;
     static pending pq[MAX_PENDING]; int npq = 0;
     int64_t idle_since = aa_mono_ms();
-    struct pollfd fds[1 + MAX_CLIENTS + 1024];
+    struct pollfd fds[2 + MAX_CLIENTS + 1024];
     while (!g_stop) {
         int n = 0;
         fds[n++] = (struct pollfd){ ls, POLLIN, 0 };
+        fds[n++] = (struct pollfd){ tcp, POLLIN, 0 }; /* fd -1 is ignored by poll */
         for (int i = 0; i < ncl; i++) fds[n++] = (struct pollfd){ cl[i].fd, (short)(POLLIN | (cl[i].out.n ? POLLOUT : 0)), 0 };
         int base = n, timeout = -1;
         int hn = aa_host_pollfds(h, fds + base, 1024, &timeout);
@@ -199,7 +204,12 @@ int aa_host_serve(aa_host *h, const char *dir, int idle_exit_ms) {
             int dd = d < 0 ? 0 : d > 60000 ? 60000 : (int)d;
             if (timeout < 0 || dd < timeout) timeout = dd;
         }
-        bool idle = ncl == 0 && npq == 0 && !needs_host(h);
+        for (int i = 0; i < ncl; i++) if (cl[i].http && !cl[i].got) {
+            int64_t left = cl[i].since + HTTP_HEADER_MS - aa_mono_ms();
+            int l = left < 0 ? 0 : (int)left;
+            if (timeout < 0 || l < timeout) timeout = l;
+        }
+        bool idle = ncl == 0 && npq == 0 && tcp < 0 && !needs_host(h); /* a device listener keeps the host up */
         if (idle && idle_exit_ms >= 0) {
             int64_t left = idle_since + idle_exit_ms - aa_mono_ms();
             if (left <= 0) { struct pollfd q = { ls, POLLIN, 0 }; if (poll(&q, 1, 0) <= 0) break; idle_since = aa_mono_ms(); }
@@ -209,7 +219,7 @@ int aa_host_serve(aa_host *h, const char *dir, int idle_exit_ms) {
         if (pr < 0 && errno != EINTR) break;
         if (pr < 0) for (int i = 0; i < base + hn; i++) fds[i].revents = 0;
         aa_host_process(h, fds + base, hn);
-        int polled = base - 1; /* clients present in this poll set; later accepts wait for the next round */
+        int polled = base - 2; /* clients present in this poll set; later accepts wait for the next round */
         if (fds[0].revents & POLLIN) {
             for (;;) {
                 int fd = accept(ls, NULL, NULL);
@@ -220,15 +230,51 @@ int aa_host_serve(aa_host *h, const char *dir, int idle_exit_ms) {
 #ifdef SO_NOSIGPIPE
                 int one = 1; setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof one);
 #endif
-                cl[ncl] = (client){ .fd = fd };
+                cl[ncl] = (client){ .fd = fd, .since = aa_mono_ms() };
                 pid_t pp = peer_pid(fd);
                 const char *ps = pp > 0 ? agent_of_peer(h, pp) : NULL;
                 if (ps) snprintf(cl[ncl].pinned, sizeof cl[ncl].pinned, "%s", ps);
                 ncl++;
             }
         }
+        if (fds[1].revents & POLLIN) {
+            for (;;) { /* device connections: authenticated per request by device token (remote.c) */
+                int fd = accept(tcp, NULL, NULL);
+                if (fd < 0) break;
+                if (ncl >= MAX_CLIENTS) { close(fd); continue; }
+                fcntl(fd, F_SETFD, FD_CLOEXEC); aa_set_nonblock(fd);
+#ifdef SO_NOSIGPIPE
+                int one = 1; setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof one);
+#endif
+                cl[ncl++] = (client){ .fd = fd, .http = true, .since = aa_mono_ms() };
+            }
+        }
         for (int i = 0; i < polled; i++) {
-            short re = fds[1 + i].revents;
+            short re = fds[2 + i].revents;
+            if ((re & POLLIN) && cl[i].http) {
+                char b[65536];
+                ssize_t k = read(cl[i].fd, b, sizeof b);
+                if (k <= 0) cl[i].closing = true;
+                else if (!cl[i].got) {
+                    aa_buf_put(&cl[i].in, b, (size_t)k);
+                    long L = aa_http_complete(cl[i].in.p, cl[i].in.n);
+                    if (L < 0) { aa_http_json(&cl[i].out, 413, "{\"ok\":false}", 12); cl[i].got = cl[i].drain = true; }
+                    else if (L > 0) {
+                        cl[i].got = true;
+                        aa_remote_call rc = { 0 };
+                        int r = aa_remote_handle(h, cl[i].in.p, (size_t)L, &cl[i].out, &rc);
+                        if (r == AA_RC_PENDING) {
+                            if (npq >= MAX_PENDING) { aa_http_json(&cl[i].out, 503, "{\"ok\":false}", 12); cl[i].drain = true; aj_free(rc.args); }
+                            else {
+                                pending *p = &pq[npq++]; *p = (pending){ .cfd = cl[i].fd, .args = rc.args };
+                                snprintf(p->cmd, sizeof p->cmd, "%s", rc.cmd); snprintf(p->kind, sizeof p->kind, "%s", rc.kind); snprintf(p->dev, sizeof p->dev, "%s", rc.device);
+                                fixptr(p);
+                            }
+                        } else cl[i].drain = true;
+                    }
+                }
+                re &= (short)~POLLIN;
+            }
             if (re & POLLIN) {
                 char b[65536];
                 ssize_t k = read(cl[i].fd, b, sizeof b);
@@ -244,6 +290,7 @@ int aa_host_serve(aa_host *h, const char *dir, int idle_exit_ms) {
                     }
                 }
             }
+            if (cl[i].http && !cl[i].got && aa_mono_ms() - cl[i].since > HTTP_HEADER_MS) cl[i].closing = true; /* slow or idle sender */
             if ((re & POLLOUT) && cl[i].out.n) {
                 ssize_t k = write(cl[i].fd, cl[i].out.p, cl[i].out.n);
                 if (k > 0) { memmove(cl[i].out.p, cl[i].out.p + k, cl[i].out.n - (size_t)k); cl[i].out.n -= (size_t)k; }
@@ -264,6 +311,7 @@ int aa_host_serve(aa_host *h, const char *dir, int idle_exit_ms) {
             pq[i] = pq[--npq]; i--;
         }
         for (int i = 0; i < ncl; i++) {
+            if (cl[i].drain && !cl[i].out.n) cl[i].closing = true; /* HTTP response fully written */
             if (!cl[i].closing || cl[i].out.n) { if (!cl[i].closing) continue; }
             /* a closing client's leftover output is dropped: it disconnected */
             close(cl[i].fd); aa_buf_free(&cl[i].in); aa_buf_free(&cl[i].out);
@@ -272,7 +320,7 @@ int aa_host_serve(aa_host *h, const char *dir, int idle_exit_ms) {
     }
     for (int i = 0; i < npq; i++) aj_free(pq[i].args);
     for (int i = 0; i < ncl; i++) { if (cl[i].out.n) { ssize_t k = write(cl[i].fd, cl[i].out.p, cl[i].out.n); (void)k; } close(cl[i].fd); aa_buf_free(&cl[i].in); aa_buf_free(&cl[i].out); }
-    unlink(sp); close(ls); unlink(pidp); /* new clients now start a fresh host, which waits for our lock */
+    unlink(sp); close(ls); if (tcp >= 0) close(tcp); unlink(pidp); /* new clients now start a fresh host, which waits for our lock */
     aa_host_shutdown(h); /* explicit host termination stops owned children; detaching a UI never does */
     close(lk);
     return 0;

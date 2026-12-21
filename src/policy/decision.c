@@ -1,4 +1,5 @@
 #include "decision.h"
+#include "core/json.h"
 #include <stdio.h>
 #include <string.h>
 #include <strings.h>
@@ -149,4 +150,31 @@ bool aa_op_destructive(const char *const *argv) {
     /* git is never grantable: repository config and attributes (written by agents) can make any
      * subcommand run code via pagers, textconv, filters or fsmonitor. Approve git per use. */
     return true;
+}
+
+static void shq(aa_buf *b, const char *a) {
+    bool plain = *a != 0;
+    for (const char *p = a; *p; p++) if (!(isalnum((unsigned char)*p) || strchr("-_./=:,+@%", *p))) plain = false;
+    if (plain) { aa_buf_puts(b, a); return; }
+    aa_buf_putc(b, '\'');
+    for (const char *p = a; *p; p++) { if (*p == '\'') aa_buf_puts(b, "'\\''"); else aa_buf_putc(b, *p); }
+    aa_buf_putc(b, '\'');
+}
+bool aa_dec_shown_request(const aj *d, aa_buf *out) {
+    const char *op = aj_str(d, "op", ""), *c = strchr(op, ':');
+    aa_buf_put(out, op, c ? (size_t)(c - op) : strlen(op));
+    aa_buf_putc(out, '\t');
+    const aj *argv = aj_get(d, "argv");
+    if (argv && argv->t == AJ_ARR && argv->len) {
+        bool first = true;
+        for (const aj *a = argv->child; a; a = a->next) {
+            if (a->t != AJ_STR || strlen(a->s) != a->sn) return false; /* non-string or embedded NUL: cannot be shown faithfully */
+            if (!first) aa_buf_putc(out, ' ');
+            shq(out, a->s); first = false;
+        }
+        return true;
+    }
+    if (!c) return strlen(op) < sizeof ((aa_decision *)0)->op - 1;
+    aa_buf_puts(out, c + 1);
+    return strlen(op) < sizeof ((aa_decision *)0)->op - 1; /* at the cap the host may have cut it */
 }

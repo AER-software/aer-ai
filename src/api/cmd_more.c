@@ -1,5 +1,6 @@
 /* Projects, doctor, notes, schedules, event sources/routes, tasks, workspaces, organization. */
 #include "cmd_int.h"
+#include "remote/remote.h"
 #include "platform/proc.h"
 #include "platform/digest.h"
 #include "sched/cron.h"
@@ -1004,5 +1005,38 @@ CMD(c_changes_wait) {
     int64_t seq = aa_host_seq(h), after = (int64_t)aj_num(a, "after", -1);
     if (after >= 0 && seq <= after && aj_num(a, "_deadline", 0) > (double)aa_host_now(h)) return AA_RC_PENDING;
     jw_kint(w, "seq", seq);
+    return 0;
+}
+
+/* Device management is local-only: a paired device can neither mint codes nor list or revoke others. */
+static bool local_kind(const aa_caller *c) { return c && c->kind && (!strcmp(c->kind, "cli") || !strcmp(c->kind, "ui") || !strcmp(c->kind, "sdk")); }
+CMD(c_device_pair_code) {
+    if (!local_kind(c)) FAIL(E_DENIED, "pairing codes are made on the host computer");
+    const char *sc = aj_str(a, "scopes", "read,respond,work");
+    if (!aa_remote_scopes_valid(sc)) FAIL(E_INVALID, "scopes is a comma list of read, respond and work");
+    char code[16]; aa_remote_new_code(h, aj_str(a, "name", ""), sc, code);
+    jw_kstr(w, "code", code); jw_kint(w, "expires_in_ms", 600000); jw_kstr(w, "scopes", sc);
+    const char *ad = aa_remote_addr();
+    if (*ad) { char u[200]; snprintf(u, sizeof u, "http://%s/", ad); jw_kstr(w, "url", u); }
+    return 0;
+}
+CMD(c_device_list) {
+    (void)a;
+    if (!local_kind(c)) FAIL(E_DENIED, "devices are listed on the host computer");
+    aa_coll *ds = aa_host_coll(h, AC_COLL_DEVICES);
+    jw_key(w, "devices"); jw_arr(w);
+    for (size_t i = 0; i < ds->n; i++) {
+        jw_obj(w); jw_kstr(w, "id", ds->o[i].id); jw_kstr(w, "name", aj_str(ds->o[i].v, "name", ""));
+        jw_kstr(w, "scopes", aj_str(ds->o[i].v, "scopes", "")); jw_kint(w, "created", (long long)aj_num(ds->o[i].v, "created", 0)); jw_end_obj(w);
+    }
+    jw_end_arr(w);
+    return 0;
+}
+CMD(c_device_revoke) {
+    if (!local_kind(c)) FAIL(E_DENIED, "devices are revoked on the host computer");
+    const char *id = aj_str(a, "device_id", "");
+    if (!obj_get(h, AC_COLL_DEVICES, id)) FAIL(E_NOT_FOUND, "no device '%s'", id);
+    if (aa_host_del(h, AC_COLL_DEVICES, id)) FAIL(E_INTERNAL, "could not remove the device");
+    jw_kstr(w, "revoked", id);
     return 0;
 }
