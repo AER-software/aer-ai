@@ -563,6 +563,52 @@ int main(void) {
         r = call(&CLI, "hosts.details", qq); CHECK_STR(errcode(r), "not_found"); aj_free(r);
         unsetenv("AER_AI_SSH_KEYSCAN");
     }
+    { /* F072 files: incremental reads, exact bytes, conflict with merge, trash/restore, search excludes, quick open, containment */
+        char fd7[700], c2[1600], qq[2400], FS[48], ver[100];
+        snprintf(fd7, sizeof fd7, "%s/f72", root);
+        snprintf(c2, sizeof c2, "mkdir -p '%s/src' '%s/node_modules' && cd '%s' && printf 'one\\ntwo\\n' > a.txt && printf 'caf\\351\\n' > latin1.txt && "
+            "awk 'BEGIN{for(i=0;i<60000;i++) printf \"line %%06d of a big file\\n\", i}' > big.txt && echo 'int needle;' > src/m.c && echo 'needle()' > node_modules/x.js && ln -s /etc out", fd7, fd7, fd7); CHECK(system(c2) == 0);
+        snprintf(qq, sizeof qq, "{\"cwd\":\"%s\",\"agent\":\"fixture\",\"title\":\"files\",\"worktree\":false}", fd7); open_sess(qq, FS);
+#define FQ(...) (snprintf(qq, sizeof qq, __VA_ARGS__), qq)
+        aj *r = call(&CLI, "files.read", FQ("{\"session_id\":\"%s\",\"path\":\"../f72/../a\"}", FS)); CHECK_STR(errcode(r), "not_found"); aj_free(r);
+        r = call(&CLI, "files.read", FQ("{\"session_id\":\"%s\",\"path\":\"out/hosts\"}", FS)); CHECK_STR(errcode(r), "not_found"); aj_free(r);
+        /* a big file in parts, each ending at a line */
+        long long off = 0, total = 0; int parts = 0; bool lines_ok = true;
+        for (;;) { r = call(&CLI, "files.read", FQ("{\"session_id\":\"%s\",\"path\":\"big.txt\",\"offset\":%lld,\"limit\":300000}", FS, off)); if (!ok(r)) { aj_free(r); break; }
+            const char *t = aj_str(r, "text", ""); size_t L = strlen(t); total += (long long)L; parts++; if (L && t[L - 1] != '\n') lines_ok = false;
+            bool eof = aj_bool(r, "eof", true); off = (long long)aj_num(r, "next_offset", 0); aj_free(r); if (eof || parts > 20) break; }
+        CHECK(parts >= 5 && lines_ok && total == 60000LL * 26);
+        /* not UTF-8: exact bytes, and edits keep them */
+        r = call(&CLI, "files.read", FQ("{\"session_id\":\"%s\",\"path\":\"latin1.txt\"}", FS)); CHECK(ok(r) && !strcmp(aj_str(r, "encoding", ""), "not-utf8") && !strcmp(aj_str(r, "hex", ""), "636166e90a")); snprintf(ver, sizeof ver, "%s", aj_str(r, "version", "")); aj_free(r);
+        r = call(&CLI, "files.replace", FQ("{\"session_id\":\"%s\",\"path\":\"latin1.txt\",\"find\":\"caf\",\"replace\":\"cof\",\"base_version\":\"%s\"}", FS, ver)); CHECK(ok(r) && aj_num(r, "replaced", 0) == 1); aj_free(r);
+        r = call(&CLI, "files.read", FQ("{\"session_id\":\"%s\",\"path\":\"latin1.txt\"}", FS)); CHECK(ok(r) && !strcmp(aj_str(r, "hex", ""), "636f66e90a")); aj_free(r);
+        /* an outside edit while open: nothing written, a merge offered */
+        r = call(&CLI, "files.read", FQ("{\"session_id\":\"%s\",\"path\":\"a.txt\"}", FS)); snprintf(ver, sizeof ver, "%s", aj_str(r, "version", "")); aj_free(r);
+        usleep(20000); snprintf(c2, sizeof c2, "printf 'ONE\\ntwo\\n' > '%s/a.txt'", fd7); CHECK(system(c2) == 0);
+        r = call(&CLI, "files.write", FQ("{\"session_id\":\"%s\",\"path\":\"a.txt\",\"text\":\"one\\ntwo\\nthree\\n\",\"base_version\":\"%s\",\"base_text\":\"one\\ntwo\\n\"}", FS, ver));
+        CHECK(ok(r) && !aj_bool(r, "written", true) && aj_bool(r, "merge_clean", false) && !strcmp(aj_str(r, "merged", ""), "ONE\ntwo\nthree\n")); snprintf(ver, sizeof ver, "%s", aj_str(r, "version", "")); aj_free(r);
+        { FILE *af = NULL; char fp[800], got[64] = ""; snprintf(fp, sizeof fp, "%s/a.txt", fd7); af = fopen(fp, "r"); if (af) { size_t n = fread(got, 1, sizeof got - 1, af); got[n] = 0; fclose(af); } CHECK_STR(got, "ONE\ntwo\n"); }
+        r = call(&CLI, "files.write", FQ("{\"session_id\":\"%s\",\"path\":\"a.txt\",\"text\":\"ONE\\ntwo\\nthree\\n\",\"base_version\":\"%s\"}", FS, ver)); CHECK(ok(r) && aj_bool(r, "written", false)); aj_free(r);
+        { aa_caller ag = { "agent", "agent", "s_other", "local-user", "" }; r = call(&ag, "files.write", FQ("{\"session_id\":\"%s\",\"path\":\"a.txt\",\"text\":\"x\",\"base_version\":\"%s\"}", FS, ver)); CHECK_STR(errcode(r), "permission_denied"); aj_free(r); }
+        /* create, move, trash, restore; nothing is overwritten */
+        r = call(&CLI, "files.create", FQ("{\"session_id\":\"%s\",\"path\":\"a.txt\"}", FS)); CHECK_STR(errcode(r), "conflict"); aj_free(r);
+        r = call(&CLI, "files.create", FQ("{\"session_id\":\"%s\",\"path\":\"src/new.c\",\"text\":\"x\\n\"}", FS)); CHECK(ok(r)); aj_free(r);
+        r = call(&CLI, "files.rename", FQ("{\"session_id\":\"%s\",\"path\":\"src/new.c\",\"to\":\"src/m.c\"}", FS)); CHECK_STR(errcode(r), "conflict"); aj_free(r);
+        r = call(&CLI, "files.rename", FQ("{\"session_id\":\"%s\",\"path\":\"src/new.c\",\"to\":\"moved.c\"}", FS)); CHECK(ok(r)); aj_free(r);
+        r = call(&CLI, "files.rename", FQ("{\"session_id\":\"%s\",\"path\":\"moved.c\",\"to\":\"../escaped.c\"}", FS)); CHECK_STR(errcode(r), "invalid_argument"); aj_free(r);
+        r = call(&CLI, "files.trash", FQ("{\"session_id\":\"%s\",\"path\":\"moved.c\"}", FS)); CHECK(ok(r)); char TR[48]; snprintf(TR, sizeof TR, "%s", aj_str(r, "trash_id", "")); aj_free(r);
+        { char fp[800]; struct stat tst; snprintf(fp, sizeof fp, "%s/moved.c", fd7); CHECK(stat(fp, &tst) != 0);
+          r = call(&CLI, "files.restore", FQ("{\"session_id\":\"%s\",\"trash_id\":\"%s\"}", FS, TR)); CHECK(ok(r)); aj_free(r); CHECK(stat(fp, &tst) == 0); }
+        r = call(&CLI, "files.trash", FQ("{\"session_id\":\"%s\",\"path\":\"out\"}", FS)); CHECK(ok(r)); aj_free(r); /* the link itself goes, /etc is untouched */
+        { struct stat est; CHECK(stat("/etc/hosts", &est) == 0); }
+        /* search with excludes; quick open */
+        r = call(&CLI, "files.search", FQ("{\"session_id\":\"%s\",\"query\":\"needle\"}", FS)); CHECK(ok(r) && aj_get(r, "matches")->len == 2); aj_free(r);
+        r = call(&CLI, "files.search", FQ("{\"session_id\":\"%s\",\"query\":\"needle\",\"exclude\":[\"node_modules\"]}", FS));
+        CHECK(ok(r) && aj_get(r, "matches")->len == 1 && !strcmp(aj_str(aj_at(aj_get(r, "matches"), 0), "path", ""), "src/m.c") && aj_num(aj_at(aj_get(r, "matches"), 0), "column", 0) == 5); aj_free(r);
+        r = call(&CLI, "files.quick_open", FQ("{\"session_id\":\"%s\",\"query\":\"mc\"}", FS)); CHECK(ok(r) && aj_get(r, "files")->len >= 1 && !strcmp(aj_at(aj_get(r, "files"), 0)->s, "src/m.c")); aj_free(r);
+        r = call(&CLI, "files.list", FQ("{\"session_id\":\"%s\",\"path\":\"src\"}", FS)); CHECK(ok(r) && aj_get(r, "entries")->len == 1); aj_free(r);
+#undef FQ
+    }
     { /* F097 wake: nothing sent until asked; setup diagnostics; the packet is exact; shutdown needs the name */
         aj *r = call(&CLI, "hosts.add", "{\"name\":\"nas\",\"address\":\"10.0.0.9\"}"); CHECK(ok(r)); char WH[48]; snprintf(WH, sizeof WH, "%s", aj_str(r, "host_id", "")); aj_free(r);
         char qq[400]; snprintf(qq, sizeof qq, "{\"host_id\":\"%s\"}", WH);
