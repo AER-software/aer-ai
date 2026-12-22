@@ -1550,6 +1550,43 @@ char q2[600];
         r = call(&CLI, "preview.recent", "{}"); { bool fnd = false; for (const aj *x = aj_get(r, "servers")->child; x; x = x->next) if (aj_num(x, "port", 0) == lport && !aj_bool(x, "listening", true)) fnd = true; CHECK(fnd); } aj_free(r);
         snprintf(q5, sizeof q5, "{\"session_id\":\"%s\",\"op\":\"back\"}", P2); r = call(&CLI, "preview.nav", q5); CHECK(ok(r)); aj_free(r);
         { aa_caller other = { "cli", "cli", NULL, "x", "other-org" }; snprintf(q5, sizeof q5, "{\"session_id\":\"%s\",\"op\":\"reload\"}", P1); r = call(&other, "preview.nav", q5); CHECK_STR(errcode(r), "not_found"); aj_free(r); }
+        { aa_caller ag2 = { "agent", "x", P2, "local-user", "" }; snprintf(q5, sizeof q5, "{\"session_id\":\"%s\",\"op\":\"reload\"}", P1); r = call(&ag2, "preview.nav", q5); CHECK_STR(errcode(r), "not_found"); aj_free(r);
+          snprintf(q5, sizeof q5, "{\"session_id\":\"%s\",\"op\":\"devtools\"}", P2); r = call(&ag2, "preview.nav", q5); CHECK_STR(errcode(r), "permission_denied"); aj_free(r); }
+    }
+    { /* F078 two workers contend for one window; protected input never stored; Stop revokes pending input; background input skipped */
+        char q8[900], W1[48], W2[48]; aj *r;
+        snprintf(q8, sizeof q8, "{\"cwd\":\"%s\",\"agent\":\"fixture\",\"title\":\"w1\",\"worktree\":false}", proj); open_sess(q8, W1);
+        snprintf(q8, sizeof q8, "{\"cwd\":\"%s\",\"agent\":\"fixture\",\"title\":\"w2\",\"worktree\":false}", proj); open_sess(q8, W2);
+        aa_caller a1 = { "agent", "x", W1, "local-user", "" }, a2 = { "agent", "x", W2, "local-user", "" };
+        r = call(&a1, "desktop.lease", "{\"window_id\":\"win1\",\"app\":\"com.example.notes\"}"); CHECK_STR(errcode(r), "permission_denied"); aj_free(r); /* not approved yet */
+        r = call(&a1, "desktop.allow", "{\"app\":\"com.example.notes\"}"); CHECK_STR(errcode(r), "permission_denied"); aj_free(r); /* agents never approve */
+        r = call(&CLI, "desktop.allow", "{\"app\":\"com.example.notes\"}"); CHECK(ok(r)); aj_free(r);
+        r = call(&a1, "desktop.lease", "{\"window_id\":\"win1\",\"app\":\"com.example.notes\"}"); CHECK(ok(r)); aj_free(r);
+        r = call(&a2, "desktop.lease", "{\"window_id\":\"win1\",\"app\":\"com.example.notes\"}"); CHECK_STR(errcode(r), "conflict"); CHECK(strstr(aj_str(aj_get(r, "error"), "message", ""), W1)); aj_free(r);
+        r = call(&a2, "desktop.act", "{\"window_id\":\"win1\",\"action\":\"click\",\"x\":5,\"y\":5}"); CHECK_STR(errcode(r), "conflict"); aj_free(r);
+        r = call(&a1, "desktop.act", "{\"window_id\":\"win1\",\"action\":\"type\",\"text\":\"hunter2-pass\",\"protected\":true}"); CHECK(ok(r)); char st1[48]; snprintf(st1, sizeof st1, "%s", aj_str(r, "step_id", "")); aj_free(r);
+        r = call(&CLI, "desktop.timeline", "{}"); { char *dd = aj_dump(r); CHECK(!strstr(dd, "hunter2") && strstr(dd, "************")); free(dd); } aj_free(r);
+        { const aj *d = aa_coll_get(aa_host_coll(H, AC_COLL_SETTINGS), "desktop")->v; char *dd = aj_dump(d); CHECK(!strstr(dd, "hunter2")); free(dd); }
+        r = call(&a1, "desktop.next", "{}"); CHECK_STR(errcode(r), "permission_denied"); aj_free(r);
+        r = call(&CLI, "desktop.next", "{}"); CHECK_STR(aj_str(aj_get(r, "step"), "text", ""), "hunter2-pass"); aj_free(r);
+        snprintf(q8, sizeof q8, "{\"step_id\":\"%s\",\"ok\":true,\"observed\":\"field filled\"}", st1); r = call(&CLI, "desktop.report", q8); CHECK(ok(r)); aj_free(r);
+        r = call(&CLI, "desktop.report", q8); CHECK_STR(errcode(r), "conflict"); aj_free(r);
+        r = call(&a1, "desktop.act", "{\"window_id\":\"win1\",\"action\":\"type\",\"text\":\"bg\",\"background\":true}"); CHECK_STR(aj_str(r, "state", ""), "skipped"); aj_free(r);
+        r = call(&a1, "desktop.act", "{\"window_id\":\"win1\",\"action\":\"click\",\"x\":10,\"y\":20}"); CHECK_STR(aj_str(r, "state", ""), "pending"); aj_free(r);
+        r = call(&a1, "desktop.act", "{\"window_id\":\"win1\",\"action\":\"type\",\"text\":\"sk-ant-api03-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\"}"); CHECK(ok(r)); aj_free(r); /* key-looking text is protected without asking */
+        r = call(&CLI, "desktop.control", "{\"op\":\"pause\"}"); aj_free(r);
+        r = call(&CLI, "desktop.next", "{}"); CHECK(aj_bool(r, "held", false) && !aj_get(r, "step")); aj_free(r);
+        r = call(&a1, "desktop.control", "{\"op\":\"stop\"}"); CHECK_STR(errcode(r), "permission_denied"); aj_free(r);
+        r = call(&CLI, "desktop.control", "{\"op\":\"stop\"}"); CHECK(aj_num(r, "revoked", 0) == 2); aj_free(r);
+        r = call(&a1, "desktop.act", "{\"window_id\":\"win1\",\"action\":\"click\",\"x\":1,\"y\":1}"); CHECK_STR(errcode(r), "conflict"); aj_free(r);
+        r = call(&CLI, "desktop.control", "{\"op\":\"resume\"}"); aj_free(r);
+        r = call(&CLI, "desktop.next", "{}"); CHECK(!aj_get(r, "step")); aj_free(r); /* nothing revoked comes back */
+        r = call(&a1, "desktop.act", "{\"window_id\":\"win1\",\"action\":\"click\",\"x\":1,\"y\":1}"); CHECK_STR(errcode(r), "conflict"); aj_free(r); /* Stop also ended the lease */
+        r = call(&a2, "desktop.lease", "{\"window_id\":\"win1\",\"app\":\"com.example.notes\"}"); CHECK(ok(r)); aj_free(r);
+        aa_host_set_clock(H, off_clock); g_clock_off = 31 * 1000;
+        r = call(&a1, "desktop.lease", "{\"window_id\":\"win1\",\"app\":\"com.example.notes\"}"); CHECK(ok(r)); aj_free(r); /* an unrenewed lease lapses */
+        aa_host_set_clock(H, NULL); g_clock_off = 0;
+        r = call(&CLI, "desktop.timeline", "{}"); { char *dd = aj_dump(r); CHECK(strstr(dd, "\"revoked\"") && strstr(dd, "\"skipped\"") && strstr(dd, "field filled") && !strstr(dd, "sk-ant-api03")); free(dd); } aj_free(r);
     }
     { /* F070 an eight-column table: edit, reorder rows and columns, move a block selection, undo, Markdown round trip */
         aj *r = call(&CLI, "notes.create", "{\"title\":\"grid\",\"markdown\":\"# Plan\\n\\n| a | b | c | d | e | f | g | h |\\n|---|---|---|---|---|---|---|---|\\n| 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 |\\n| x | y |\\n\\nafter\\n\\n- [ ] task\"}");

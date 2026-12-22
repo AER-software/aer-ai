@@ -8,7 +8,7 @@ make sanitize && make verify && packaging/ios/build.sh
 ```
 Linux: `colima start` then build in the `aer-linux` image with openssh-client installed (F092 test) and ~/Aer-terminal mounted read-only as AA_AER_TERMINAL_DIR (F035; see docs/architecture.md).
 Then, in order: measure the remote model on a real Tailscale link (docs/models/remote-protocol.md) → models for other subsystems → pending features in
-docs/parity.csv (6 pending, 96 partial, 3 blocked, 1 untested-integration, 0 fully verified) → Android (blocked: NDK not installed;
+docs/parity.csv (5 pending, 97 partial, 3 blocked, 1 untested-integration, 0 fully verified) → Android (blocked: NDK not installed;
 installing needs the user's approval).
 
 ## Done (verified on this machine)
@@ -30,6 +30,7 @@ installing needs the user's approval).
   F026 push-to-talk state: preview, accept, exact cancel, microphone release, external recognition only with consent.
   F017 chat/terminal switch of one conversation (mid-stream, one process, native resume, handoff offer).
   F075 per-worktree preview pane state: port check, history, reload, zoom, scoped profile, recent servers.
+  F078 desktop automation broker: approved apps, window leases, memory-only protected text, pause, emergency Stop, timeline.
 - Core, host, server, SDK, MCP, CLI, authorization, git hardening (see git log; earlier entries kept below)
 - Since acd4c3d (all tests pass: macOS clang+ASan/UBSan, gcc-14, Linux aarch64 gcc ASan):
   F040 history search/export/redact/purge · F060/F063 git actions (hunks, recovery, exact commit,

@@ -4,16 +4,31 @@
  * store on Apple systems) only when a person opens it. */
 #include "cmd_int.h"
 #include <arpa/inet.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <poll.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
 #define HIST_MAX 50
-static bool listening(int port) { /* someone accepts on 127.0.0.1:port */
+static bool listening(int port) { /* someone accepts on 127.0.0.1:port; never waits more than 100 ms */
     int fd = socket(AF_INET, SOCK_STREAM, 0); if (fd < 0) return false;
+    fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK);
     struct sockaddr_in a4; memset(&a4, 0, sizeof a4); a4.sin_family = AF_INET; a4.sin_port = htons((uint16_t)port); a4.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    bool ok = connect(fd, (struct sockaddr *)&a4, sizeof a4) == 0; close(fd);
+    bool ok = connect(fd, (struct sockaddr *)&a4, sizeof a4) == 0;
+    if (!ok && errno == EINPROGRESS) {
+        struct pollfd pf = { fd, POLLOUT, 0 };
+        int e = 0; socklen_t el = sizeof e;
+        ok = poll(&pf, 1, 100) == 1 && !getsockopt(fd, SOL_SOCKET, SO_ERROR, &e, &el) && e == 0;
+    }
+    close(fd);
     return ok;
+}
+static aj *editable(aa_host *h, const aa_caller *c, const char *sid) { /* an agent previews only sessions it controls */
+    aj *s = sid ? obj_copy(h, AC_COLL_SESSIONS, sid) : NULL;
+    if (s && (!cmd_visible(h, c, s) || !cmd_agent_controls(h, c, sid))) { aj_free(s); s = NULL; }
+    return s;
 }
 static bool url_ok(const char *u) {
     if (!u || strlen(u) > 2000 || (strncmp(u, "http://", 7) && strncmp(u, "https://", 8))) return false;
@@ -39,8 +54,8 @@ static void push_url(aj *pv, const char *u) { /* a new page drops the forward hi
 
 CMD(c_preview_open) {
     const char *sid = cmd_caller_session(c, a, "session_id");
-    aj *s = sid ? obj_copy(h, AC_COLL_SESSIONS, sid) : NULL;
-    if (!s || !cmd_visible(h, c, s)) { aj_free(s); FAIL(E_NOT_FOUND, "session not found"); }
+    aj *s = editable(h, c, sid);
+    if (!s) FAIL(E_NOT_FOUND, "session not found");
     char u[2100];
     if (aj_get(a, "port")) {
         int port = AJ_INT(int, a, "port", 0); if (port < 1 || port > 65535) { aj_free(s); FAIL(E_INVALID, "port is 1-65535"); }
@@ -59,15 +74,15 @@ CMD(c_preview_open) {
 }
 CMD(c_preview_nav) {
     const char *sid = cmd_caller_session(c, a, "session_id"), *op = aj_str(a, "op", "");
-    aj *s = sid ? obj_copy(h, AC_COLL_SESSIONS, sid) : NULL;
-    if (!s || !cmd_visible(h, c, s)) { aj_free(s); FAIL(E_NOT_FOUND, "session not found"); }
+    aj *s = editable(h, c, sid);
+    if (!s) FAIL(E_NOT_FOUND, "session not found");
     aj *pv = aj_get(s, "preview"); if (!pv) { aj_free(s); FAIL(E_CONFLICT, "no preview is open for this session"); }
     double idx = aj_num(pv, "index", 0); size_t n = aj_get(pv, "history")->len;
     if (!strcmp(op, "back")) { if (idx > 0) idx--; }
     else if (!strcmp(op, "forward")) { if (idx + 1 < (double)n) idx++; }
     else if (!strcmp(op, "reload")) aj_set_num(pv, "reload_seq", aj_num(pv, "reload_seq", 0) + 1);
     else if (!strcmp(op, "zoom")) { double z = aj_numr(a, "zoom", 1, 0.25, 5); aj_set_num(pv, "zoom", z); }
-    else if (!strcmp(op, "devtools")) aj_set_bool(pv, "devtools", aj_bool(a, "on", true));
+    else if (!strcmp(op, "devtools")) { if (c && c->session_id) { aj_free(s); FAIL(E_DENIED, "developer tools are opened by a person"); } aj_set_bool(pv, "devtools", aj_bool(a, "on", true)); }
     else if (!strcmp(op, "go")) { const char *u = sarg(a, "url"); if (!url_ok(u)) { aj_free(s); FAIL(E_INVALID, "a preview shows http(s) pages only"); } push_url(pv, u); idx = aj_num(pv, "index", 0); }
     else { aj_free(s); FAIL(E_INVALID, "op is back, forward, reload, zoom, devtools or go"); }
     aj_set_num(pv, "index", idx); aj_set_str(pv, "url", aj_at(aj_get(pv, "history"), (size_t)idx)->s);
@@ -77,11 +92,11 @@ CMD(c_preview_nav) {
 }
 /* servers worth previewing: local ports of earlier previews, each with whether it answers now (claimed ports: ports.list) */
 CMD(c_preview_recent) {
-    aa_coll *ss = aa_host_coll(h, AC_COLL_SESSIONS); int seen[64]; size_t ns = 0;
+    aa_coll *ss = aa_host_coll(h, AC_COLL_SESSIONS); int seen[16]; size_t ns = 0; /* at most 16 probes of 100 ms */
     jw_key(w, "servers"); jw_arr(w);
-    for (size_t i = 0; i < ss->n && ns < 64; i++) {
+    for (size_t i = 0; i < ss->n && ns < 16; i++) {
         const aj *pv = aj_get(ss->o[i].v, "preview"); if (!pv || !cmd_visible(h, c, ss->o[i].v)) continue;
-        for (const aj *x = aj_get(pv, "history") ? aj_get(pv, "history")->child : NULL; x && ns < 64; x = x->next) {
+        for (const aj *x = aj_get(pv, "history") ? aj_get(pv, "history")->child : NULL; x && ns < 16; x = x->next) {
             int port = 0; if (sscanf(x->s, "http://127.0.0.1:%d", &port) != 1 && sscanf(x->s, "http://localhost:%d", &port) != 1) continue;
             bool dup = false; for (size_t k = 0; k < ns; k++) if (seen[k] == port) dup = true;
             if (dup) continue;
