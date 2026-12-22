@@ -268,6 +268,23 @@ int main(void) {
         CHECK(!aa_ui_open_link(u, "aerai://session/../../x"));
         CHECK(!aa_ui_open_link(u, "https://example.com"));
     }
+    { /* F012 canvas drawn by the client: tabs to it, fits all sessions, zooms, pans (the host culls), opens a tile */
+        draw(u, 1100, 720); CHECK(click(u, "3  Canvas")); draw(u, 1100, 720);
+        char d[512]; aa_ui_describe(u, d, sizeof d);
+        CHECK(strstr(d, "Canvas:") != NULL);
+        int total = 0, shown = 0, pct = 0; const char *cp = strstr(d, "Canvas: ");
+        CHECK(cp && sscanf(cp, "Canvas: %d of %d sessions in view at %d%%", &shown, &total, &pct) == 3);
+        CHECK(total >= 5 && shown == total && pct <= 100); /* fit shows every session */
+        CHECK(find("Linked") != NULL);
+        aa_ui_text(u, "+"); aa_ui_text(u, "+"); aa_ui_text(u, "+"); aa_ui_text(u, "+"); aa_ui_text(u, "+"); aa_ui_text(u, "+"); draw(u, 1100, 720);
+        aa_ui_describe(u, d, sizeof d); int sh2 = 0, t2 = 0, p2 = 0; cp = strstr(d, "Canvas: ");
+        CHECK(cp && sscanf(cp, "Canvas: %d of %d sessions in view at %d%%", &sh2, &t2, &p2) == 3 && p2 > pct && sh2 < t2); /* zoomed in: fewer tiles sent */
+        for (int i = 0; i < 40; i++) aa_ui_scroll(u, 500, 400, -400); /* pan far away: nothing in view */
+        draw(u, 1100, 720); aa_ui_describe(u, d, sizeof d); cp = strstr(d, "Canvas: "); CHECK(cp && sscanf(cp, "Canvas: %d", &sh2) == 1 && sh2 == 0);
+        aa_ui_text(u, "0"); draw(u, 1100, 720); /* fit again */
+        CHECK(click(u, "Linked")); draw(u, 1100, 720);
+        aa_ui_describe(u, d, sizeof d); CHECK(strstr(d, "Selected: Linked") != NULL && !strstr(d, "Canvas:"));
+    }
 
     aa_ui_free(u);
     char *o = NULL; aer_ai_call(cl, "host.stop", "{}", 10, &o); aer_ai_free(o);

@@ -987,6 +987,17 @@ char q2[600];
         r = call(&CLI, "review.send", qq); CHECK(ok(r) && aj_num(r, "sent", 0) == 1); aj_free(r);
         CHECK(pump_until(RS, "succeeded") && transcript_has(RS, "f.txt, line 15 (revision ") && transcript_has(RS, "outdated, the code has changed since"));
         { aa_caller other = { "cli", "cli", NULL, "someone-else", "other-org" }; snprintf(qq, sizeof qq, "{\"session_id\":\"%s\"}", RS); r = call(&other, "review.list", qq); CHECK_STR(errcode(r), "not_found"); aj_free(r); }
+        { /* redaction reaches review comments; purge removes them */
+            { snprintf(qq, sizeof qq, "{\"session_id\":\"%s\",\"path\":\"f.txt\",\"line\":3,\"body\":\"secret-word-zzq here\"}", RS); aj *rr = call(&CLI, "review.comment", qq); CHECK(ok(rr)); aj_free(rr); }
+            snprintf(qq, sizeof qq, "{\"session_id\":\"%s\",\"text\":\"secret-word-zzq\"}", RS); r = call(&CLI, "session.redact", qq); CHECK(ok(r)); aj_free(r);
+            aa_coll *stc = aa_host_coll(H, AC_COLL_SETTINGS); int left = 0, mine = 0;
+            for (size_t i = 0; i < stc->n; i++) if (!strncmp(stc->o[i].id, "review:", 7) && !strcmp(aj_str(stc->o[i].v, "session", ""), RS)) { mine++; char *dd = aj_dump(stc->o[i].v); if (strstr(dd, "secret-word-zzq")) left++; free(dd); }
+            CHECK(mine >= 1 && left == 0);
+            snprintf(qq, sizeof qq, "{\"session_id\":\"%s\"}", RS); r = call(&CLI, "session.purge", qq); CHECK(ok(r)); aj_free(r);
+            stc = aa_host_coll(H, AC_COLL_SETTINGS); mine = 0;
+            for (size_t i = 0; i < stc->n; i++) if (!strncmp(stc->o[i].id, "review:", 7) && !strcmp(aj_str(stc->o[i].v, "session", ""), RS)) mine++;
+            CHECK(mine == 0);
+        }
     }
     { /* F033 provider gateways: two configs reach the agent; keys only by variable name; endpoint shown */
         char qq[1200], S1[48], S2[48];
@@ -1245,6 +1256,8 @@ char q2[600];
         for (int i = 0; i < 2; i++) { snprintf(c3, sizeof c3, "{\"host_id\":\"%s\",\"allow\":true,\"projects\":[\"%s/rproj\"]}", i ? "hst_w47b" : "hst_w47a", wd); r = call(&CLI, "hosts.set_workers", c3); CHECK(ok(r)); aj_free(r); }
         snprintf(c3, sizeof c3, "{\"host_id\":\"hst_w47a\",\"cwd\":\"%s/other\",\"prompt\":\"x\",\"agent\":\"fixture\"}", wd);
         r = call(&CLI, "workers.place", c3); CHECK_STR(errcode(r), "permission_denied"); aj_free(r); /* outside the data policy */
+        snprintf(c3, sizeof c3, "{\"host_id\":\"hst_w47a\",\"cwd\":\"%s/rproj/../other\",\"prompt\":\"x\",\"agent\":\"fixture\"}", wd);
+        r = call(&CLI, "workers.place", c3); CHECK_STR(errcode(r), "permission_denied"); aj_free(r); /* .. cannot step outside an allowed folder */
         { aa_caller mob = { "mobile", "phone", NULL, "local-user", "" }; r = call(&mob, "workers.place", q47); CHECK_STR(errcode(r), "permission_denied"); aj_free(r); }
         r = call(&CLI, "workers.place", q47); CHECK(ok(r)); snprintf(W1, sizeof W1, "%s", aj_str(aj_get(r, "worker"), "id", ""));
         CHECK(!strcmp(aj_str(aj_get(r, "worker"), "state", ""), "running") && *aj_str(aj_get(r, "worker"), "remote_session", "")); aj_free(r);
@@ -1731,7 +1744,9 @@ char q2[600];
             r = call(&ag, "abrowser.text", q7); CHECK(strstr(aj_str(r, "text", ""), "Buy") != NULL); aj_free(r);
             r = call(&ag2, "abrowser.text", q7); CHECK_STR(errcode(r), "permission_denied"); aj_free(r); /* another session's tab */
             /* design mode after scroll: the button sits at page y 610..640, so viewport y 120 after scrolling 500 */
-            snprintf(q7, sizeof q7, "{\"tab_id\":\"%s\",\"x\":20,\"y\":120,\"scroll_y\":500,\"to_draft\":true}", TAB); r = call(&ag, "design.select", q7);
+            snprintf(q7, sizeof q7, "{\"tab_id\":\"%s\",\"x\":20,\"y\":120,\"scroll_y\":500,\"to_draft\":true}", TAB);
+            r = call(&ag, "design.select", q7); CHECK_STR(errcode(r), "permission_denied"); aj_free(r); /* an agent cannot fill a person's composer */
+            r = call(&CLI, "design.select", q7);
             const aj *el = aj_get(r, "element");
             CHECK(ok(r)); CHECK_STR(aj_str(el, "tag", ""), "button"); CHECK(aj_bool(el, "unique", false)); CHECK_STR(aj_str(el, "source", ""), "src/Card.tsx:42");
             CHECK(strstr(aj_str(el, "selector", ""), "card") != NULL);
@@ -1751,15 +1766,32 @@ char q2[600];
             aj_free(r); CHECK(FT[0]);
             snprintf(q7, sizeof q7, "{\"tab_id\":\"%s\"}", FT);
             r = call(&ag, "abrowser.text", q7); CHECK_STR(errcode(r), "not_found"); aj_free(r);
-            r = call(&ag, "abrowser.attach", q7); CHECK(aj_bool(r, "consent_needed", false)); aj_free(r);
+            r = call(&ag, "abrowser.attach", q7); CHECK(aj_bool(r, "consent_needed", false)); CHECK_STR(aj_str(r, "requested_by", ""), BS); aj_free(r);
+            r = call(&ag2, "abrowser.attach", q7); CHECK_STR(errcode(r), "conflict"); aj_free(r); /* consent is bound to the session that asked */
             r = call(&ag, "abrowser.text", q7); CHECK_STR(errcode(r), "permission_denied"); aj_free(r);
             snprintf(q7, sizeof q7, "{\"tab_id\":\"%s\",\"allow\":true}", FT); r = call(&ag, "abrowser.attach", q7); CHECK(!aj_bool(r, "consented", false)); aj_free(r); /* the agent cannot consent for itself */
             r = call(&phone, "abrowser.attach", q7); CHECK_STR(errcode(r), "permission_denied"); aj_free(r);
-            r = call(&CLI, "abrowser.attach", q7); CHECK(aj_bool(r, "consented", false)); aj_free(r);
+            r = call(&CLI, "abrowser.attach", q7); CHECK_STR(errcode(r), "conflict"); aj_free(r); /* must name the requester */
+            snprintf(q7, sizeof q7, "{\"tab_id\":\"%s\",\"allow\":true,\"session_id\":\"%s\"}", FT, BS2); r = call(&CLI, "abrowser.attach", q7); CHECK_STR(errcode(r), "conflict"); aj_free(r);
+            snprintf(q7, sizeof q7, "{\"tab_id\":\"%s\",\"allow\":true,\"session_id\":\"%s\"}", FT, BS); r = call(&CLI, "abrowser.attach", q7); CHECK(aj_bool(r, "consented", false)); aj_free(r);
             snprintf(q7, sizeof q7, "{\"tab_id\":\"%s\"}", FT); r = call(&ag, "abrowser.text", q7); CHECK(ok(r)); aj_free(r);
-            { aj *ck = NULL; snprintf(q7, sizeof q7, "{\"tab_id\":\"%s\",\"url\":\"data:text/html,<script>document.title=String(document.cookie.length)</script>\"}", TAB); ck = call(&ag, "abrowser.navigate", q7); aj_free(ck); }
+            { /* two sessions in the isolated profile get separate browser contexts (separate cookie jars) */
+                char C1[80], C2[80], C3[80];
+                r = call(&ag2, "abrowser.open", "{\"url\":\"about:blank\"}"); CHECK(ok(r)); snprintf(C2, sizeof C2, "%s", aj_str(r, "browser_context", "")); aj_free(r);
+                r = call(&ag, "abrowser.open", "{\"url\":\"about:blank\"}"); CHECK(ok(r)); snprintf(C1, sizeof C1, "%s", aj_str(r, "browser_context", "")); aj_free(r);
+                r = call(&ag, "abrowser.open", "{\"url\":\"about:blank\"}"); CHECK(ok(r)); snprintf(C3, sizeof C3, "%s", aj_str(r, "browser_context", "")); aj_free(r);
+                CHECK(C1[0] && C2[0] && strcmp(C1, C2) && !strcmp(C1, C3));
+            }
             r = call(&ag, "abrowser.close", "{}"); CHECK_STR(errcode(r), "permission_denied"); aj_free(r);
             r = call(&CLI, "abrowser.close", "{}"); CHECK(aj_bool(r, "closed", false) && aj_bool(r, "profile_deleted", false)); aj_free(r);
+            /* a named profile: allowed per session, and withdrawing it stops use at once */
+            snprintf(q7, sizeof q7, "{\"profile\":\"work\",\"session_id\":\"%s\"}", BS); r = call(&ag, "abrowser.allow_profile", q7); CHECK_STR(errcode(r), "permission_denied"); aj_free(r);
+            r = call(&CLI, "abrowser.allow_profile", q7); CHECK(ok(r)); aj_free(r);
+            r = call(&ag, "abrowser.open", "{\"profile\":\"work\"}"); CHECK(ok(r) && aj_bool(r, "personal_cookies", false)); char WT[64]; snprintf(WT, sizeof WT, "%s", aj_str(r, "tab_id", "")); aj_free(r);
+            snprintf(q7, sizeof q7, "{\"tab_id\":\"%s\"}", WT); r = call(&ag, "abrowser.text", q7); CHECK(ok(r)); aj_free(r);
+            snprintf(q7, sizeof q7, "{\"profile\":\"work\",\"session_id\":\"%s\",\"allow\":false}", BS); r = call(&CLI, "abrowser.allow_profile", q7); CHECK(ok(r)); aj_free(r);
+            snprintf(q7, sizeof q7, "{\"tab_id\":\"%s\"}", WT); r = call(&ag, "abrowser.text", q7); CHECK_STR(errcode(r), "not_found"); aj_free(r); /* its tabs were closed */
+            r = call(&CLI, "abrowser.close", "{}"); CHECK(aj_bool(r, "closed", false) && !aj_get(r, "profile_deleted")); aj_free(r); /* a named profile is kept */
         }
     }
     { /* F070 an eight-column table: edit, reorder rows and columns, move a block selection, undo, Markdown round trip */
@@ -2029,6 +2061,15 @@ char q2[600];
         r = call(&CLI, "project.agent_config", qq); CHECK(ok(r)); aj_free(r);
         { char K[48]; snprintf(qq, sizeof qq, "{\"cwd\":\"%s\",\"agent\":\"fixture\",\"title\":\"kid\",\"worktree\":false,\"parent_session_id\":\"%s\",\"deny_tools\":[\"Edit\",\"Bash\"]}", cd, S); open_sess(qq, K);
           CHECK_STR(aj_str(obj_get_s(H, K), "deny_tools", ""), "Bash,WebFetch,Edit"); } /* a child keeps its parent's denials */
+        { /* a fork keeps them, and so does anything an agent of a restricted session opens */
+            char FK[48]; snprintf(qq, sizeof qq, "{\"session_id\":\"%s\",\"prompt\":\"go on\"}", S); r = call(&CLI, "session.fork", qq); CHECK(ok(r));
+            snprintf(FK, sizeof FK, "%s", aj_str(aj_get(r, "session"), "id", "")); aj_free(r);
+            CHECK_STR(aj_str(obj_get_s(H, FK), "deny_tools", ""), "Bash,WebFetch");
+            aa_caller ags = { "agent", "x", S, "local-user", "" };
+            snprintf(qq, sizeof qq, "{\"cwd\":\"%s\",\"agent\":\"fixture\",\"title\":\"opened\",\"worktree\":false}", cd); r = call(&ags, "session.open", qq); CHECK(ok(r));
+            char OK2[48]; snprintf(OK2, sizeof OK2, "%s", aj_str(aj_get(r, "session"), "id", aj_str(r, "session_id", ""))); aj_free(r);
+            CHECK(strstr(aj_str(obj_get_s(H, OK2), "deny_tools", ""), "Bash") != NULL);
+        }
         snprintf(qq, sizeof qq, "{\"session_id\":\"%s\"}", S);
         r = call(&CLI, "instructions.sources", qq); CHECK(aj_bool(r, "project_config_trusted", false));
         { bool act = false; for (const aj *x = aj_get(r, "sources")->child; x; x = x->next) if (!strcmp(aj_str(x, "path", ""), ".claude/settings.json") && !strcmp(aj_str(x, "state", ""), "active")) act = true; CHECK(act); }

@@ -151,8 +151,10 @@ int cmd_open_session(aa_host *h, const aa_caller *c, const aj *a, char sid[48], 
         }
         if (bad) FAIL(E_INVALID, "deny_tools: up to 32 tool names (letters, digits, _ * ( ) : -)");
     }
-    if (ps && *aj_str(ps, "deny_tools", "")) { /* a child never gets tools its parent was denied */
-        char merged[2200]; snprintf(merged, sizeof merged, "%s", aj_str(ps, "deny_tools", ""));
+    for (int src = 0; src < 2; src++) { /* a child never gets tools its parent, or the agent opening it, was denied */
+        const aj *ds = src == 0 ? ps : (c && c->session_id ? obj_get(h, AC_COLL_SESSIONS, c->session_id) : NULL);
+        if (!ds || !*aj_str(ds, "deny_tools", "")) continue;
+        char merged[2200]; snprintf(merged, sizeof merged, "%s", aj_str(ds, "deny_tools", ""));
         for (char *tok = deny, *e; *tok; tok = *e ? e + 1 : e) {
             e = strchr(tok, ','); if (!e) e = tok + strlen(tok);
             char one[80]; snprintf(one, sizeof one, "%.*s", (int)(e - tok), tok);
@@ -1155,6 +1157,23 @@ CMD(c_session_redact) {
     if (m) aa_host_put(h, AC_COLL_SESSIONS, sid, s2); else aj_free(s2);
     n += drop_drafts(h, sid); /* unsent text may hold what is being redacted */
     n += cmd_pages_redact(h, sid, needle); /* F074: pages and their feedback too */
+    { /* approvals and review comments of this session can quote the same text */
+        aa_coll *ds = aa_host_coll(h, AC_COLL_DECISIONS);
+        for (size_t i = 0; i < ds->n; i++) {
+            if (strcmp(aj_str(ds->o[i].v, "session", ""), sid)) continue;
+            aj *d2 = aj_clone(ds->o[i].v); int dm = redact_value(d2, needle);
+            if (dm) { char id[96]; snprintf(id, sizeof id, "%s", ds->o[i].id); aa_host_put(h, AC_COLL_DECISIONS, id, d2); ds = aa_host_coll(h, AC_COLL_DECISIONS); n += dm; } else aj_free(d2);
+        }
+        aa_coll *st = aa_host_coll(h, AC_COLL_SETTINGS);
+        for (size_t i = 0; i < st->n; i++) {
+            const char *k = st->o[i].id;
+            bool mine = ((!strncmp(k, "review:", 7) || !strncmp(k, "trash:", 6)) && !strcmp(aj_str(st->o[i].v, "session", ""), sid))
+                     || (!strncmp(k, "deliver:", 8) && !strcmp(k + 8, sid));
+            if (!mine) continue;
+            aj *x2 = aj_clone(st->o[i].v); int xm = redact_value(x2, needle);
+            if (xm) { char id[160]; snprintf(id, sizeof id, "%s", k); aa_host_put(h, AC_COLL_SETTINGS, id, x2); st = aa_host_coll(h, AC_COLL_SETTINGS); n += xm; } else aj_free(x2);
+        }
+    }
     { int tn = aa_host_term_redact(h, sid, needle, "[redacted]"); if (tn < 0) FAIL(E_INTERNAL, "could not rewrite the terminal history; nothing there was changed, retry"); n += tn; } /* F037 term log */
     if (n && aa_host_checkpoint(h)) FAIL(E_INTERNAL, "redacted in memory but could not rewrite the store; retry");
     jw_kint(w, "replaced", n);
@@ -1181,6 +1200,15 @@ CMD(c_session_purge) {
     aa_host_transcript_drop(h, sid);
     drop_drafts(h, sid);
     cmd_pages_drop(h, sid); /* F074 */
+    { /* other per-session records: review comments, delivery and move records (trash entries keep their files until restored or emptied) */
+        aa_coll *st = aa_host_coll(h, AC_COLL_SETTINGS); size_t sl = strlen(sid);
+        for (size_t i = st->n; i-- > 0;) {
+            const char *k = st->o[i].id;
+            bool mine = (!strncmp(k, "review:", 7) && !strcmp(aj_str(st->o[i].v, "session", ""), sid))
+                     || ((!strncmp(k, "deliver:", 8) || !strncmp(k, "migration:", 10)) && strlen(k) > sl && !strcmp(k + strlen(k) - sl, sid) && k[strlen(k) - sl - 1] == ':');
+            if (mine) { aa_host_del(h, AC_COLL_SETTINGS, k); st = aa_host_coll(h, AC_COLL_SETTINGS); }
+        }
+    }
     aa_host_del(h, AC_COLL_SESSIONS, sid);
     if (aa_host_checkpoint(h)) FAIL(E_INTERNAL, "purged in memory but could not rewrite the store; retry");
     jw_kbool(w, "purged", true);

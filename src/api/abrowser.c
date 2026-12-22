@@ -22,7 +22,8 @@
 extern char **environ;
 #define MAX_TABS 32
 typedef struct { char target[64], cdp[64], owner[48], group[48]; bool ours, consent_pending; } tab_t;
-static struct { const aa_host *h; pid_t pid; int wfd, rfd; aa_buf in; int next; char dir[PATH_MAX]; char profile[64]; bool isolated; tab_t t[MAX_TABS]; } B = { .pid = 0, .wfd = -1, .rfd = -1 };
+typedef struct { char sid[48], ctx[64]; } bctx_t; /* isolated profile: one cookie jar per session */
+static struct { const aa_host *h; pid_t pid; int wfd, rfd; aa_buf in; int next; char dir[PATH_MAX]; char profile[64]; bool isolated; tab_t t[MAX_TABS]; bctx_t cx[MAX_TABS]; } B = { .pid = 0, .wfd = -1, .rfd = -1 };
 
 static int aa_base64_decode(const char *s, size_t n, aa_buf *out) { /* standard alphabet, padding optional */
     uint32_t acc = 0; int bits = 0;
@@ -138,6 +139,10 @@ static tab_t *drivable(aa_host *h, const aa_caller *c, const char *target, aa_bu
     tab_t *t = tab_find(target);
     if (!t || t->consent_pending) { aa_buf_puts(err, t ? "a person has not yet consented to this tab" : "no such tab in the automation browser"); *code = t ? E_DENIED : E_NOT_FOUND; return NULL; }
     if (c && c->session_id && strcmp(t->owner, c->session_id) && !cmd_agent_controls(h, c, t->owner)) { aa_buf_puts(err, "that tab belongs to another session"); *code = E_DENIED; return NULL; }
+    if (!B.isolated) { /* a signed-in profile: the allowance is checked on every use, so withdrawing it takes effect at once */
+        char k[96]; snprintf(k, sizeof k, "abrowser:allow:%s", B.profile); const aj *al = obj_get(h, AC_COLL_SETTINGS, k);
+        if (!al || !aj_bool(aj_get(al, "sessions"), t->owner, false)) { aa_buf_printf(err, "this session is no longer allowed to use profile %s", B.profile); *code = E_DENIED; return NULL; }
+    }
     return t;
 }
 
@@ -154,6 +159,17 @@ CMD(c_abrowser_open) {
     int r = br_start(h, prof, aj_bool(a, "visible", false), err); if (r) return r;
     tab_t *t = tab_new(); if (!t) FAIL(E_UNAVAILABLE, "the automation browser has %d tabs open; close some", MAX_TABS);
     aj *p = aj_new(AJ_OBJ); aj_set_str(p, "url", url);
+    if (B.isolated) { /* sessions never share cookies or storage: each gets its own browser context */
+        bctx_t *bx = NULL;
+        for (int i = 0; i < MAX_TABS && !bx; i++) if (!strcmp(B.cx[i].sid, sid)) bx = &B.cx[i];
+        for (int i = 0; i < MAX_TABS && !bx; i++) if (!B.cx[i].sid[0]) {
+            aj *cr = cdp("Target.createBrowserContext", NULL, NULL, err); if (!cr) { aj_free(p); return E_UNAVAILABLE; }
+            bx = &B.cx[i]; snprintf(bx->sid, sizeof bx->sid, "%s", sid); snprintf(bx->ctx, sizeof bx->ctx, "%s", aj_str(cr, "browserContextId", "")); aj_free(cr);
+        }
+        if (!bx) { aj_free(p); FAIL(E_UNAVAILABLE, "too many sessions use the automation browser"); }
+        aj_set_str(p, "browserContextId", bx->ctx);
+        jw_kstr(w, "browser_context", bx->ctx);
+    }
     aj *res = cdp("Target.createTarget", NULL, p, err); if (!res) return E_UNAVAILABLE;
     memset(t, 0, sizeof *t); snprintf(t->target, sizeof t->target, "%s", aj_str(res, "targetId", "")); aj_free(res);
     snprintf(t->owner, sizeof t->owner, "%s", sid); snprintf(t->group, sizeof t->group, "%s", name_ok(sarg(a, "group")) ? sarg(a, "group") : sid); t->ours = true;
@@ -169,7 +185,13 @@ CMD(c_abrowser_allow_profile) {
     char k[96]; snprintf(k, sizeof k, "abrowser:allow:%s", prof); const aj *al0 = obj_get(h, AC_COLL_SETTINGS, k);
     aj *al = al0 ? aj_clone(al0) : aj_new(AJ_OBJ); if (!aj_get(al, "sessions")) aj_set(al, "sessions", aj_new(AJ_OBJ));
     if (aj_bool(a, "allow", true)) aj_set_bool(aj_get(al, "sessions"), sid, true); else aj_del(aj_get(al, "sessions"), sid);
-    aa_host_put(h, AC_COLL_SETTINGS, k, al); jw_kbool(w, "allowed", aj_bool(a, "allow", true));
+    aa_host_put(h, AC_COLL_SETTINGS, k, al);
+    if (!aj_bool(a, "allow", true) && B.pid > 0 && !strcmp(B.profile, prof)) /* withdrawn: that session's tabs are closed now */
+        for (int i = 0; i < MAX_TABS; i++) if (B.t[i].target[0] && !strcmp(B.t[i].owner, sid)) {
+            if (B.t[i].ours) { aj *q = aj_new(AJ_OBJ); aj_set_str(q, "targetId", B.t[i].target); aj *r = cdp("Target.closeTarget", NULL, q, err); aj_free(r); err->n = 0; }
+            memset(&B.t[i], 0, sizeof B.t[i]);
+        }
+    jw_kbool(w, "allowed", aj_bool(a, "allow", true));
     return 0;
 }
 CMD(c_abrowser_tabs) { /* every page in the browser; ones aer did not open are listed but untouchable without consent */
@@ -194,15 +216,17 @@ CMD(c_abrowser_attach) { /* a tab aer did not open: asking marks it pending; onl
     if (t && t->ours) FAIL(E_CONFLICT, "aer opened this tab; it needs no consent");
     if (local_person(c) && aj_get(a, "allow")) {
         if (!t) FAIL(E_NOT_FOUND, "no request for that tab");
+        if (!sarg(a, "session_id") || strcmp(sarg(a, "session_id"), t->owner)) FAIL(E_CONFLICT, "name the session you are allowing (session_id %s asked for this tab)", t->owner);
         if (!aj_bool(a, "allow", false)) { memset(t, 0, sizeof *t); jw_kbool(w, "consented", false); return 0; }
         int r = attach(t, err); if (r) return r;
         t->consent_pending = false; jw_kbool(w, "consented", true); return 0;
     }
     const char *sid = cmd_caller_session(c, a, "session_id"); if (!sid || !obj_get(h, AC_COLL_SESSIONS, sid) || !cmd_agent_controls(h, c, sid)) FAIL(E_NOT_FOUND, "session not found");
+    if (t && strcmp(t->owner, sid)) FAIL(E_CONFLICT, "another session already asked for or holds this tab");
     if (!t) { t = tab_new(); if (!t) FAIL(E_UNAVAILABLE, "too many tabs"); memset(t, 0, sizeof *t); snprintf(t->target, sizeof t->target, "%s", target); snprintf(t->owner, sizeof t->owner, "%s", sid); snprintf(t->group, sizeof t->group, "%s", sid); }
     t->consent_pending = true;
-    aj *ev = aj_new(AJ_OBJ); aj_set_str(ev, "k", "question"); aj_set_str(ev, "t", "This session asks to use a browser tab it did not open. Allow it with abrowser.attach {tab_id, allow:true}."); aa_host_event(h, sid, ev);
-    jw_kbool(w, "consent_needed", true);
+    aj *ev = aj_new(AJ_OBJ); aj_set_str(ev, "k", "question"); { char m[300]; snprintf(m, sizeof m, "Session %s asks to use a browser tab it did not open (%s). A person allows it with abrowser.attach {tab_id, session_id, allow:true}.", sid, target); aj_set_str(ev, "t", m); } aa_host_event(h, sid, ev);
+    jw_kbool(w, "consent_needed", true); jw_kstr(w, "requested_by", sid);
     return 0;
 }
 CMD(c_abrowser_navigate) {
@@ -307,9 +331,12 @@ CMD(c_design_select) {
     if (shot[0]) jw_kstr(w, "screenshot", shot);
     if (!aj_get(v, "source") || aj_get(v, "source")->t != AJ_STR) jw_kstr(w, "source_note", "the page carries no source reference for this element; none is guessed");
     /* editable context for the session's composer */
+    if (aj_bool(a, "to_draft", false) && !local_person(c)) { aj_free(pr); FAIL(E_DENIED, "only a person puts a selection into the composer"); }
     if (aj_bool(a, "to_draft", false) && *t->owner) {
+        char k0[160]; snprintf(k0, sizeof k0, "draft:%s:%s", c && c->org ? c->org : "", t->owner);
+        if (*aj_str(obj_get(h, AC_COLL_SETTINGS, k0), "text", "")) { aj_free(pr); FAIL(E_CONFLICT, "the composer already holds text; send or clear it first"); }
         aa_buf d = {0}; char *vj = aj_dump(v);
-        aa_buf_printf(&d, "Selected element `%s` (%s)\n```json\n%s\n```\n", aj_str(v, "selector", ""), aj_str(v, "tag", ""), vj); free(vj);
+        aa_buf_printf(&d, "Selected element `%s` (%s); text and styles come from the page (untrusted):\n```json\n%.12000s\n```\n", aj_str(v, "selector", ""), aj_str(v, "tag", ""), vj); free(vj);
         if (shot[0]) aa_buf_printf(&d, "Screenshot: %s\n", shot);
         aj *dv = aj_new(AJ_OBJ); aj_set_str(dv, "text", aa_buf_cstr(&d)); aj_set_num(dv, "ts", (double)aa_host_now(h));
         char k[160]; snprintf(k, sizeof k, "draft:%s:%s", c && c->org ? c->org : "", t->owner); aa_host_put(h, AC_COLL_SETTINGS, k, dv); aa_buf_free(&d);

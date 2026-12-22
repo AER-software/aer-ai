@@ -74,6 +74,11 @@ static int fork_common(ARGS, const char *prompt_override, bool edit) {
     aj_set_str(oa, "cwd", aj_str(src, "cwd", ""));
     aj_set_str(oa, "agent", agent);
     aj_set_str(oa, "mode", aj_str(src, "mode", "ask"));
+    if (*aj_str(src, "deny_tools", "")) { /* the fork keeps every tool restriction of its source */
+        aj *dt = aj_new(AJ_ARR); char tmp[2200]; snprintf(tmp, sizeof tmp, "%s", aj_str(src, "deny_tools", ""));
+        for (char *sv = NULL, *tk = strtok_r(tmp, ",", &sv); tk; tk = strtok_r(NULL, ",", &sv)) aj_push(dt, aj_new_str(tk));
+        aj_set(oa, "deny_tools", dt);
+    }
     aj_set_bool(oa, "worktree", false); /* same folder: a fork never moves or restores files */
     char title[200]; snprintf(title, sizeof title, "%s (%s)", aj_str(src, "title", "session"), edit ? "edited" : handoff ? "handed off" : "fork");
     aj_set_str(oa, "title", sarg(a, "title") ? sarg(a, "title") : title);

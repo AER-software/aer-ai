@@ -163,7 +163,7 @@ static const aa_cmd T[] = {
     { "abrowser.open", NULL, NULL, "Open a tab in the automation browser for a session: isolated profile by default (no personal cookies, deleted on close); a named profile needs a person's allowance", "session_id:s,url:s,profile:s,group:s,visible:b", true, c_abrowser_open },
     { "abrowser.allow_profile", NULL, NULL, "Let a session use a named (possibly signed-in) browser profile", "profile:s*,session_id:s*,allow:b", true, c_abrowser_allow_profile },
     { "abrowser.tabs", NULL, NULL, "Pages in the automation browser; ones aer did not open show no URL until a person consents", "", false, c_abrowser_tabs },
-    { "abrowser.attach", NULL, NULL, "Ask to use a tab aer did not open (a person answers with allow)", "tab_id:s*,session_id:s,allow:b", true, c_abrowser_attach },
+    { "abrowser.attach", NULL, NULL, "Ask to use a tab aer did not open (a person answers with allow, naming the session that asked)", "tab_id:s*,session_id:s,allow:b", true, c_abrowser_attach },
     { "abrowser.navigate", NULL, NULL, "Load a page in a tab and wait until it is complete", "tab_id:s*,url:s*", true, c_abrowser_navigate },
     { "abrowser.text", NULL, NULL, "The visible text of a tab", "tab_id:s*", false, c_abrowser_text },
     { "abrowser.close", NULL, NULL, "Close the automation browser (an isolated profile is deleted)", "", true, c_abrowser_close },

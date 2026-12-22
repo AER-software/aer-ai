@@ -35,8 +35,8 @@ typedef struct {
     char rkind[32], req[8192]; /* the exact request (argv or canonical op), never the agent's own description */
 } dec_t;
 
-enum { V_WORK, V_INBOX, V_NEW, V_PAIR };
-enum { H_WM = 100, H_TAB = 1, H_SESSION, H_ALLOW, H_DENY, H_CHOICE, H_NEW, H_SEND, H_PROJECT, H_AGENT, H_MODE, H_BACK, H_STOP, H_INPUT, H_CHANGES, H_FSTAGE, H_FUNSTAGE, H_REVIEW, H_COMMIT, H_PALBG, H_PALBOX, H_PALROW };
+enum { V_WORK, V_INBOX, V_NEW, V_PAIR, V_CANVAS };
+enum { H_WM = 100, H_TAB = 1, H_SESSION, H_ALLOW, H_DENY, H_CHOICE, H_NEW, H_SEND, H_PROJECT, H_AGENT, H_MODE, H_BACK, H_STOP, H_INPUT, H_CHANGES, H_FSTAGE, H_FUNSTAGE, H_REVIEW, H_COMMIT, H_PALBG, H_PALBOX, H_PALROW, H_TILE };
 typedef struct { double x, y, w, h; int kind, idx; char ref[48]; int rev; } hit_t; /* ref/rev: the object drawn */
 
 #define MAXS 512
@@ -67,6 +67,8 @@ struct aa_ui {
     long long focus_seq, focus_hl; /* jump target in the transcript; highlighted turn */
     struct { char action[16], key[8]; } binds[8]; int nbinds;
     char dscope[48]; /* F003: whose draft the composer holds ("" none, "new", or a session id) */ /* commit preview: exactly what Commit will contain */
+    /* F012 canvas: world top-left, zoom, and the tiles the host sent for this viewport */
+    double cvx, cvy, cvz; bool cv_fit; int ntl, cv_total; struct { char id[48], title[128], state[24]; double x, y; bool match; } tl[256];
     double W, H;
 };
 
@@ -365,6 +367,7 @@ static double titlebar(aa_ui *u, aa_canvas *cv, double w) {
         pill(u, cv, x, 6, pw, 24, lab, u->view == i, hovered(u, H_TAB, i), H_TAB, i);
         x += pw + 3;
     }
+    { double pw = ms(cv, "3  Canvas", AA_FONT_UI) + 32; if (pw < 96) pw = 96; pill(u, cv, x, 6, pw, 24, "3  Canvas", u->view == V_CANVAS, hovered(u, H_TAB, V_CANVAS), H_TAB, V_CANVAS); x += pw + 3; }
     pill(u, cv, x, 6, 28, 24, "+", u->view == V_NEW, hovered(u, H_NEW, 0), H_NEW, 0);
     double right = w;
     if (u->wm) { /* window buttons: 40 wide each, geometric 1.2 px strokes, close turns accent on hover */
@@ -713,6 +716,7 @@ static void do_pair(aa_ui *u) {
     aa_ui_refresh(u);
 }
 
+static void canvas_view(aa_ui *u, aa_canvas *cv, double x, double y, double w, double h);
 static void draw_views(aa_ui *u, aa_canvas *cv, double w, double h) {
     u->nhits = 0; u->W = w; u->H = h; u->stale = false; u->shown_drawn = false;
     cv->fill(cv->ctx, 0, 0, w, h, 0, u->th.bg);
@@ -721,6 +725,7 @@ static void draw_views(aa_ui *u, aa_canvas *cv, double w, double h) {
     double bh = h - top;
     if (u->view == V_INBOX) { inbox_view(u, cv, 0, top, w, bh); return; }
     if (u->view == V_NEW) { new_view(u, cv, 0, top, w, bh); return; }
+    if (u->view == V_CANVAS) { canvas_view(u, cv, 0, top, w, bh); return; }
     if (u->compact) {
         if (u->detail && sel_sess(u)) workspace_main(u, cv, 0, top, w, bh);
         else session_list(u, cv, 0, top, w, bh);
@@ -872,6 +877,53 @@ static void pal_close(aa_ui *u, bool restore) {
     u->pal = false;
     if (restore) { cpy(u->sel, sizeof u->sel, u->rest_sel); u->view = u->rest_view; u->detail = u->rest_detail; aa_ui_refresh(u); } /* focus goes back where it was */
 }
+/* F012: only the tiles intersecting the viewport come back (the host culls); fit asks for the zoom showing all */
+static void canvas_fetch(aa_ui *u) {
+    if (u->cvz <= 0) { u->cvz = 1; u->cv_fit = true; }
+    double top = 36, w = u->W > 0 ? u->W : 1100, h = (u->H > 0 ? u->H : 720) - top;
+    char a[256]; snprintf(a, sizeof a, "{\"x\":%.1f,\"y\":%.1f,\"w\":%.0f,\"h\":%.0f,\"zoom\":%.3f}", u->cvx, u->cvy, w, h, u->cvz);
+    aj *r = call(u, "canvas.view", a, true); if (!r) return;
+    if (u->cv_fit && aj_get(r, "fit")) {
+        const aj *f = aj_get(r, "fit"); u->cv_fit = false;
+        u->cvx = aj_num(f, "x", 0); u->cvy = aj_num(f, "y", 0); u->cvz = aj_num(f, "zoom", 1); if (u->cvz > 1) u->cvz = 1;
+        aj_free(r); canvas_fetch(u); return;
+    }
+    u->ntl = 0; u->cv_total = (int)aj_num(r, "total", 0);
+    for (const aj *t = aj_get(r, "tiles") ? aj_get(r, "tiles")->child : NULL; t && u->ntl < 256; t = t->next) {
+        if (!aj_bool(t, "visible", true)) continue;
+        cpy(u->tl[u->ntl].id, sizeof u->tl[0].id, aj_str(t, "session_id", "")); cpy_shown(u->tl[u->ntl].title, sizeof u->tl[0].title, aj_str(t, "title", ""));
+        cpy(u->tl[u->ntl].state, sizeof u->tl[0].state, aj_str(t, "state", "")); u->tl[u->ntl].x = aj_num(t, "x", 0); u->tl[u->ntl].y = aj_num(t, "y", 0); u->tl[u->ntl].match = aj_bool(t, "match", false);
+        u->ntl++;
+    }
+    aj_free(r);
+}
+static void canvas_zoom(aa_ui *u, double f) { /* about the viewport centre */
+    double top = 36, cx = u->cvx + (u->W / 2) / u->cvz, cy = u->cvy + ((u->H - top) / 2) / u->cvz;
+    u->cvz *= f; if (u->cvz < 0.05) u->cvz = 0.05; if (u->cvz > 4) u->cvz = 4;
+    u->cvx = cx - (u->W / 2) / u->cvz; u->cvy = cy - ((u->H - top) / 2) / u->cvz;
+    canvas_fetch(u);
+}
+static void canvas_view(aa_ui *u, aa_canvas *cv, double x, double y, double w, double h) {
+    cv->fill(cv->ctx, x, y, w, h, 0, u->th.bg);
+    cv->clip(cv->ctx, x, y, w, h);
+    double z = u->cvz > 0 ? u->cvz : 1, tw = 320 * z, th = 200 * z;
+    for (int i = 0; i < u->ntl; i++) {
+        double sx = x + (u->tl[i].x - u->cvx) * z, sy = y + (u->tl[i].y - u->cvy) * z;
+        bool cur = !strcmp(u->tl[i].id, u->sel), hov = hovered(u, H_TILE, i);
+        cv->fill(cv->ctx, sx, sy, tw, th, 8, hov ? u->th.raised : u->th.surface);
+        cv->stroke(cv->ctx, sx + 0.5, sy + 0.5, tw - 1, th - 1, 8, cur || u->tl[i].match ? 1.5 : 1, cur || u->tl[i].match ? u->th.accent : u->th.border);
+        if (th >= cv->line * 2 + 16 && tw >= 60) { /* too small to read: just the card */
+            glyph(u, cv, sx + 16, sy + 12 + cv->line / 2, u->tl[i].state);
+            tx_fit(cv, sx + 30, sy + 12 + cv->ascent, tw - 42, u->tl[i].title[0] ? u->tl[i].title : u->tl[i].id, AA_FONT_UI, u->th.text);
+            tx_fit(cv, sx + 30, sy + 12 + cv->line + cv->ascent, tw - 42, state_label(u->tl[i].state), AA_FONT_UI, u->th.muted);
+        }
+        hit_ref(u, sx, sy, tw, th, H_TILE, i, u->tl[i].id, 0);
+    }
+    if (!u->cv_total) tx(cv, x + 24, y + 24 + cv->ascent, "No sessions on the canvas yet.", AA_FONT_UI, u->th.muted);
+    char foot[120]; snprintf(foot, sizeof foot, "%d of %d shown · %d%% · + − to zoom, 0 to fit", u->ntl, u->cv_total, (int)(z * 100 + 0.5));
+    tx(cv, x + 12, y + h - 10, foot, AA_FONT_UI, u->th.muted);
+    cv->unclip(cv->ctx);
+}
 static void go_session(aa_ui *u, const char *sid0) {
     char sid[48]; cpy(sid, sizeof sid, sid0); /* sid0 may be u->prev_sel itself */
     cpy(u->prev_sel, sizeof u->prev_sel, u->sel);
@@ -949,7 +1001,8 @@ bool aa_ui_shortcut(aa_ui *u, const char *key, int mods) {
 }
 static bool activate(aa_ui *u, const hit_t *t) {
     switch (t->kind) {
-    case H_TAB: u->view = t->idx; u->detail = false; aa_ui_refresh(u); return true;
+    case H_TAB: u->view = t->idx; u->detail = false; aa_ui_refresh(u); if (u->view == V_CANVAS) canvas_fetch(u); return true;
+    case H_TILE: go_session(u, t->ref); return true;
     case H_NEW: u->view = V_NEW; u->nproj = 0; aa_ui_refresh(u); return true;
     case H_SESSION: cpy(u->sel, sizeof u->sel, t->ref); u->detail = true; u->tr_scroll = 0; review(u, false); aa_ui_refresh(u); return true;
     case H_ALLOW: { dec_t *d = dec_checked(u, t->ref, t->rev); if (d && !d->cut) resolve(u, d, true); return true; }
@@ -992,6 +1045,7 @@ bool aa_ui_scroll(aa_ui *u, double x, double y, double dy) {
     double lw = u->compact ? u->W : (u->W < 720 ? 220 : 260);
     bool in_list = u->view == V_WORK && (u->compact ? !u->detail : x < lw);
     (void)y;
+    if (u->view == V_CANVAS) { u->cvy -= dy / (u->cvz > 0 ? u->cvz : 1); canvas_fetch(u); return true; } /* pans; the host sends the tiles now in view */
     if (in_list) { u->list_scroll -= dy; if (u->list_scroll < 0) u->list_scroll = 0; }
     else { u->tr_scroll += dy; if (u->tr_scroll < 0) u->tr_scroll = 0; }
     return true;
@@ -1008,6 +1062,17 @@ static dec_t *shown_decision(aa_ui *u) {
 }
 bool aa_ui_key(aa_ui *u, aa_key k, int mods) {
     if (u->pal) return pal_key(u, k);
+    if (u->view == V_CANVAS && !(mods & (AA_MOD_CMD | AA_MOD_CTRL))) {
+        double step = 120 / (u->cvz > 0 ? u->cvz : 1);
+        switch (k) {
+        case AA_KEY_LEFT: u->cvx -= step; canvas_fetch(u); return true;
+        case AA_KEY_RIGHT: u->cvx += step; canvas_fetch(u); return true;
+        case AA_KEY_UP: u->cvy -= step; canvas_fetch(u); return true;
+        case AA_KEY_DOWN: u->cvy += step; canvas_fetch(u); return true;
+        case AA_KEY_ESCAPE: u->view = V_WORK; return true;
+        default: break;
+        }
+    }
     bool cmd = mods & (AA_MOD_CMD | AA_MOD_CTRL);
     dec_t *d = shown_decision(u);
     if (cmd && (k == AA_KEY_ENTER || k == AA_KEY_BACKSPACE)) {
@@ -1038,6 +1103,10 @@ bool aa_ui_key(aa_ui *u, aa_key k, int mods) {
 }
 bool aa_ui_text(aa_ui *u, const char *t) {
     size_t n = strlen(t);
+    if (u->view == V_CANVAS && !u->pal && n == 1 && strchr("+=-0", t[0])) { /* zoom keys on the canvas */
+        if (t[0] == '0') { u->cv_fit = true; canvas_fetch(u); } else canvas_zoom(u, t[0] == '-' ? 1 / 1.25 : 1.25);
+        return true;
+    }
     if (u->pal) { if (u->pql + n < sizeof u->pq) { memcpy(u->pq + u->pql, t, n); u->pql += n; u->pq[u->pql] = 0; pal_update(u); } return true; }
     /* number keys answer a question when the composer is empty */
     dec_t *d = shown_decision(u);
@@ -1102,6 +1171,7 @@ size_t aa_ui_describe(aa_ui *u, char *out, size_t n) {
     size_t k = 0;
     #define AP(...) do { int w_ = snprintf(out + k, n > k ? n - k : 0, __VA_ARGS__); if (w_ > 0) k += (size_t)w_; if (k >= n) k = n ? n - 1 : 0; } while (0)
     if (u->view == V_PAIR) AP("Pair with a computer. Field: %.*s. ", (int)u->in_len, u->input);
+    if (u->view == V_CANVAS) AP("Canvas: %d of %d sessions in view at %d%%. ", u->ntl, u->cv_total, (int)(u->cvz * 100 + 0.5));
     AP("%d sessions, %d need you. ", u->nss, u->nds);
     sess_t *s = sel_sess(u);
     if (s) AP("Selected: %s, %s, %s. ", s->title, s->agent, state_label(s->state));
