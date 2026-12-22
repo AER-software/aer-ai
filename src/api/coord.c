@@ -191,7 +191,20 @@ void cmd_coord_tick(aa_host *h, int64_t now) {
         aj *r0 = coord_raw(h, ids[i]); if (!r0) continue;
         char org[96], pr[96], kd[32], cid[96];
         snprintf(org, sizeof org, "%s", aj_str(r0, "org", "")); snprintf(pr, sizeof pr, "%s", aj_str(r0, "principal", ""));
-        snprintf(kd, sizeof kd, "%s", aj_str(r0, "by_kind", "cli")); snprintf(cid, sizeof cid, "%s", aj_str(r0, "by_client", ""));
+        snprintf(kd, sizeof kd, "%s", aj_str(r0, "by_kind", "")); /* missing: not advanced automatically */ snprintf(cid, sizeof cid, "%s", aj_str(r0, "by_client", ""));
+        /* the starter's authority now, not when it started: a revoked device, or one without work scope, stops it */
+        const char *why = NULL;
+        if (!strcmp(kd, "mobile") || !strcmp(kd, "web")) {
+            const aj *dev = obj_get(h, AC_COLL_DEVICES, cid); bool work = false;
+            char sc[64]; snprintf(sc, sizeof sc, "%s", dev ? aj_str(dev, "scopes", "") : "");
+            for (char *sv = NULL, *x = strtok_r(sc, ",", &sv); x; x = strtok_r(NULL, ",", &sv)) if (!strcmp(x, "work")) work = true;
+            if (!work) why = "the device that started it was revoked or may no longer start work";
+        } else if (strcmp(kd, "cli") && strcmp(kd, "ui") && strcmp(kd, "sdk")) why = "it was not started by a person on this computer or a paired device";
+        if (why) {
+            aj *rec = aj_clone(r0); aj_set_str(rec, "state", "stopped"); aj_set_str(rec, "why", why);
+            char k[80]; snprintf(k, sizeof k, "coord:%s", ids[i]); aa_host_put(h, AC_COLL_SETTINGS, k, rec);
+            continue; /* running workers are left to the person; no new step starts */
+        }
         aa_caller who = { .kind = kd, .client_id = cid, .session_id = NULL, .principal = pr, .org = org };
         aj_free(coord_step(h, &who, ids[i], r0));
     }

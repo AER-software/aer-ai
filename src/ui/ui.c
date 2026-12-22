@@ -32,6 +32,7 @@ typedef struct { char id[48], title[128], agent[32], state[24], cwd[512], branch
 typedef struct {
     char id[48], session[48], kind[16], op[1024], detail[4096], cwd[1024], host[64], by[64], title[128], text[2048];
     char choices[6][64]; int nchoices, rev; bool destructive, cut; int64_t expires, seen_ms;
+    int64_t drawn_since; int drawn_rev; unsigned drawn_frame; /* drawn unchanged in every frame since drawn_since (pointer grace period) */
     char rkind[32], req[8192]; /* the exact request (argv or canonical op), never the agent's own description */
 } dec_t;
 
@@ -55,6 +56,7 @@ struct aa_ui {
     char agents[24][32]; int nag, ag_sel; int mode_sel;
     double list_scroll, tr_scroll;
     bool stale, shown_drawn, input_focus, wm; int wm_action;                     /* model changed since the last frame: no approval actions */
+    unsigned frame; /* counts aa_ui_draw calls */
     char shown_dec[48]; int shown_rev; int64_t shown_since; /* approval panel drawn in the last frame */
     hit_t hits[400]; int nhits, hover, pressed;
     bool changes; struct { char path[256]; bool staged, unstaged, untracked, conflict; } files[64]; int nfiles; bool files_more;
@@ -199,14 +201,15 @@ void aa_ui_refresh(aa_ui *u) {
     }
     v = call(u, "inbox", "{\"sessions\":false}", false);
     if (v) {
-        char prev_ids[MAXD][48]; int64_t prev_seen[MAXD]; int prev_n = u->nds;
-        for (int k = 0; k < prev_n; k++) { cpy(prev_ids[k], 48, u->ds[k].id); prev_seen[k] = u->ds[k].seen_ms; }
+        char prev_ids[MAXD][48]; int64_t prev_seen[MAXD], prev_ds[MAXD]; int prev_dr[MAXD]; unsigned prev_df[MAXD]; int prev_n = u->nds;
+        for (int k = 0; k < prev_n; k++) { cpy(prev_ids[k], 48, u->ds[k].id); prev_seen[k] = u->ds[k].seen_ms; prev_ds[k] = u->ds[k].drawn_since; prev_dr[k] = u->ds[k].drawn_rev; prev_df[k] = u->ds[k].drawn_frame; }
         u->nds = 0;
         for (aj *d = aj_get(v, "decisions") ? aj_get(v, "decisions")->child : NULL; d && u->nds < MAXD; d = d->next) {
             dec_t *x = &u->ds[u->nds++];
-            int64_t seen = 0; /* keep first-seen time across refreshes (keyboard grace period) */
-            for (int k = 0; k < MAXD && !seen; k++) if (k < prev_n && !strcmp(prev_ids[k], aj_str(d, "id", ""))) seen = prev_seen[k];
+            int64_t seen = 0; int pk = -1; /* keep first-seen and drawn times across refreshes (grace periods) */
+            for (int k = 0; k < prev_n && pk < 0; k++) if (!strcmp(prev_ids[k], aj_str(d, "id", ""))) { seen = prev_seen[k]; pk = k; }
             memset(x, 0, sizeof *x); x->seen_ms = seen ? seen : now_ms();
+            if (pk >= 0) { x->drawn_since = prev_ds[pk]; x->drawn_rev = prev_dr[pk]; x->drawn_frame = prev_df[pk]; }
             cpy(x->id, sizeof x->id, aj_str(d, "id", "")); cpy(x->session, sizeof x->session, aj_str(d, "session", "")); cpy(x->kind, sizeof x->kind, aj_str(d, "kind", ""));
             x->cut |= cpy_shown(x->op, sizeof x->op, aj_str(d, "op", "")); x->cut |= cpy_shown(x->detail, sizeof x->detail, aj_str(d, "detail", ""));
             x->cut |= cpy_shown(x->cwd, sizeof x->cwd, aj_str(d, "cwd", "")); x->cut |= cpy_shown(x->host, sizeof x->host, aj_str(d, "host", ""));
@@ -507,6 +510,10 @@ static const char *ev_text(const aj *e, char *buf, size_t n, int *font, int *ton
 
 static double approval_panel(aa_ui *u, aa_canvas *cv, double x, double bottom, double w, dec_t *d, int di) {
     bool q = !strcmp(d->kind, "question");
+    if (x > -5000) { /* on screen (not the offscreen measuring pass): restart the clock unless it was drawn unchanged last frame too */
+        if (!d->drawn_frame || d->drawn_frame + 1 < u->frame || d->drawn_rev != d->rev) { d->drawn_since = now_ms(); d->drawn_rev = d->rev; }
+        d->drawn_frame = u->frame;
+    }
     double pad = 16, inner = w - 2 * pad;
     static char head[8192], meta[4096]; /* large enough for every field; overflow below marks the decision cut */
 
@@ -966,6 +973,7 @@ static void palette_draw(aa_ui *u, aa_canvas *cv, double w, double h) {
     cv->unclip(cv->ctx);
 }
 void aa_ui_draw(aa_ui *u, aa_canvas *cv, double w, double h) {
+    u->frame++;
     draw_views(u, cv, w, h);
     if (u->nmc && u->view == V_WORK && !u->pal) { /* suggestions on top: an approval they may cover is not "shown" */
         mention_overlay(u, cv);
@@ -976,6 +984,10 @@ void aa_ui_draw(aa_ui *u, aa_canvas *cv, double w, double h) {
         /* an approval under the overlay was not seen: no keyboard approval, and its grace period
          * starts again when it is visible (shown_dec cleared -> shown_since reset on that frame) */
         u->shown_drawn = false; u->shown_dec[0] = 0;
+    }
+    if (u->shown_dec[0] == 0 || !u->shown_drawn) { /* covered or not drawn this frame: every approval's clock restarts when it is next seen */
+        u->shown_dec[0] = 0;
+        if (u->nmc || u->pal) for (int i = 0; i < u->nds; i++) u->ds[i].drawn_frame = 0;
     }
 }
 
@@ -1226,7 +1238,7 @@ static bool activate(aa_ui *u, const hit_t *t) {
     case H_BULK: bulk(u, t->idx); return true;
     case H_ALLOW: { /* like the keyboard: only an approval drawn unchanged for 600 ms (nothing appeared under the pointer just now) */
         dec_t *d = dec_checked(u, t->ref, t->rev);
-        if (d && !d->cut && !strcmp(u->shown_dec, d->id) && u->shown_rev == d->rev && now_ms() - u->shown_since >= 600) resolve(u, d, true);
+        if (d && !d->cut && d->drawn_frame == u->frame && d->drawn_rev == d->rev && now_ms() - d->drawn_since >= 600) resolve(u, d, true);
         return true; }
     case H_DENY: { dec_t *d = dec_checked(u, t->ref, t->rev); if (d) resolve(u, d, false); return true; }
     case H_CHOICE: { dec_t *d = dec_checked(u, t->ref, t->rev); if (d && t->idx < d->nchoices) answer(u, d, d->choices[t->idx]); return true; }

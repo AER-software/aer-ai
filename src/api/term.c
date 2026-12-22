@@ -83,7 +83,7 @@ CMD(c_terminal_history) {
     for (int which = 0; which < 2; which++) { char lp[1200]; aa_host_term_path(h, sid, which, lp, sizeof lp); struct stat st; if (!stat(lp, &st)) disk += (long long)st.st_size; }
     jw_key(w, "disk"); jw_obj(w);
     jw_kint(w, "bytes", disk); jw_kint(w, "dropped_bytes", (long long)dropped_bytes(h, sid));
-    jw_kstr(w, "policy", "up to 256 MiB per session kept on this computer; older output is removed and counted");
+    { char pol[200]; snprintf(pol, sizeof pol, "up to %llu MiB per session kept on this computer (terminal.retention_mb, terminal.retention_days); older output is removed and counted", (unsigned long long)(aa_host_term_keep(h) >> 20)); jw_kstr(w, "policy", pol); }
     jw_end_obj(w);
     return 0;
 }

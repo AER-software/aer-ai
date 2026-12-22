@@ -930,6 +930,18 @@ char q2[600];
             for (int i = 0; i < 400; i++) { aa_host_step(H, 20); aa_obj *co = aa_coll_get(aa_host_coll(H, AC_COLL_SETTINGS), ck); stt = co ? aj_str(co->v, "state", "") : ""; if (strcmp(stt, "running")) break; }
             CHECK_STR(stt, "complete"); /* both steps ran and the summary was fixed with no client asking */
         }
+        { /* a coordinator a phone started stops advancing once that phone is revoked */
+            aj *dv = aj_new(AJ_OBJ); aj_set_str(dv, "name", "phone"); aj_set_str(dv, "scopes", "read,respond,work"); aa_host_put(H, AC_COLL_DEVICES, "dv-co", dv);
+            aa_caller ph = { "mobile", "dv-co", NULL, "local-user", "" };
+            snprintf(qq, sizeof qq, "{\"goal\":\"phone plan\",\"cwd\":\"%s\",\"agent\":\"fixture\",\"steps\":["
+                "{\"name\":\"first\",\"role\":\"other\",\"prompt\":\"one\",\"fixture_scenario\":\"echo\"},"
+                "{\"name\":\"second\",\"role\":\"other\",\"prompt\":\"two\",\"after\":[\"first\"],\"fixture_scenario\":\"echo\"}]}", cd);
+            aj *r4 = call(&ph, "coord.start", qq); CHECK(ok(r4)); char C4[48]; snprintf(C4, sizeof C4, "%s", aj_str(r4, "coordinator_id", "")); aj_free(r4);
+            aa_host_del(H, AC_COLL_DEVICES, "dv-co");
+            char ck[80]; snprintf(ck, sizeof ck, "coord:%s", C4); const char *stt = "", *s2 = "";
+            for (int i = 0; i < 400; i++) { aa_host_step(H, 20); aa_obj *co = aa_coll_get(aa_host_coll(H, AC_COLL_SETTINGS), ck); stt = co ? aj_str(co->v, "state", "") : ""; s2 = co ? aj_str(aj_at(aj_get(co->v, "steps"), 1), "state", "") : ""; if (strcmp(stt, "running")) break; }
+            CHECK_STR(stt, "stopped"); CHECK_STR(s2, "pending"); /* the second step never started */
+        }
         /* the summary is fixed: asking again changes nothing */
         snprintf(qq, sizeof qq, "{\"coordinator_id\":\"%s\"}", C1); r = call(&CLI, "coord.status", qq); CHECK(ok(r) && aj_bool(aj_get(r, "summary"), "complete", false)); aj_free(r);
         /* a test step that ran nothing is rejected; review never starts; the change is unresolved */

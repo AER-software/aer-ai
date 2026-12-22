@@ -9,6 +9,7 @@
 #include <limits.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
+#include <time.h>
 #include <unistd.h>
 
 /* ---------------- basics ---------------- */
@@ -1328,6 +1329,16 @@ void aa_cmd_tick(aa_host *h, int64_t now) {
     if (armed_for != h) { armed_for = h; catch_up(h); }
     cmd_triggers_tick(h, now);
     cmd_coord_tick(h, now);
+    { /* F037 terminal retention from settings, once every 10 s (and on the first tick) */
+        static int64_t tnext; static aa_host *th;
+        if (th != h) { th = h; tnext = 0; }
+        if (now >= tnext) {
+            tnext = now + 10000; char v[32];
+            aa_host_term_set_keep(h, (uint64_t)strtol(cmd_setting(h, NULL, "terminal.retention_mb", v, sizeof v), NULL, 10) << 20);
+            long days = strtol(cmd_setting(h, NULL, "terminal.retention_days", v, sizeof v), NULL, 10);
+            if (days > 0) { aa_coll *ss = aa_host_coll(h, AC_COLL_SESSIONS); for (size_t i = 0; i < ss->n; i++) aa_host_term_expire(h, ss->o[i].id, (int64_t)days * 86400, (int64_t)time(NULL)); }
+        }
+    }
     cmd_jobs_tick(h);
     /* expire pending decisions: default deny after one hour (F020) */
     aa_coll *ds = aa_host_coll(h, AC_COLL_DECISIONS);

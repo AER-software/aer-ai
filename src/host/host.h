@@ -94,6 +94,9 @@ int64_t aa_host_seq(const aa_host *h); /* last committed change */
 const char *aa_host_session_for_pgid(aa_host *h, pid_t pgid); /* frees values replaced since the last call; call between operations */
 int aa_host_del(aa_host *h, aa_coll_id c, const char *id);
 int64_t aa_host_event(aa_host *h, const char *sid, aj *ev); /* append transcript event; returns seq */
+void aa_host_term_set_keep(aa_host *h, uint64_t bytes); /* F037 retention size per session */
+uint64_t aa_host_term_keep(const aa_host *h);
+int aa_host_term_expire(aa_host *h, const char *sid, int64_t max_age_s, int64_t now_s); /* drops files last written before the age; returns how many */
 void aa_host_term_path(aa_host *h, const char *sid, int which, char *out, size_t n); /* 0 log, 1 rotated, 2 dropped count */
 int aa_host_term_redact(aa_host *h, const char *sid, const char *needle, const char *with); /* replacements, or -1 */
 void aa_host_term_drop(aa_host *h, const char *sid);

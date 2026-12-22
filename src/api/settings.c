@@ -20,6 +20,8 @@ static const setting_t REG[] = {
     { "session.worktree", "false", "Open new sessions in a separate Git worktree by default.", T_BOOL, 0, 0, NULL, L_ALL },
     { "editor.preferred", "code", "Editor that open.editor uses when none is named.", T_ENUM, 0, 0, "code|cursor|windsurf|zed|subl|idea|fleet|xed", L_ALL },
     { "discovery.external", "false", "Look for Claude Code and Codex sessions those tools keep on this computer (off: nothing is scanned).", T_BOOL, 0, 0, NULL, L_ORG | L_USER | L_LOCAL },
+    { "terminal.retention_mb", "256", "Megabytes of terminal output kept per session on this computer; older output is removed and counted.", T_INT, 1, 4096, NULL, L_ORG | L_USER },
+    { "terminal.retention_days", "0", "Days of terminal output kept (0 keeps it until the size limit).", T_INT, 0, 3650, NULL, L_ORG | L_USER },
     { "history.retention_days", "0", "Days to keep archived transcripts (0 keeps them).", T_INT, 0, 3650, NULL, L_ORG | L_USER },
 };
 #define NREG (sizeof REG / sizeof *REG)

@@ -25,6 +25,7 @@ struct aa_host {
     aa_coll c[AC_COLL__COUNT];
     aa_transcript *tr; size_t ntr, trcap;
     aa_run *runs[MAX_RUNS]; size_t nruns;
+    uint64_t term_keep; /* F037 bytes of terminal history kept per session (0: TERM_KEEP) */
     aa_sched *sched;
     char (*job_sid)[48]; size_t njob, jobcap;
     aa_timers timers;
@@ -217,15 +218,34 @@ static bool sid_safe(const char *sid) { if (!*sid || strlen(sid) > 40) return fa
 void aa_host_term_path(aa_host *h, const char *sid, int which, char *out, size_t n) {
     snprintf(out, n, "%s/term/%s.%s", h->dir, sid, which == 0 ? "log" : which == 1 ? "log.1" : "dropped");
 }
+void aa_host_term_set_keep(aa_host *h, uint64_t bytes) { h->term_keep = bytes; }
+uint64_t aa_host_term_keep(const aa_host *h) { return h->term_keep ? h->term_keep : TERM_KEEP; }
+static void term_count_dropped(aa_host *h, const char *sid, unsigned long long add) {
+    char dp[PATH_MAX]; aa_host_term_path(h, sid, 2, dp, sizeof dp); unsigned long long dropped = 0;
+    FILE *f = fopen(dp, "r"); if (f) { if (fscanf(f, "%llu", &dropped) != 1) dropped = 0; fclose(f); }
+    dropped += add; f = fopen(dp, "w"); if (f) { fprintf(f, "%llu\n", dropped); fclose(f); }
+}
+/* output older than max_age seconds goes, a whole file at a time (current or rotated, by its last write).
+ * shortcut: file granularity, so up to half the size limit can outlive the age by one rotation; split by line time if exact dates matter */
+int aa_host_term_expire(aa_host *h, const char *sid, int64_t max_age_s, int64_t now_s) {
+    if (!sid_safe(sid) || max_age_s <= 0) return 0;
+    int gone = 0;
+    for (int which = 1; which >= 0; which--) {
+        char lp[PATH_MAX]; aa_host_term_path(h, sid, which, lp, sizeof lp); struct stat st;
+        if (lstat(lp, &st) || !S_ISREG(st.st_mode) || now_s - (int64_t)st.st_mtime < max_age_s) continue;
+        if (!unlink(lp)) { term_count_dropped(h, sid, (unsigned long long)st.st_size); gone++; }
+    }
+    return gone;
+}
 static void term_append(aa_host *h, const char *sid, const char *p, size_t n) {
     if (!sid_safe(sid) || !n) return;
     char d[PATH_MAX]; snprintf(d, sizeof d, "%s/term", h->dir); mkdir(d, 0700);
     char lp[PATH_MAX]; aa_host_term_path(h, sid, 0, lp, sizeof lp);
     struct stat st;
-    if (!stat(lp, &st) && (uint64_t)st.st_size + n > TERM_KEEP / 2) { /* rotate: the older half goes */
-        char old[PATH_MAX], dp[PATH_MAX]; aa_host_term_path(h, sid, 1, old, sizeof old); aa_host_term_path(h, sid, 2, dp, sizeof dp);
-        struct stat so; unsigned long long dropped = 0;
-        if (!stat(old, &so)) { FILE *f = fopen(dp, "r"); if (f) { if (fscanf(f, "%llu", &dropped) != 1) dropped = 0; fclose(f); } dropped += (unsigned long long)so.st_size; f = fopen(dp, "w"); if (f) { fprintf(f, "%llu\n", dropped); fclose(f); } }
+    if (!stat(lp, &st) && (uint64_t)st.st_size + n > aa_host_term_keep(h) / 2) { /* rotate: the older half goes */
+        char old[PATH_MAX]; aa_host_term_path(h, sid, 1, old, sizeof old);
+        struct stat so;
+        if (!stat(old, &so)) term_count_dropped(h, sid, (unsigned long long)so.st_size);
         rename(lp, old);
     }
     int fd = open(lp, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC | O_NOFOLLOW, 0600);
