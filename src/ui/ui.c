@@ -820,8 +820,8 @@ static void submit(aa_ui *u) {
 static size_t prev_cp(const char *s, size_t i);
 /* ---------- F008 palette and shortcuts ---------- */
 enum { PK_ACTION, PK_SESSION, PK_HIT };
-enum { A_NEW, A_INBOX, A_SESSIONS, A_CHANGES, A_BACK, A_STOP, A__N };
-static const char *const ACTIONS[A__N] = { "New session", "Inbox", "Sessions", "Show changes / transcript", "Back to the previous session", "Stop this session" };
+enum { A_NEW, A_INBOX, A_SESSIONS, A_CHANGES, A_BACK, A_STOP, A_RETRY, A_FORK, A__N };
+static const char *const ACTIONS[A__N] = { "New session", "Inbox", "Sessions", "Show changes / transcript", "Back to the previous session", "Stop this session", "Retry the last message", "Fork this session with the composer text" };
 static const char *const BIND_ACTIONS[] = { "palette", "new", "inbox", "changes", NULL };
 static const char *const BIND_DEFAULT[] = { "k", "n", "i", "g", NULL };
 static const char *const RESERVED[] = { "q", "w", "v", "c", "x", "a", "z", NULL }; /* the platform's own Cmd/Ctrl keys */
@@ -875,6 +875,15 @@ static void run_action(aa_ui *u, int a) {
     case A_CHANGES: if (sel_sess(u) && sel_sess(u)->branch[0]) { u->view = V_WORK; u->detail = true; u->changes = !u->changes; review(u, false); aa_ui_refresh(u); } break;
     case A_BACK: if (u->prev_sel[0]) go_session(u, u->prev_sel); break; /* go_session keeps the current one, so Back toggles */
     case A_STOP: if (u->sel[0]) { aa_buf b = {0}; aa_buf_puts(&b, "{\"session_id\":"); jesc(&b, u->sel); aa_buf_putc(&b, '}'); aj_free(call(u, "session.stop", b.p, true)); aa_buf_free(&b); aa_ui_refresh(u); } break;
+    case A_RETRY: if (u->sel[0]) { aa_buf b = {0}; aa_buf_puts(&b, "{\"session_id\":"); jesc(&b, u->sel); aa_buf_putc(&b, '}'); aj_free(call(u, "session.retry", b.p, true)); aa_buf_free(&b); aa_ui_refresh(u); } break;
+    case A_FORK: /* F027: a new session in the same folder that starts from a labelled summary of this one */
+        if (!u->sel[0]) break;
+        if (!u->in_len) { snprintf(u->status, sizeof u->status, "Type the fork's first message in the composer, then choose Fork."); break; }
+        { aa_buf b = {0}; aa_buf_puts(&b, "{\"session_id\":"); jesc(&b, u->sel); aa_buf_puts(&b, ",\"prompt\":"); jesc(&b, u->input); aa_buf_putc(&b, '}');
+          aj *r = call(u, "session.fork", b.p, true); aa_buf_free(&b);
+          if (r && aj_bool(r, "ok", false)) { u->in_len = u->caret = 0; draft_save(u); go_session(u, aj_str(aj_get(r, "session"), "id", "")); }
+          aj_free(r); }
+        break;
     default: break;
     }
 }

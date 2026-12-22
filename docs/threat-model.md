@@ -78,3 +78,7 @@ MCP clients; event sources (HMAC-signed webhooks); scheduled and routed runs.
   values are checked against fixed types and choices; a locked organization value cannot be
   overridden. Changes are person-only (organization: at the host). A `.aer` that is not a plain
   folder (e.g. a planted symlink) is refused for writes.
+- **Summarized replay (F027).** A fork sends earlier transcript text to an agent. That text can
+  include agent output, so continuation lines are indented (they cannot start a `Person:` line), the
+  block is fenced by a random nonce, and the block says it is quoted history, not instructions.
+  Residual: an agent may still follow injected text, as with any context.

@@ -222,6 +222,16 @@ int main(void) {
         CHECK(find("Current work") != NULL && find("You asked: zebra moonlight sonata") == NULL);
         CHECK(aa_ui_shortcut(u, "k", AA_MOD_CMD)); aa_ui_text(u, "zzz"); aa_ui_key(u, AA_KEY_ESCAPE, 0); draw(u, 1100, 720);
         CHECK(find("Search actions") == NULL && find("Current work") != NULL); /* Escape: back where it was */
+        { /* F027 from the palette: fork with the composer text; the replay is its own labelled entry */
+            aa_ui_text(u, "try another angle"); draw(u, 1100, 720);
+            CHECK(aa_ui_shortcut(u, "k", AA_MOD_CMD)); aa_ui_text(u, "fork"); draw(u, 1100, 720);
+            aa_ui_key(u, AA_KEY_ENTER, 0); draw(u, 1100, 720);
+            for (int i = 0; i < 100 && !find("Current work (fork)"); i++) { usleep(20000); aa_ui_refresh(u); draw(u, 1100, 720); }
+            CHECK(find("Current work (fork)") != NULL);
+            for (int i = 0; i < 400 && !find("\xE2\x86\xB3 Summarized replay of 1 message"); i++) { aa_ui_scroll(u, 700, 300, 120); draw(u, 1100, 720); } /* the echoed replay is long: scroll to the top */
+            CHECK(find("\xE2\x86\xB3 Summarized replay of 1 message") != NULL); /* its own marked entry, not an agent message */
+            CHECK(aa_ui_shortcut(u, "k", AA_MOD_CMD)); aa_ui_text(u, "back"); draw(u, 1100, 720); aa_ui_key(u, AA_KEY_ENTER, 0); draw(u, 1100, 720);
+        }
         { /* an approval covered by the palette cannot be approved by keyboard right after closing it */
             char ap[48]; open_sess(proj, "Covered", "exec", ",\"fixture_args\":[\"--exec\",\"true\"]", ap);
             CHECK(wait_state(ap, "waiting_approval"));
