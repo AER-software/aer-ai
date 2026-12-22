@@ -1006,6 +1006,7 @@ void aa_cmd_tick(aa_host *h, int64_t now);
 void aa_cmd_tick(aa_host *h, int64_t now) {
     if (armed_for != h) { armed_for = h; catch_up(h); }
     cmd_triggers_tick(h, now);
+    cmd_jobs_tick(h);
     /* expire pending decisions: default deny after one hour (F020) */
     aa_coll *ds = aa_host_coll(h, AC_COLL_DECISIONS);
     for (size_t i = 0; i < ds->n; i++) {

@@ -810,6 +810,7 @@ void aa_host_arm_timer(aa_host *h, int64_t at, const char *sched_id) {
 extern void aa_cmd_fire_schedule(aa_host *h, const char *sched_id, int64_t now, int64_t due); /* api/cmd.c */
 extern void aa_cmd_tick(aa_host *h, int64_t now);
 extern bool cmd_triggers_active(aa_host *h); /* api/triggers.c */
+extern bool cmd_jobs_active(void); /* api/projcfg.c */
 
 static struct pollfd g_pf[2 * MAX_RUNS]; static aa_run *g_who[2 * MAX_RUNS];
 int aa_host_pollfds(aa_host *h, struct pollfd *pf, int max, int *timeout_ms) {
@@ -825,6 +826,7 @@ int aa_host_pollfds(aa_host *h, struct pollfd *pf, int max, int *timeout_ms) {
     aa_timer t; int64_t now = aa_host_now(h);
     if (aa_timers_peek(&h->timers, &t)) { int64_t d = t.at - now; if (*timeout_ms < 0 || d < *timeout_ms) *timeout_ms = d < 0 ? 0 : (int)(d > 86400000 ? 86400000 : d); }
     for (size_t i = 0; i < h->nruns; i++) if (h->runs[i]->cancel_requested) { if (*timeout_ms < 0 || *timeout_ms > 50) *timeout_ms = 50; }
+    if (cmd_jobs_active() && (*timeout_ms < 0 || *timeout_ms > 200)) *timeout_ms = 200; /* F052 jobs: reap and drain output */
     if (cmd_triggers_active(h) && (*timeout_ms < 0 || *timeout_ms > 1000)) *timeout_ms = 1000; /* F085 polling */
     int n = 0;
     if (h->bg_out && n < max) { pf[n] = (struct pollfd){ h->bg_r, POLLIN, 0 }; g_who[n++] = NULL; }

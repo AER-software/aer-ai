@@ -436,6 +436,84 @@ int main(void) {
         snprintf(q, sizeof q, "{\"session_id\":\"%s\",\"path\":\"ed.txt\",\"reveal\":true,\"dry_run\":true}", es);
         r = call(&ag6, "open.editor", q); CHECK_STR(errcode(r), "permission_denied"); aj_free(r);
     }
+    { /* F052 project setup import: preserve sources, unsupported keys, trust gate, jobs with log/retry/rollback/cancel */
+        char pd[600], qq[1200], c2[1600], jid[40];
+        snprintf(pd, sizeof pd, "%s/proj52", root);
+        snprintf(c2, sizeof c2, "mkdir -p '%s/sub' '%s/.superset' && cd '%s' && git init -q -b main && "
+                 "printf '%%s' '{\"scripts\":{\"setup\":\"echo setup-ran > made.txt; echo ws=$AER_WORKSPACE_NAME root=$CONDUCTOR_ROOT_PATH\",\"run\":\"sleep 30\",\"archive\":\"rm -f made.txt\"},\"runScriptMode\":\"concurrent\"}' > conductor.json && "
+                 "printf '%%s' '{\"setup\":[\"echo s1\",\"pwd\",\"exit 4\"],\"teardown\":[\"echo td\"],\"cwd\":\"sub\",\"extra\":1}' > .superset/config.json && "
+                 "printf 'scripts:\\n  setup: |\\n    echo orca\\ndefaultTabs:\\n  - title: Agent\\n  - title: Status\\n    command: git status\\nissueCommand: x\\n' > orca.yaml && "
+                 "cksum conductor.json .superset/config.json orca.yaml > ../p52.sum", pd, pd, pd);
+        CHECK(system(c2) == 0);
+        snprintf(qq, sizeof qq, "{\"path\":\"%s\"}", pd);
+        aj *r = call(&CLI, "project.open", qq); char pid[48], preal[600]; snprintf(pid, sizeof pid, "%s", aj_str(r, "project_id", "")); snprintf(preal, sizeof preal, "%s", aj_str(r, "path", "")); aj_free(r);
+        snprintf(qq, sizeof qq, "{\"project_id\":\"%s\",\"source\":\"conductor.json\"}", pid);
+        r = call(&CLI, "project.import", qq); CHECK(ok(r) && aj_bool(r, "dry_run", false));
+        CHECK(strstr(aj_str(aj_get(r, "config"), "setup", ""), "setup-ran") && aj_get(r, "unsupported")->len == 1 && !strcmp(aj_at(aj_get(r, "unsupported"), 0)->s, "runScriptMode"));
+        CHECK(aj_get(r, "found")->len == 3); aj_free(r);
+        r = call(&CLI, "project.import", "{\"project_id\":\"nope\"}"); CHECK_STR(errcode(r), "not_found"); aj_free(r);
+        { /* a symlinked config folder pointing outside the project is not read */
+          char ev[700]; snprintf(ev, sizeof ev, "%s/p52out", root);
+          snprintf(c2, sizeof c2, "mkdir -p '%s' && printf '{\"setup\":\"echo outside\"}' > '%s/config.json' && ln -s '%s' '%s/.paradev'", ev, ev, ev, pd); CHECK(system(c2) == 0);
+          snprintf(qq, sizeof qq, "{\"project_id\":\"%s\",\"source\":\".paradev/config.json\"}", pid);
+          r = call(&CLI, "project.import", qq); CHECK(!ok(r) && strstr(aj_str(aj_get(r, "error"), "message", ""), "unreadable")); aj_free(r);
+          snprintf(c2, sizeof c2, "rm -f '%s/.paradev'", pd); CHECK(system(c2) == 0); }
+        { aa_caller ag = { "agent", "agent", "s_x", "local-user", "" };
+          snprintf(qq, sizeof qq, "{\"project_id\":\"%s\",\"dry_run\":false}", pid);
+          r = call(&ag, "project.import", qq); CHECK_STR(errcode(r), "permission_denied"); aj_free(r); }
+        snprintf(qq, sizeof qq, "{\"project_id\":\"%s\",\"source\":\".superset/config.json\",\"dry_run\":false}", pid);
+        r = call(&CLI, "project.import", qq); CHECK(ok(r));
+        CHECK(aj_get(r, "unsupported")->len == 1 && !strcmp(aj_str(aj_get(r, "config"), "archive", ""), "echo td") && !strcmp(aj_str(aj_get(r, "config"), "cwd", ""), "sub"));
+        char hash[72]; snprintf(hash, sizeof hash, "%s", aj_str(r, "config_hash", "")); aj_free(r);
+        snprintf(qq, sizeof qq, "{\"project_id\":\"%s\"}", pid);
+        r = call(&CLI, "project.script", qq); CHECK_STR(errcode(r), "permission_denied"); aj_free(r); /* not trusted yet */
+        { aa_caller mob = { "mobile", "dev1", NULL, "local-user", "" };
+          snprintf(qq, sizeof qq, "{\"project_id\":\"%s\",\"config_hash\":\"%s\"}", pid, hash);
+          r = call(&mob, "project.trust", qq); CHECK_STR(errcode(r), "permission_denied"); aj_free(r); }
+        snprintf(qq, sizeof qq, "{\"project_id\":\"%s\",\"config_hash\":\"00\"}", pid);
+        r = call(&CLI, "project.trust", qq); CHECK_STR(errcode(r), "conflict"); aj_free(r);
+        snprintf(qq, sizeof qq, "{\"project_id\":\"%s\",\"config_hash\":\"%s\"}", pid, hash);
+        r = call(&CLI, "project.trust", qq); CHECK(ok(r)); aj_free(r);
+#define JOB_WAIT(id, out) do { int64_t e_ = aa_mono_ms() + 15000; for (;;) { char jq_[96]; snprintf(jq_, sizeof jq_, "{\"action\":\"status\",\"job_id\":\"%s\"}", id); aj *s_ = call(&CLI, "project.script", jq_); \
+            snprintf(out, sizeof out, "%s", aj_str(aj_get(s_, "job"), "state", "?")); aj_free(s_); if (strcmp(out, "running") || aa_mono_ms() > e_) break; aa_host_step(H, 50); } } while (0)
+        char jst[24];
+        snprintf(qq, sizeof qq, "{\"project_id\":\"%s\",\"script\":\"setup\"}", pid);
+        r = call(&CLI, "project.script", qq); CHECK(ok(r)); snprintf(jid, sizeof jid, "%s", aj_str(aj_get(r, "job"), "job_id", "")); aj_free(r);
+        JOB_WAIT(jid, jst); CHECK_STR(jst, "failed");
+        snprintf(qq, sizeof qq, "{\"action\":\"status\",\"job_id\":\"%s\"}", jid);
+        r = call(&CLI, "project.script", qq); CHECK(aj_num(aj_get(r, "job"), "exit_code", 0) == 4 && aj_get(aj_get(r, "job"), "offer")->len == 3); aj_free(r);
+        snprintf(qq, sizeof qq, "{\"action\":\"log\",\"job_id\":\"%s\"}", jid);
+        r = call(&CLI, "project.script", qq); CHECK(strstr(aj_str(r, "log", ""), "s1\n") && strstr(aj_str(r, "log", ""), "/proj52/sub")); aj_free(r);
+        snprintf(qq, sizeof qq, "{\"action\":\"retry\",\"job_id\":\"%s\"}", jid);
+        r = call(&CLI, "project.script", qq); CHECK(ok(r)); char j2[40]; snprintf(j2, sizeof j2, "%s", aj_str(aj_get(r, "job"), "job_id", "")); aj_free(r);
+        JOB_WAIT(j2, jst); CHECK_STR(jst, "failed");
+        snprintf(qq, sizeof qq, "{\"action\":\"rollback\",\"job_id\":\"%s\"}", j2);
+        r = call(&CLI, "project.script", qq); CHECK(ok(r) && !strcmp(aj_str(aj_get(r, "job"), "script", ""), "archive")); snprintf(j2, sizeof j2, "%s", aj_str(aj_get(r, "job"), "job_id", "")); aj_free(r);
+        JOB_WAIT(j2, jst); CHECK_STR(jst, "succeeded");
+        /* a new import is untrusted again */
+        snprintf(qq, sizeof qq, "{\"project_id\":\"%s\",\"source\":\"conductor.json\",\"dry_run\":false}", pid);
+        r = call(&CLI, "project.import", qq); CHECK(ok(r)); snprintf(hash, sizeof hash, "%s", aj_str(r, "config_hash", "")); aj_free(r);
+        snprintf(qq, sizeof qq, "{\"project_id\":\"%s\"}", pid);
+        r = call(&CLI, "project.script", qq); CHECK_STR(errcode(r), "permission_denied"); aj_free(r);
+        snprintf(qq, sizeof qq, "{\"project_id\":\"%s\",\"config_hash\":\"%s\"}", pid, hash);
+        r = call(&CLI, "project.trust", qq); CHECK(ok(r)); aj_free(r);
+        /* run (long) and setup side by side: cancelling one leaves the other */
+        snprintf(qq, sizeof qq, "{\"project_id\":\"%s\",\"script\":\"run\"}", pid);
+        r = call(&CLI, "project.script", qq); char jr[40]; snprintf(jr, sizeof jr, "%s", aj_str(aj_get(r, "job"), "job_id", "")); aj_free(r);
+        snprintf(qq, sizeof qq, "{\"project_id\":\"%s\",\"script\":\"setup\"}", pid);
+        r = call(&CLI, "project.script", qq); snprintf(jid, sizeof jid, "%s", aj_str(aj_get(r, "job"), "job_id", "")); aj_free(r);
+        snprintf(qq, sizeof qq, "{\"action\":\"cancel\",\"job_id\":\"%s\"}", jr);
+        r = call(&CLI, "project.script", qq); CHECK_STR(aj_str(aj_get(r, "job"), "state", ""), "cancelled"); aj_free(r);
+        JOB_WAIT(jid, jst); CHECK_STR(jst, "succeeded");
+        snprintf(qq, sizeof qq, "{\"action\":\"log\",\"job_id\":\"%s\"}", jid);
+        r = call(&CLI, "project.script", qq); snprintf(c2, sizeof c2, "ws=proj52 root=%s", preal); CHECK(strstr(aj_str(r, "log", ""), c2) != NULL); aj_free(r);
+        snprintf(c2, sizeof c2, "test -f '%s/made.txt' && cd '%s' && cksum conductor.json .superset/config.json orca.yaml | cmp -s - ../p52.sum", pd, pd); CHECK(system(c2) == 0); /* sources untouched */
+        snprintf(qq, sizeof qq, "{\"project_id\":\"%s\",\"source\":\"orca.yaml\"}", pid);
+        r = call(&CLI, "project.import", qq); CHECK(ok(r));
+        const aj *tm = aj_get(aj_get(r, "config"), "terminals"); CHECK(tm && tm->len == 1 && !strcmp(aj_str(aj_at(tm, 0), "command", ""), "git status"));
+        CHECK(!strcmp(aj_str(aj_get(r, "config"), "setup", ""), "echo orca") && !strcmp(aj_at(aj_get(r, "unsupported"), 0)->s, "issueCommand")); aj_free(r);
+#undef JOB_WAIT
+    }
     { /* F085 local triggers: a 500-file burst is one event; command failure; setup error; git commit */
         char tf[600]; snprintf(tf, sizeof tf, "%s/trig", root);
         snprintf(cmd, sizeof cmd, "mkdir -p '%s' && cd '%s' && git init -q -b main && git -c user.email=t@t -c user.name=t commit -q --allow-empty -m a", tf, tf); CHECK(system(cmd) == 0);

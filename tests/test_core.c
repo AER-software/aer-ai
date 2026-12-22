@@ -1,6 +1,7 @@
 /* Contract tests: JSON, state machine, journal recovery, scheduler, cron/DST, decisions. */
 #include "t.h"
 #include "core/json.h"
+#include "core/yaml_min.h"
 #include "core/fsm.h"
 #include "store/journal.h"
 #include "sched/sched.h"
@@ -311,7 +312,33 @@ static void t_shown_request(void) {
     aj_free(d); aa_buf_free(&b);
 }
 
+static aj *yp(const char *s, char *err) { return aa_yaml_parse(s, strlen(s), err, 200); }
+static void t_yaml(void) {
+    char err[200];
+    aj *v = yp("# orca\nscripts:\n  setup: |\n    pnpm install\n    echo \"ok\"\n\n  archive: |-\n    echo done\nsetupAgentStartupPolicy: wait-for-setup\n"
+               "defaultTabs:\n  - title: Agent\n  - title: Git status\n    command: git status --short  # comment\nworktree:\n  sharedDirectories:\n    - .cache\n    - 'it''s'\n", err);
+    CHECK(v != NULL);
+    if (!v) { fprintf(stderr, "  yaml: %s\n", err); return; }
+    CHECK_STR(aj_str(aj_get(v, "scripts"), "setup", ""), "pnpm install\necho \"ok\"\n");
+    CHECK_STR(aj_str(aj_get(v, "scripts"), "archive", ""), "echo done");
+    CHECK_STR(aj_str(v, "setupAgentStartupPolicy", ""), "wait-for-setup");
+    aj *tabs = aj_get(v, "defaultTabs"); CHECK(tabs && tabs->t == AJ_ARR && tabs->len == 2);
+    CHECK_STR(aj_str(aj_at(tabs, 1), "command", ""), "git status --short");
+    CHECK_STR(aj_str(aj_at(tabs, 1), "title", ""), "Git status");
+    aj *sd = aj_get(aj_get(v, "worktree"), "sharedDirectories"); CHECK(sd && sd->len == 2 && !strcmp(aj_at(sd, 1)->s, "it's"));
+    aj_free(v);
+    CHECK(yp("a: 1\na: 2\n", err) == NULL && strstr(err, "duplicate"));
+    CHECK(yp("a: &x 1\nb: *x\n", err) == NULL && strstr(err, "anchors"));
+    CHECK(yp("a: [1, 2]\n", err) == NULL && strstr(err, "flow"));
+    CHECK(yp("a: 1\n---\nb: 2\n", err) == NULL);
+    CHECK(yp("a:\n\tb: 1\n", err) == NULL && strstr(err, "tabs"));
+    CHECK(yp("- a\n- b\n", err) == NULL); /* top level must be a mapping */
+    v = yp("a:\n- x\n- y\nb: \"q\\\"t\"\nc: []\n", err); CHECK(v && aj_get(v, "a")->len == 2 && !strcmp(aj_str(v, "b", ""), "q\"t") && aj_get(v, "c")->t == AJ_ARR); aj_free(v);
+    { char deep[2000] = ""; for (int i = 0; i < 40; i++) { char l[64]; snprintf(l, sizeof l, "%*sk%d:\n", i, "", i); strcat(deep, l); } CHECK(yp(deep, err) == NULL && strstr(err, "deep")); }
+    v = yp("", err); CHECK(v && v->t == AJ_OBJ); aj_free(v);
+}
+
 int main(void) {
-    t_json(); t_fsm(); t_journal(); t_sched(); t_cron(); t_tz(); t_decision(); t_shown_request();
+    t_yaml(); t_json(); t_fsm(); t_journal(); t_sched(); t_cron(); t_tz(); t_decision(); t_shown_request();
     return T_DONE();
 }

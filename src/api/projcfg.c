@@ -1,0 +1,315 @@
+/* F052/F053: project setup imported from predecessors' files, trusted by a person, run as jobs.
+ * Sources (read only, never rewritten): .paradev/config.json, .superset/config.json (legacy
+ * Superset: setup/teardown/run/cwd, or <key>.sh beside it), conductor.json (scripts.setup/run/
+ * archive), orca.yaml (scripts.setup/archive, defaultTabs commands). The imported config is stored
+ * untrusted; project.trust with its hash is person-only; project.script runs one script as a job in
+ * its own process group with its own environment, a log file, retry and cancel. */
+#include "cmd_int.h"
+#include "core/yaml_min.h"
+#include "platform/digest.h"
+#include "platform/proc.h"
+#include <errno.h>
+#include <fcntl.h>
+#include <limits.h>
+#include <signal.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#define CFG_MAX (256 * 1024)
+static bool person(const aa_caller *c) { return !c || !c->session_id; }
+static bool person_local(const aa_caller *c) { return c && !c->session_id && c->kind && (!strcmp(c->kind, "cli") || !strcmp(c->kind, "ui") || !strcmp(c->kind, "sdk")); }
+
+static char *slurp(const char *root, const char *rel, size_t *n) {
+    char p[PATH_MAX], rp[PATH_MAX]; snprintf(p, sizeof p, "%s/%s", root, rel);
+    size_t L = strlen(root); /* a symlinked config folder must not point outside the project */
+    if (!realpath(p, rp) || strncmp(rp, root, L) || rp[L] != '/') return NULL;
+    int fd = open(rp, O_RDONLY | O_NOFOLLOW | O_CLOEXEC); if (fd < 0) return NULL;
+    struct stat st; if (fstat(fd, &st) || !S_ISREG(st.st_mode) || st.st_size > CFG_MAX) { close(fd); return NULL; }
+    char *b = malloc((size_t)st.st_size + 1); size_t k = 0; ssize_t r;
+    while (b && k < (size_t)st.st_size && (r = read(fd, b + k, (size_t)st.st_size - k)) > 0) k += (size_t)r;
+    close(fd); if (!b) return NULL;
+    b[k] = 0; *n = k; return b;
+}
+static bool exists(const char *root, const char *rel) { char p[PATH_MAX]; snprintf(p, sizeof p, "%s/%s", root, rel); struct stat st; return !lstat(p, &st) && S_ISREG(st.st_mode); }
+
+/* a string, or an array of strings joined one per line (the shell runs them with set -e) */
+static bool script_of(const aj *v, aa_buf *out) {
+    if (!v) return false;
+    if (v->t == AJ_STR) { if (!*v->s) return false; aa_buf_puts(out, v->s); return true; }
+    if (v->t != AJ_ARR) return false;
+    bool any = false;
+    for (const aj *x = v->child; x; x = x->next) if (x->t == AJ_STR && *x->s) { if (any) aa_buf_putc(out, '\n'); aa_buf_puts(out, x->s); any = true; }
+    return any;
+}
+static void put_script(aj *cfg, const char *name, const aj *v, const char *from, aj *map) {
+    aa_buf b = {0};
+    if (script_of(v, &b)) {
+        size_t n = b.n; while (n && (b.p[n - 1] == '\n' || b.p[n - 1] == ' ')) n--; b.p[n] = 0; b.n = n;
+        aj_set_str(cfg, name, aa_buf_cstr(&b));
+        aj *m = aj_new(AJ_OBJ); aj_set_str(m, "from", from); aj_set_str(m, "to", name); aj_push(map, m);
+    }
+    aa_buf_free(&b);
+}
+static void unsupported(aj *un, const char *prefix, const aj *obj, const char *const *known) {
+    for (const aj *x = obj && obj->t == AJ_OBJ ? obj->child : NULL; x; x = x->next) {
+        bool k = false; for (int i = 0; known[i]; i++) if (!strcmp(known[i], x->key)) k = true;
+        if (!k) { char s[200]; snprintf(s, sizeof s, "%s%s", prefix, x->key); aj_push(un, aj_new_str(s)); }
+    }
+}
+/* parse one source into cfg {setup, run, archive, cwd, terminals[], wait_for_setup} */
+static int import_one(const char *root, const char *file, aj *cfg, aj *un, aj *map, aa_buf *err) {
+    size_t n; char *t = slurp(root, file, &n);
+    if (!t) { aa_buf_printf(err, "%s: unreadable, not a regular file, or over 256 KiB", file); return -1; }
+    char perr[200] = "";
+    bool yaml = strstr(file, ".yaml") != NULL;
+    aj *v = yaml ? aa_yaml_parse(t, n, perr, sizeof perr) : aj_parse(t, n, NULL);
+    free(t);
+    if (!v || v->t != AJ_OBJ) { aa_buf_printf(err, "%s: %s", file, *perr ? perr : "not a JSON object"); aj_free(v); return -1; }
+    if (!strcmp(file, "conductor.json")) {
+        const aj *s = aj_get(v, "scripts");
+        put_script(cfg, "setup", aj_get(s, "setup"), "scripts.setup", map);
+        put_script(cfg, "run", aj_get(s, "run"), "scripts.run", map);
+        put_script(cfg, "archive", aj_get(s, "archive"), "scripts.archive", map);
+        static const char *const ks[] = { "setup", "run", "archive", NULL }, *const kt[] = { "scripts", NULL };
+        unsupported(un, "scripts.", s, ks); unsupported(un, "", v, kt);
+    } else if (yaml) {
+        const aj *s = aj_get(v, "scripts");
+        put_script(cfg, "setup", aj_get(s, "setup"), "scripts.setup", map);
+        put_script(cfg, "archive", aj_get(s, "archive"), "scripts.archive", map);
+        const char *pol = aj_str(v, "setupAgentStartupPolicy", "");
+        if (!strcmp(pol, "wait-for-setup")) aj_set_bool(cfg, "wait_for_setup", true);
+        aj *terms = aj_new(AJ_ARR);
+        const aj *tabs = aj_get(v, "defaultTabs");
+        for (const aj *x = tabs && tabs->t == AJ_ARR ? tabs->child : NULL; x; x = x->next) {
+            const char *cm = aj_str(x, "command", "");
+            if (!*cm) continue;
+            aj *o = aj_new(AJ_OBJ); aj_set_str(o, "name", aj_str(x, "title", "tab")); aj_set_str(o, "command", cm); aj_push(terms, o);
+        }
+        if (terms->len) { aj_set(cfg, "terminals", terms); aj *m = aj_new(AJ_OBJ); aj_set_str(m, "from", "defaultTabs[].command"); aj_set_str(m, "to", "terminals"); aj_push(map, m); }
+        else aj_free(terms);
+        static const char *const ks[] = { "setup", "archive", NULL }, *const kt[] = { "scripts", "setupAgentStartupPolicy", "defaultTabs", NULL };
+        unsupported(un, "scripts.", s, ks); unsupported(un, "", v, kt);
+    } else { /* .paradev/config.json or legacy .superset/config.json */
+        char dir[64]; snprintf(dir, sizeof dir, "%.*s", (int)(strchr(file, '/') - file), file);
+        static const char *const keys[] = { "setup", "run", "teardown", NULL };
+        for (int i = 0; keys[i]; i++) {
+            const char *to = !strcmp(keys[i], "teardown") ? "archive" : keys[i];
+            const aj *x = aj_get(v, keys[i]);
+            if (x) { put_script(cfg, to, x, keys[i], map); continue; }
+            char sh[96]; snprintf(sh, sizeof sh, "%s/%s.sh", dir, keys[i]); /* "<key>.sh in the config folder, found by name" */
+            if (exists(root, sh)) { char cmd[112]; snprintf(cmd, sizeof cmd, "./%s", sh); aj *q = aj_new_str(cmd); put_script(cfg, to, q, sh, map); aj_free(q); }
+        }
+        if (sarg(v, "cwd")) aj_set_str(cfg, "cwd", sarg(v, "cwd"));
+        static const char *const kt[] = { "setup", "run", "teardown", "cwd", NULL };
+        unsupported(un, "", v, kt);
+    }
+    aj_free(v);
+    return 0;
+}
+
+static const char *const SOURCES[] = { ".paradev/config.json", ".superset/config.json", "conductor.json", "orca.yaml", NULL };
+static void cfg_hash(const aj *cfg, char out[65]) {
+    aa_buf b = {0}; aa_jw w; jw_init(&w, &b); jw_value(&w, cfg);
+    aa_sha256_hex(b.p ? b.p : "", b.n, out); aa_buf_free(&b);
+}
+static aj *project_of(aa_host *h, const char *pid, char *id, size_t idn) {
+    aj *p = obj_get(h, AC_COLL_PROJECTS, pid);
+    if (p) snprintf(id, idn, "%s", pid);
+    return p;
+}
+
+CMD(c_project_import) {
+    char pid[48]; aj *p = project_of(h, sarg(a, "project_id"), pid, sizeof pid);
+    if (!p) FAIL(E_NOT_FOUND, "project not found (open it with project.open first)");
+    bool dry = aj_bool(a, "dry_run", true);
+    if (!dry && !person(c)) FAIL(E_DENIED, "only a person can import a project's scripts");
+    const char *root = aj_str(p, "path", "");
+    const char *want = sarg(a, "source");
+    jw_key(w, "found"); jw_arr(w);
+    const char *pick = NULL;
+    for (int i = 0; SOURCES[i]; i++) {
+        bool ex = exists(root, SOURCES[i]);
+        if (ex) { jw_obj(w); jw_kstr(w, "file", SOURCES[i]); jw_end_obj(w); }
+        if (ex && !pick && (!want || !strcmp(want, SOURCES[i]))) pick = SOURCES[i];
+    }
+    if (exists(root, ".paradev/config.toml") || exists(root, ".superset/config.toml")) { jw_obj(w); jw_kstr(w, "file", "config.toml"); jw_kstr(w, "note", "TOML is not imported; convert setup/run/archive by hand or keep the JSON file"); jw_end_obj(w); }
+    jw_end_arr(w);
+    if (!pick) FAIL(E_NOT_FOUND, want ? "%s not found in the project" : "no supported setup file found (.paradev/config.json, .superset/config.json, conductor.json, orca.yaml)", want);
+    aj *cfg = aj_new(AJ_OBJ), *un = aj_new(AJ_ARR), *map = aj_new(AJ_ARR);
+    if (import_one(root, pick, cfg, un, map, err)) { aj_free(cfg); aj_free(un); aj_free(map); return E_INVALID; }
+    aj_set_str(cfg, "source", pick);
+    char hash[65]; cfg_hash(cfg, hash);
+    jw_kstr(w, "source", pick); jw_key(w, "config"); jw_value(w, cfg); jw_key(w, "unsupported"); jw_value(w, un); jw_key(w, "mapped"); jw_value(w, map);
+    jw_key(w, "environment"); jw_arr(w); /* the variables each script gets; predecessor names stay set as aliases */
+    static const char *const envmap[][2] = { { "CONDUCTOR_ROOT_PATH", "AER_ROOT_PATH" }, { "CONDUCTOR_WORKSPACE_PATH", "AER_WORKSPACE_PATH" }, { "CONDUCTOR_WORKSPACE_NAME", "AER_WORKSPACE_NAME" },
+        { "ORCA_ROOT_PATH", "AER_ROOT_PATH" }, { "ORCA_WORKTREE_PATH", "AER_WORKSPACE_PATH" }, { "ORCA_WORKSPACE_NAME", "AER_WORKSPACE_NAME" },
+        { "SUPERSET_ROOT_PATH", "AER_ROOT_PATH" }, { "SUPERSET_WORKSPACE_NAME", "AER_WORKSPACE_NAME" }, { "CONDUCTOR_PORT", "" } };
+    for (size_t i = 0; i < sizeof envmap / sizeof *envmap; i++) { jw_obj(w); jw_kstr(w, "from", envmap[i][0]); if (*envmap[i][1]) jw_kstr(w, "to", envmap[i][1]); else jw_kstr(w, "note", "not set: aer ai does not reserve ports"); jw_end_obj(w); }
+    jw_end_arr(w);
+    jw_kstr(w, "config_hash", hash); jw_kbool(w, "dry_run", dry); jw_kbool(w, "trusted", false);
+    if (!dry) {
+        aj *np = aj_clone(p);
+        aj_set(np, "config", cfg); cfg = NULL;
+        aj_set_str(np, "config_hash", hash);
+        if (aj_get(np, "trusted_hash")) aj_set_str(np, "trusted_hash", ""); /* a new import is untrusted until a person says so */
+        aa_host_put(h, AC_COLL_PROJECTS, pid, np);
+    }
+    aj_free(cfg); aj_free(un); aj_free(map);
+    return 0;
+}
+
+CMD(c_project_trust) {
+    if (!person_local(c)) FAIL(E_DENIED, "only a person at the host computer can trust a project's scripts");
+    char pid[48]; aj *p = project_of(h, sarg(a, "project_id"), pid, sizeof pid);
+    if (!p) FAIL(E_NOT_FOUND, "project not found");
+    const char *hs = aj_str(p, "config_hash", "");
+    if (!*hs) FAIL(E_NOT_FOUND, "nothing imported to trust");
+    if (!sarg(a, "config_hash") || strcmp(sarg(a, "config_hash"), hs)) FAIL(E_CONFLICT, "the scripts changed since you reviewed them; review again (config_hash %s)", hs);
+    bool off = aj_bool(a, "revoke", false);
+    aj *np = aj_clone(p); aj_set_str(np, "trusted_hash", off ? "" : hs); aa_host_put(h, AC_COLL_PROJECTS, pid, np);
+    jw_kbool(w, "trusted", !off); jw_kstr(w, "config_hash", hs);
+    return 0;
+}
+
+/* ---------------- jobs ---------------- */
+#define MAX_JOBS 32
+typedef struct { char id[24], pid_proj[48], sid[48], script[24]; aa_proc proc; bool used, running, cancelled; int fd; int64_t start, end; int code; size_t logged; } job_t;
+static job_t g_j[MAX_JOBS];
+static aa_host *g_jh;
+static unsigned g_seq;
+#define LOG_MAX (1 << 20)
+
+static job_t *job_find(const char *id) { for (int i = 0; i < MAX_JOBS; i++) if (g_j[i].used && id && !strcmp(g_j[i].id, id)) return &g_j[i]; return NULL; }
+static void job_log_path(aa_host *h, const char *id, char *out, size_t n) { snprintf(out, n, "%s/jobs/%s.log", aa_host_dir(h), id); }
+static void job_drain(job_t *j) {
+    char b[8192]; ssize_t k;
+    while (j->proc.out >= 0 && (k = read(j->proc.out, b, sizeof b)) > 0)
+        if (j->fd >= 0 && j->logged < LOG_MAX) { size_t m = (size_t)k; if (j->logged + m > LOG_MAX) m = LOG_MAX - j->logged; if (write(j->fd, b, m) > 0) j->logged += m; }
+}
+static void job_reap(job_t *j) {
+    job_drain(j);
+    if (!aa_proc_poll_exit(&j->proc)) return;
+    job_drain(j); aa_proc_close_fds(&j->proc);
+    if (j->fd >= 0) { close(j->fd); j->fd = -1; }
+    j->running = false; j->code = aa_proc_exit_code(&j->proc); j->end = aa_mono_ms();
+}
+void cmd_jobs_tick(aa_host *h) {
+    if (g_jh != h) { for (int i = 0; i < MAX_JOBS; i++) if (g_j[i].used && g_j[i].running) { aa_proc_stop(&g_j[i].proc, 100, 100); aa_proc_close_fds(&g_j[i].proc); if (g_j[i].fd >= 0) close(g_j[i].fd); } memset(g_j, 0, sizeof g_j); g_jh = h; }
+    for (int i = 0; i < MAX_JOBS; i++) if (g_j[i].used && g_j[i].running) job_reap(&g_j[i]);
+}
+bool cmd_jobs_active(void) { for (int i = 0; i < MAX_JOBS; i++) if (g_j[i].used && g_j[i].running) return true; return false; }
+
+static bool env_name_ok(const char *k) {
+    if (!*k || !((*k >= 'A' && *k <= 'Z') || *k == '_')) return false;
+    for (const char *p = k; *p; p++) if (!((*p >= 'A' && *p <= 'Z') || (*p >= '0' && *p <= '9') || *p == '_')) return false;
+    static const char *const deny[] = { "PATH", "HOME", "SHELL", "USER", "IFS", "ENV", "BASH_ENV", NULL };
+    for (int i = 0; deny[i]; i++) if (!strcmp(k, deny[i])) return false;
+    return strncmp(k, "AER_", 4) && strncmp(k, "LD_", 3) && strncmp(k, "DYLD_", 5) && strncmp(k, "GIT_", 4);
+}
+static void write_job(aa_jw *w, const job_t *j) {
+    jw_obj(w); jw_kstr(w, "job_id", j->id); jw_kstr(w, "script", j->script); jw_kstr(w, "project_id", j->pid_proj);
+    if (*j->sid) jw_kstr(w, "session_id", j->sid);
+    jw_kstr(w, "state", j->running ? "running" : j->cancelled ? "cancelled" : j->code == 0 ? "succeeded" : "failed");
+    if (!j->running) { jw_kint(w, "exit_code", j->code); jw_kint(w, "duration_ms", j->end - j->start); }
+    if (!j->running && j->code != 0) { jw_key(w, "offer"); jw_arr(w); jw_str(w, "log"); jw_str(w, "retry"); if (strcmp(j->script, "archive")) jw_str(w, "rollback"); jw_end_arr(w); }
+    jw_end_obj(w);
+}
+
+CMD(c_project_script) {
+    cmd_jobs_tick(h);
+    const char *action = aj_str(a, "action", "start");
+    if (strcmp(action, "start") && strcmp(action, "retry") && strcmp(action, "rollback")) {
+        if (!strcmp(action, "list")) { jw_key(w, "jobs"); jw_arr(w); for (int i = 0; i < MAX_JOBS; i++) if (g_j[i].used && (person(c) || !strcmp(g_j[i].sid, c->session_id))) write_job(w, &g_j[i]); jw_end_arr(w); return 0; }
+        job_t *j = job_find(sarg(a, "job_id"));
+        if (!j || !(person(c) || !strcmp(j->sid, c->session_id))) FAIL(E_NOT_FOUND, "job not found");
+        if (!strcmp(action, "status")) { jw_key(w, "job"); write_job(w, j); return 0; }
+        if (!strcmp(action, "cancel")) { if (j->running) { j->cancelled = true; aa_proc_stop(&j->proc, 300, 300); job_reap(j); } jw_key(w, "job"); write_job(w, j); return 0; }
+        if (!strcmp(action, "log")) {
+            char lp[PATH_MAX]; job_log_path(h, j->id, lp, sizeof lp);
+            size_t n = 0; char *t = NULL; { int fd = open(lp, O_RDONLY | O_CLOEXEC); if (fd >= 0) { t = malloc(65537); ssize_t k = t ? read(fd, t, 65536) : -1; n = k > 0 ? (size_t)k : 0; if (t) t[n] = 0; close(fd); } }
+            jw_kstr(w, "log", t ? t : ""); jw_kstr(w, "path", lp); free(t); return 0;
+        }
+        FAIL(E_INVALID, "action is start, retry, rollback, status, log, cancel or list");
+    }
+    const char *script = aj_str(a, "script", "setup");
+    const char *jid = sarg(a, "job_id");
+    char pidb[48] = "", sidb[48] = "";
+    if (!strcmp(action, "retry") || !strcmp(action, "rollback")) { /* from a finished job */
+        job_t *j = job_find(jid);
+        if (!j || !(person(c) || !strcmp(j->sid, c->session_id))) FAIL(E_NOT_FOUND, "job not found");
+        if (j->running) FAIL(E_CONFLICT, "the job is still running");
+        snprintf(pidb, sizeof pidb, "%s", j->pid_proj); snprintf(sidb, sizeof sidb, "%s", j->sid);
+        script = !strcmp(action, "rollback") ? "archive" : j->script;
+    }
+    const char *sid = *sidb ? sidb : cmd_caller_session(c, a, "session_id");
+    aj *s = sid ? obj_get(h, AC_COLL_SESSIONS, sid) : NULL;
+    if (sid && (!s || !cmd_visible(h, c, s))) FAIL(E_NOT_FOUND, "session not found");
+    if (!person(c) && (!sid || !cmd_agent_controls(h, c, sid))) FAIL(E_DENIED, "an agent may run project scripts only in its own session");
+    const char *pq = *pidb ? pidb : sarg(a, "project_id") ? sarg(a, "project_id") : s ? aj_str(s, "project", NULL) : NULL;
+    aj *p = pq ? obj_get(h, AC_COLL_PROJECTS, pq) : NULL;
+    if (!p && s) { aa_coll *ps = aa_host_coll(h, AC_COLL_PROJECTS); const char *sc = aj_str(s, "repo_root", aj_str(s, "cwd", "")); for (size_t i = 0; i < ps->n; i++) if (!strcmp(aj_str(ps->o[i].v, "path", ""), sc)) { p = ps->o[i].v; pq = ps->o[i].id; } }
+    if (!p) FAIL(E_NOT_FOUND, "project not found");
+    const char *hs = aj_str(p, "config_hash", "");
+    if (!*hs) FAIL(E_NOT_FOUND, "this project has no imported scripts (project.import)");
+    if (strcmp(aj_str(p, "trusted_hash", ""), hs)) FAIL(E_DENIED, "review and trust this project's scripts first (project.trust with config_hash %s)", hs);
+    const aj *cfg = aj_get(p, "config");
+    const char *body = NULL;
+    if (!strcmp(script, "setup") || !strcmp(script, "run") || !strcmp(script, "archive")) body = aj_str(cfg, script, NULL);
+    else if (!strncmp(script, "terminal:", 9)) { const aj *ts = aj_get(cfg, "terminals"); for (const aj *x = ts ? ts->child : NULL; x; x = x->next) if (!strcmp(aj_str(x, "name", ""), script + 9)) body = aj_str(x, "command", NULL); }
+    if (!body || !*body) FAIL(E_NOT_FOUND, "the project defines no %s script", script);
+    /* where: the session's folder (a worktree) or the project; cwd from the config must stay inside */
+    const char *root = aj_str(p, "path", ""), *ws = s ? aj_str(s, "cwd", root) : root;
+    char wsr[PATH_MAX], cwd[PATH_MAX];
+    if (!realpath(ws, wsr)) FAIL(E_NOT_FOUND, "workspace folder missing: %s", ws);
+    snprintf(cwd, sizeof cwd, "%s", wsr);
+    if (sarg(cfg, "cwd")) {
+        char want[PATH_MAX]; snprintf(want, sizeof want, "%s/%s", wsr, sarg(cfg, "cwd"));
+        size_t L = strlen(wsr);
+        if (!realpath(want, cwd) || strncmp(cwd, wsr, L) || (cwd[L] && cwd[L] != '/')) FAIL(E_INVALID, "the config's cwd '%s' is not a folder inside the workspace", sarg(cfg, "cwd"));
+    }
+    int slot = -1;
+    for (int i = 0; i < MAX_JOBS && slot < 0; i++) if (!g_j[i].used) slot = i;
+    for (int i = 0; i < MAX_JOBS && slot < 0; i++) if (!g_j[i].running) slot = i; /* reuse the oldest finished */
+    if (slot < 0) FAIL(E_UNAVAILABLE, "%d jobs are running; cancel one first", MAX_JOBS);
+    job_t *j = &g_j[slot]; memset(j, 0, sizeof *j); j->fd = -1;
+    snprintf(j->id, sizeof j->id, "j%u%04x", ++g_seq, (unsigned)(aa_now_ms() & 0xffff));
+    snprintf(j->pid_proj, sizeof j->pid_proj, "%s", pq); snprintf(j->sid, sizeof j->sid, "%s", sid ? sid : ""); snprintf(j->script, sizeof j->script, "%s", script);
+    /* environment: inherited minus aer's own, plus the workspace variables and the config's env */
+    const char *base = strrchr(wsr, '/'); base = base ? base + 1 : wsr;
+    extern char **environ;
+    size_t ne = 0; for (char **x = environ; *x; x++) ne++;
+    const aj *cenv = aj_get(cfg, "env");
+    size_t nce = cenv && cenv->t == AJ_OBJ ? cenv->len : 0;
+    const char **env = calloc(ne + nce + 16, sizeof *env);
+    char (*kv)[PATH_MAX + 40] = calloc(16 + nce, sizeof *kv);
+    if (!env || !kv) { free(env); free(kv); FAIL(E_INTERNAL, "out of memory"); }
+    size_t k = 0, nk = 0;
+    for (char **x = environ; *x; x++) {
+        if (!strncmp(*x, "AER_", 4) || !strncmp(*x, "CONDUCTOR_", 10) || !strncmp(*x, "ORCA_", 5) || !strncmp(*x, "SUPERSET_", 9)) continue;
+        bool over = false;
+        for (const aj *e = nce ? cenv->child : NULL; e; e = e->next) { size_t L = strlen(e->key); if (!strncmp(*x, e->key, L) && (*x)[L] == '=') over = true; }
+        if (!over) env[k++] = *x;
+    }
+    static const char *const rootv[] = { "AER_ROOT_PATH", "CONDUCTOR_ROOT_PATH", "ORCA_ROOT_PATH", "SUPERSET_ROOT_PATH", NULL };
+    static const char *const wsv[] = { "AER_WORKSPACE_PATH", "CONDUCTOR_WORKSPACE_PATH", "ORCA_WORKTREE_PATH", NULL };
+    static const char *const namev[] = { "AER_WORKSPACE_NAME", "CONDUCTOR_WORKSPACE_NAME", "ORCA_WORKSPACE_NAME", "SUPERSET_WORKSPACE_NAME", NULL };
+    for (int i = 0; rootv[i]; i++) { snprintf(kv[nk], sizeof kv[nk], "%s=%s", rootv[i], root); env[k++] = kv[nk++]; }
+    for (int i = 0; wsv[i]; i++) { snprintf(kv[nk], sizeof kv[nk], "%s=%s", wsv[i], wsr); env[k++] = kv[nk++]; }
+    for (int i = 0; namev[i]; i++) { snprintf(kv[nk], sizeof kv[nk], "%s=%s", namev[i], base); env[k++] = kv[nk++]; }
+    for (const aj *e = nce ? cenv->child : NULL; e; e = e->next) if (e->t == AJ_STR && env_name_ok(e->key)) { snprintf(kv[nk], sizeof kv[nk], "%s=%s", e->key, e->s); env[k++] = kv[nk++]; }
+    env[k] = NULL;
+    char logdir[PATH_MAX]; snprintf(logdir, sizeof logdir, "%s/jobs", aa_host_dir(h)); mkdir(logdir, 0700);
+    char lp[PATH_MAX]; job_log_path(h, j->id, lp, sizeof lp);
+    j->fd = open(lp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC | O_NOFOLLOW, 0600);
+    aa_buf sc = {0}; aa_buf_printf(&sc, "set -e\n%s\n", body);
+    const char *argv[] = { "/bin/sh", "-c", aa_buf_cstr(&sc), NULL };
+    aa_spawn_opts o = { .argv = argv, .env = env, .cwd = cwd, .merge_stderr = true };
+    int rr = aa_proc_spawn(&j->proc, &o);
+    aa_buf_free(&sc); free(env); free(kv);
+    if (rr) { if (j->fd >= 0) close(j->fd); memset(j, 0, sizeof *j); FAIL(E_UNAVAILABLE, "could not start the script: %s", strerror(-rr)); }
+    if (j->proc.in >= 0) { close(j->proc.in); j->proc.in = -1; }
+    aa_set_nonblock(j->proc.out);
+    j->used = j->running = true; j->start = aa_mono_ms();
+    jw_key(w, "job"); write_job(w, j);
+    return 0;
+}

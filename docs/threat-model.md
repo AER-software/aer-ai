@@ -62,3 +62,14 @@ MCP clients; event sources (HMAC-signed webhooks); scheduled and routed runs.
   tick, and the start rotates between sources. Residual risk: a git source path swapped between the
   check and the `git rev-parse` call would reveal another repository's HEAD hash and branch name to
   the event log; no file content is read.
+- **Imported project scripts (F052).** Setup, run and archive scripts from `conductor.json`,
+  `orca.yaml`, `.paradev/config.json` or `.superset/config.json` are shell code from the repository.
+  An import stores them untrusted with a SHA-256 of the translated config. Nothing runs until a
+  person at the host calls project.trust with that hash; a new import clears trust. What runs is the
+  stored copy the person reviewed, never a re-read of the file. Config files are read only inside the
+  project (realpath containment, regular files, at most 256 KiB, a bounded YAML subset that rejects
+  anchors, aliases, tags, flow collections and duplicate keys). The config's cwd must resolve inside
+  the workspace. Variable names from a config cannot set PATH, HOME, IFS, ENV, BASH_ENV, LD_*, DYLD_*,
+  GIT_* or AER_*. Residual: a trusted script is arbitrary code running as the user, as in every
+  predecessor. Agents may start trusted scripts only in their own session's workspace. A paired phone
+  (a person) may start them, but may not trust them.
