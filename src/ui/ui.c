@@ -759,7 +759,12 @@ static void palette_draw(aa_ui *u, aa_canvas *cv, double w, double h) {
 }
 void aa_ui_draw(aa_ui *u, aa_canvas *cv, double w, double h) {
     draw_views(u, cv, w, h);
-    if (u->pal && u->view != V_PAIR) palette_draw(u, cv, w, h);
+    if (u->pal && u->view != V_PAIR) {
+        palette_draw(u, cv, w, h);
+        /* an approval under the overlay was not seen: no keyboard approval, and its grace period
+         * starts again when it is visible (shown_dec cleared -> shown_since reset on that frame) */
+        u->shown_drawn = false; u->shown_dec[0] = 0;
+    }
 }
 
 /* ---------- actions ---------- */

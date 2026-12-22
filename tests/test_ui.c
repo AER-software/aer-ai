@@ -222,6 +222,16 @@ int main(void) {
         CHECK(find("Current work") != NULL && find("You asked: zebra moonlight sonata") == NULL);
         CHECK(aa_ui_shortcut(u, "k", AA_MOD_CMD)); aa_ui_text(u, "zzz"); aa_ui_key(u, AA_KEY_ESCAPE, 0); draw(u, 1100, 720);
         CHECK(find("Search actions") == NULL && find("Current work") != NULL); /* Escape: back where it was */
+        { /* an approval covered by the palette cannot be approved by keyboard right after closing it */
+            char ap[48]; open_sess(proj, "Covered", "exec", ",\"fixture_args\":[\"--exec\",\"true\"]", ap);
+            CHECK(wait_state(ap, "waiting_approval"));
+            snprintf(lk, sizeof lk, "aerai://session/%s", ap); CHECK(aa_ui_open_link(u, lk));
+            CHECK(aa_ui_shortcut(u, "k", AA_MOD_CMD)); draw(u, 1100, 720); usleep(1200000); draw(u, 1100, 720);
+            aa_ui_key(u, AA_KEY_ESCAPE, 0); draw(u, 1100, 720);
+            aa_ui_key(u, AA_KEY_ENTER, AA_MOD_CMD); usleep(300000);
+            CHECK(!strcmp(state_of(ap), "waiting_approval")); /* still waiting: grace period restarted */
+            CHECK(click(u, "Deny"));
+        }
         CHECK(aa_ui_bind(u, "new", "k") == 1 && strstr(aa_ui_status(u), "palette"));
         CHECK(aa_ui_bind(u, "new", "q") == 1);
         CHECK(aa_ui_bind(u, "nope", "y") == -1);
