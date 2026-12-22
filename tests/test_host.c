@@ -2101,6 +2101,18 @@ char q2[600];
                 r = call(&kid_ag, "routes.update", qq); CHECK_STR(errcode(r), "not_found"); aj_free(r);
                 snprintf(qq, sizeof qq, "{\"route_id\":\"%s\"}", RT); r = call(&kid_ag, "routes.delete", qq); CHECK_STR(errcode(r), "not_found"); aj_free(r);
                 snprintf(qq, sizeof qq, "{\"route_id\":\"%s\",\"prompt\":\"handle it well\"}", RT); r = call(&ags, "routes.update", qq); CHECK(ok(r)); aj_free(r); /* its maker may */
+                { /* a route still reuses its own session for the next event (same folder, agent, mode) */
+                    snprintf(qq, sizeof qq, "{\"source\":\"hook29\",\"event\":\"tick\",\"project\":\"%s\",\"agent\":\"fixture\",\"prompt\":\"again\",\"sessions\":\"one_session\"}", cd);
+                    r = call(&CLI, "routes.create", qq); CHECK(ok(r)); aj_free(r);
+                    aa_coll *rc2 = aa_host_coll(H, AC_COLL_ROUTES); char R1[64]; snprintf(R1, sizeof R1, "%s", rc2->o[rc2->n - 1].id);
+                    char first[48] = "";
+                    for (int k = 0; k < 2; k++) {
+                        snprintf(qq, sizeof qq, "{\"source\":\"hook29\",\"event\":\"tick\",\"payload\":{\"id\":\"t%d\",\"title\":\"tick\"}}", k); r = call(&CLI, "events.ingest", qq); aj_free(r);
+                        int64_t te2 = aa_mono_ms() + 1500; while (aa_mono_ms() < te2) aa_host_step(H, 20);
+                        const char *one = aj_str(aj_get(aa_coll_get(aa_host_coll(H, AC_COLL_ROUTES), R1)->v, "threads"), "_one", "");
+                        if (!k) snprintf(first, sizeof first, "%s", one); else CHECK(*first && !strcmp(first, one));
+                    }
+                }
             }
         }
         snprintf(qq, sizeof qq, "{\"session_id\":\"%s\"}", S);

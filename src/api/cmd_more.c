@@ -982,6 +982,7 @@ CMD(c_route_update) {
     }
     for (const aj *x = a->child; x; x = x->next) if (strcmp(x->key, "route_id") && strcmp(x->key, "_deadline") && strcmp(x->key, "threads") && strcmp(x->key, "max_mode") && strcmp(x->key, "created_by_session")) aj_set(r, x->key, aj_clone(x));
     stamp_cap(h, c, r); stamp_deny(h, c, r); /* only ever widened: an agent's edit cannot clear it */
+    if (!c || !c->session_id) aj_set_str(r, "created_by_session", ""); /* a person's edit makes it theirs */
     aa_host_put(h, AC_COLL_ROUTES, id, r);
     aa_buf b = {0}; route_sentence(obj_get(h, AC_COLL_ROUTES, id), &b); jw_kstr(w, "description", aa_buf_cstr(&b)); aa_buf_free(&b);
     return 0;
@@ -998,7 +999,14 @@ CMD(c_routes_list) {
     jw_end_arr(w);
     return 0;
 }
-CMD(c_route_delete) { const char *id = sarg(a, "route_id"); if (!id || !obj_get(h, AC_COLL_ROUTES, id) || !route_ctl(h, c, obj_get(h, AC_COLL_ROUTES, id))) FAIL(E_NOT_FOUND, "route not found"); aa_host_del(h, AC_COLL_ROUTES, id); jw_kbool(w, "deleted", true); return 0; }
+CMD(c_route_delete) {
+    const char *id = sarg(a, "route_id");
+    if (!id || !obj_get(h, AC_COLL_ROUTES, id) || !route_ctl(h, c, obj_get(h, AC_COLL_ROUTES, id))) FAIL(E_NOT_FOUND, "route not found");
+    if (!local_person(c) && aj_get(obj_get(h, AC_COLL_ROUTES, id), "grants")) FAIL(E_DENIED, "a route that may post is removed only by a person on this computer");
+    aa_host_del(h, AC_COLL_ROUTES, id);
+    jw_kbool(w, "deleted", true);
+    return 0;
+}
 static void evlog_list(aa_host *h, aa_jw *w, const char *route, const char *source, const char *outcome, int limit) {
     aa_coll *el = aa_host_coll(h, AC_COLL_EVLOG);
     jw_arr(w);
@@ -1063,10 +1071,17 @@ static void dispatch_event(aa_host *h, const char *log_id, aj *log) {
         aj *threads = aj_get(r, "threads");
         const char *existing = aj_str(threads, key, NULL);
         if (existing && strcmp(aj_str(obj_get(h, AC_COLL_SESSIONS, existing), "deny_tools", ""), aj_str(r, "deny_tools", ""))) existing = NULL; /* other tool limits: a new session */
-        if (existing) { /* nor a session wider than the route's cap */
-            int cap = aa_mode_parse(aj_str(r, "max_mode", "ask")), m = aa_mode_parse(aj_str(obj_get(h, AC_COLL_SESSIONS, existing), "mode", "ask"));
+        if (existing) { /* nor a session wider than the route allows (its mode within its cap), or for another folder or agent */
+            const aj *es = obj_get(h, AC_COLL_SESSIONS, existing);
+            int cap = aa_mode_parse(aj_str(r, "max_mode", "ask")), rm = aa_mode_parse(aj_str(r, "mode", "ask")), m = aa_mode_parse(aj_str(es, "mode", "ask"));
             if (cap < 0) cap = AM_ASK;
-            if (m < 0 || m > cap) existing = NULL;
+            if (rm < 0 || rm > cap) rm = cap;
+            if (m < 0 || m > rm) existing = NULL;
+            else {
+                char rp[PATH_MAX]; if (!realpath(aj_str(r, "project", ""), rp)) snprintf(rp, sizeof rp, "%s", aj_str(r, "project", ""));
+                bool same_folder = !strcmp(aj_str(es, "project", ""), rp) || !strcmp(aj_str(es, "cwd", ""), rp); /* a worktree session's project is its repository */
+                if (!same_folder || (aj_get(r, "agent") && strcmp(aj_str(es, "agent", ""), aj_str(r, "agent", "")))) existing = NULL;
+            }
         }
         char sid[48] = ""; aa_buf e2 = {0}; int rc;
         if (existing && obj_get(h, AC_COLL_SESSIONS, existing) && !aa_host_find_run(h, existing)) {
