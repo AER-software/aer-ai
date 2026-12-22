@@ -501,6 +501,33 @@ int main(void) {
         r = call(&CLI, "settings.revert", "{\"layer\":\"user\",\"key\":\"discovery.external\"}"); aj_free(r);
         unsetenv("CLAUDE_CONFIG_DIR"); unsetenv("CODEX_HOME");
     }
+    { /* F037 a million lines of terminal output: bounded memory, oldest retained line still found */
+        char qq[400], TS[48];
+        snprintf(qq, sizeof qq, "{\"cwd\":\"%s\",\"agent\":\"fixture\",\"title\":\"term37\",\"worktree\":false}", proj); open_sess(qq, TS);
+        aa_buf chunk = {0}; long long ln = 0;
+        while (ln < 1000000) {
+            chunk.n = 0;
+            for (int i = 0; i < 4000 && ln < 1000000; i++) aa_buf_printf(&chunk, "\x1b[32mline %07lld\x1b[0m\r\n", ++ln);
+            aj *ev = aj_new(AJ_OBJ); aj_set_str(ev, "k", "pty"); aj *tx = aj_new(AJ_STR); tx->s = malloc(chunk.n + 1); memcpy(tx->s, chunk.p, chunk.n); tx->s[chunk.n] = 0; tx->sn = chunk.n; aj_set(ev, "t", tx);
+            aa_host_event(H, TS, ev);
+        }
+        aa_buf_free(&chunk);
+        aa_transcript *t = aa_host_transcript(H, TS); size_t mem = 0; for (size_t i = 0; i < t->n; i++) mem += strlen(t->e[i].json);
+        CHECK(mem < (6u << 20) && t->pty_lines >= 2000 && t->evicted_events > 0); /* not 25 MB of output */
+        snprintf(qq, sizeof qq, "{\"session_id\":\"%s\",\"query\":\"line 0000001\"}", TS);
+        aj *r = call(&CLI, "terminal.search", qq); /* the oldest retained line, after a million */
+        CHECK(ok(r) && aj_num(r, "lines_scanned", 0) == 1000000 && aj_num(r, "total_matches", 0) == 1 && aj_num(aj_at(aj_get(r, "matches"), 0), "line", 0) == 1);
+        CHECK_STR(aj_str(aj_at(aj_get(r, "matches"), 0), "text", ""), "line 0000001"); /* ANSI and CR stripped */
+        CHECK(aj_num(r, "dropped_bytes", 1) == 0); aj_free(r);
+        snprintf(qq, sizeof qq, "{\"session_id\":\"%s\",\"query\":\"line 000001\",\"max_results\":3}", TS);
+        r = call(&CLI, "terminal.search", qq); CHECK(aj_num(r, "total_matches", 0) == 10 && aj_bool(r, "more", false) && aj_get(r, "matches")->len == 3 && aj_num(aj_at(aj_get(r, "matches"), 0), "line", 0) == 10); aj_free(r);
+        snprintf(qq, sizeof qq, "{\"session_id\":\"%s\",\"query\":\"line 000001\",\"max_results\":2,\"newest_first\":true}", TS);
+        r = call(&CLI, "terminal.search", qq); CHECK(aj_num(aj_at(aj_get(r, "matches"), 0), "line", 0) == 19 && aj_num(aj_at(aj_get(r, "matches"), 1), "line", 0) == 18); aj_free(r);
+        snprintf(qq, sizeof qq, "{\"session_id\":\"%s\"}", TS);
+        r = call(&CLI, "terminal.history", qq); CHECK(ok(r) && aj_num(aj_get(r, "memory"), "bytes", 1e12) <= (4u << 20) && aj_num(aj_get(r, "disk"), "bytes", 0) > 20e6 && aj_num(aj_get(r, "memory"), "evicted_chunks", 0) > 0); aj_free(r);
+        { aa_caller other = { "cli", "cli", NULL, "someone-else", "other-org" }; r = call(&other, "terminal.search", "{\"session_id\":\"x\",\"query\":\"a\"}"); CHECK_STR(errcode(r), "not_found"); aj_free(r);
+          snprintf(qq, sizeof qq, "{\"session_id\":\"%s\",\"query\":\"line\"}", TS); r = call(&other, "terminal.search", qq); CHECK_STR(errcode(r), "not_found"); aj_free(r); }
+    }
     { /* F101 offline edits of one block on two devices: both kept before choosing; keep_local / merge / keep_host */
         aa_caller phone = { "mobile", "phone", NULL, "local-user", "" }, laptop = { "ui", "laptop", NULL, "local-user", "" };
         aj *r = call(&CLI, "notes.create", "{\"title\":\"plan\",\"markdown\":\"first line\\n\\nsecond line\"}"); CHECK(ok(r));

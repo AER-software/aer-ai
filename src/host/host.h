@@ -21,7 +21,8 @@ typedef struct { char id[48]; aj *v; } aa_obj;
 typedef struct { aa_obj *o; size_t n, cap; } aa_coll;
 
 typedef struct { int64_t seq; char *json; } aa_tev;              /* transcript event */
-typedef struct { char sid[48]; aa_tev *e; size_t n, cap; } aa_transcript;
+/* pty_* : the hot window of terminal output kept in memory (F037); older chunks live in the term log */
+typedef struct { char sid[48]; aa_tev *e; size_t n, cap; size_t pty_bytes, pty_lines; int64_t evicted_to_seq; size_t evicted_events; } aa_transcript;
 
 typedef struct aa_run {
     char sid[48];
@@ -92,6 +93,7 @@ int64_t aa_host_seq(const aa_host *h); /* last committed change */
 const char *aa_host_session_for_pgid(aa_host *h, pid_t pgid); /* frees values replaced since the last call; call between operations */
 int aa_host_del(aa_host *h, aa_coll_id c, const char *id);
 int64_t aa_host_event(aa_host *h, const char *sid, aj *ev); /* append transcript event; returns seq */
+void aa_host_term_path(aa_host *h, const char *sid, int which, char *out, size_t n); /* 0 log, 1 rotated, 2 dropped count */
 void aa_host_new_id(aa_host *h, const char *prefix, char out[48]);
 /* agent runtime */
 int aa_host_start_run(aa_host *h, const char *sid, const char *prompt, aa_buf *err);

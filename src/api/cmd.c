@@ -16,6 +16,8 @@ static const aa_cmd T[] = {
     { "agents.create", NULL, "agents.create", "Register a custom agent executable", "name:s*,command:s*,protocol:s=pty|acp|fixture-ndjson,args:a", true, c_agents_create },
     { "sessions.discover", NULL, NULL, "Opt-in (setting discovery.external): Claude Code and Codex sessions kept on this computer, with folder, title, last activity and whether in use", "limit:i", false, c_sessions_discover },
     { "sessions.import", NULL, NULL, "Import a discovered session (text copied, source untouched); it resumes the native session; in use elsewhere = read-only", "agent:s*,native_id:s*", true, c_sessions_import },
+    { "terminal.search", NULL, NULL, "Search a session's persisted terminal output (oldest first, or newest_first), ANSI stripped; reports dropped history", "session_id:s*,query:s*,max_results:i,newest_first:b", false, c_terminal_search },
+    { "terminal.history", NULL, NULL, "Terminal retention: hot window in memory, bytes on disk, bytes removed by policy", "session_id:s*", false, c_terminal_history },
     { "task.open", NULL, NULL, "One task across repositories: a worktree session per repository, each on its own base (label optional)", "title:s,prompt:s,repos:a*,agent:s,mode:s,label:s", true, c_task_open },
     { "task.status", NULL, NULL, "Per-repository state, failure and diff of a multi-repo task (patch:true for full diffs)", "task_id:s*,patch:b", false, c_task_status },
     { "task.commit", NULL, NULL, "Commit each repository's staged changes separately (per-repo preview ids); never atomic, partial results reported", "task_id:s*,message:s*,previews:o*", true, c_task_commit },

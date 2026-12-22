@@ -108,6 +108,33 @@ aa_transcript *aa_host_transcript(aa_host *h, const char *sid) {
     return t;
 }
 
+/* F037: terminal output in memory is a bounded hot window. Over HOT_HI bytes, the oldest pty chunks
+ * are dropped from memory (down to HOT_LO), but never below HOT_MIN_LINES lines unless the window
+ * exceeds HOT_MAX bytes. Everything stays in the journal and the per-session term log (terminal.search). */
+#define HOT_HI (4u << 20)
+#define HOT_LO (3u << 20)
+#define HOT_MAX (16u << 20)
+#define HOT_MIN_LINES 2000
+static size_t count_nl(const char *p, size_t n) { size_t k = 0; for (size_t i = 0; i < n; i++) if (p[i] == '\n') k++; return k; }
+static bool pty_ev(const char *json, size_t *bytes, size_t *lines) {
+    if (strncmp(json, "{\"k\":\"pty\"", 10)) return false;
+    const char *err; aj *v = aj_parse(json, strlen(json), &err); if (!v) return false;
+    const aj *tx = aj_get(v, "t"); *bytes = tx && tx->t == AJ_STR ? tx->sn : 0; *lines = count_nl(tx && tx->t == AJ_STR ? tx->s : "", *bytes);
+    aj_free(v); return true;
+}
+static void hot_trim(aa_transcript *t) {
+    if (t->pty_bytes <= HOT_HI) return;
+    size_t w = 0;
+    for (size_t i = 0; i < t->n; i++) {
+        size_t b = 0, l = 0;
+        bool drop = i + 1 < t->n && t->pty_bytes > HOT_LO && pty_ev(t->e[i].json, &b, &l)
+                    && (t->pty_lines - l >= HOT_MIN_LINES || t->pty_bytes > HOT_MAX);
+        if (drop) { t->pty_bytes -= b; t->pty_lines -= l; t->evicted_to_seq = t->e[i].seq; t->evicted_events++; free(t->e[i].json); continue; }
+        t->e[w++] = t->e[i];
+    }
+    t->n = w;
+}
+
 /* ---------- journal apply (same code for live and replay) ---------- */
 static int apply(aa_host *h, int64_t seq, const char *p, size_t n) {
     const char *err;
@@ -128,6 +155,7 @@ static int apply(aa_host *h, int64_t seq, const char *p, size_t n) {
             aj *e = aj_get(v, "e");
             if (e) aj_set_num(e, "seq", (double)seq);
             t->e[t->n].seq = seq; t->e[t->n].json = aj_dump(e); t->n++;
+            if (e && !strcmp(aj_str(e, "k", ""), "pty")) { const aj *tx = aj_get(e, "t"); size_t L = tx && tx->t == AJ_STR ? tx->sn : 0; t->pty_bytes += L; t->pty_lines += count_nl(tx && tx->t == AJ_STR ? tx->s : "", L); hot_trim(t); }
         }
     }
     const char *idv = aj_str(v, "idctr", NULL);
@@ -181,8 +209,30 @@ int aa_host_del(aa_host *h, aa_coll_id c, const char *id) {
     aj_free(rec);
     return r;
 }
+/* F037 persisted terminal history: <state>/term/<sid>.log, at most TERM_KEEP bytes in two files
+ * (the current one and one rotated); what falls off the end is counted in <sid>.dropped. */
+#define TERM_KEEP (256u << 20)
+static bool sid_safe(const char *sid) { if (!*sid || strlen(sid) > 40) return false; for (const char *p = sid; *p; p++) if (!((*p >= 'a' && *p <= 'z') || (*p >= '0' && *p <= '9') || *p == '_' || *p == '-')) return false; return true; }
+void aa_host_term_path(aa_host *h, const char *sid, int which, char *out, size_t n) {
+    snprintf(out, n, "%s/term/%s.%s", h->dir, sid, which == 0 ? "log" : which == 1 ? "log.1" : "dropped");
+}
+static void term_append(aa_host *h, const char *sid, const char *p, size_t n) {
+    if (!sid_safe(sid) || !n) return;
+    char d[PATH_MAX]; snprintf(d, sizeof d, "%s/term", h->dir); mkdir(d, 0700);
+    char lp[PATH_MAX]; aa_host_term_path(h, sid, 0, lp, sizeof lp);
+    struct stat st;
+    if (!stat(lp, &st) && (uint64_t)st.st_size + n > TERM_KEEP / 2) { /* rotate: the older half goes */
+        char old[PATH_MAX], dp[PATH_MAX]; aa_host_term_path(h, sid, 1, old, sizeof old); aa_host_term_path(h, sid, 2, dp, sizeof dp);
+        struct stat so; unsigned long long dropped = 0;
+        if (!stat(old, &so)) { FILE *f = fopen(dp, "r"); if (f) { if (fscanf(f, "%llu", &dropped) != 1) dropped = 0; fclose(f); } dropped += (unsigned long long)so.st_size; f = fopen(dp, "w"); if (f) { fprintf(f, "%llu\n", dropped); fclose(f); } }
+        rename(lp, old);
+    }
+    int fd = open(lp, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC | O_NOFOLLOW, 0600);
+    if (fd >= 0) { ssize_t k = write(fd, p, n); (void)k; close(fd); }
+}
 int64_t aa_host_event(aa_host *h, const char *sid, aj *ev) {
     if (!aj_get(ev, "ts")) aj_set_num(ev, "ts", (double)aa_host_now(h));
+    if (!strcmp(aj_str(ev, "k", ""), "pty")) { const aj *tx = aj_get(ev, "t"); if (tx && tx->t == AJ_STR) term_append(h, sid, tx->s, tx->sn); }
     aj *rec = aj_new(AJ_OBJ);
     aj_set_str(rec, "op", "ev"); aj_set_str(rec, "s", sid); aj_set(rec, "e", ev);
     int r = commit(h, rec);
