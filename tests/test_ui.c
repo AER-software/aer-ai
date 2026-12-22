@@ -300,6 +300,49 @@ int main(void) {
         aa_ui_describe(u, d, sizeof d); CHECK(strstr(d, "Selected: Left pane") != NULL);
         CHECK(aer_ai_call(cl, "layout.get", "{\"name\":\"main\"}", 10, &o) == AER_AI_OK); CHECK(o && strstr(o, "\"focus\":1") ); aer_ai_free(o); o = NULL; /* the host's focus moved */
     }
+    { /* F005 multi-select (Cmd-click, Shift-click range, bar acts through session.update_many) and F004 drag reorder */
+        char q[200], *o = NULL, d[512];
+        char lay[] = "{\"name\":\"main\",\"op\":\"close\",\"pane\":0}"; /* back to one pane: the list is what is tested */
+        for (int k = 0; k < 4; k++) { snprintf(q, sizeof q, "{\"name\":\"main\",\"op\":\"close\",\"pane\":%d}", k); aer_ai_call(cl, "layout.edit", q, 10, &o); aer_ai_free(o); o = NULL; } (void)lay;
+        aa_ui_refresh(u); draw(u, 1100, 720);
+        /* rows in the list are at x < 260: the first three titles there that are not the current session */
+        aa_ui_describe(u, d, sizeof d); char cur[128] = ""; { const char *sp = strstr(d, "Selected: "); if (sp) snprintf(cur, sizeof cur, "%.*s", (int)strcspn(sp + 10, ","), sp + 10); }
+        const rec *rows[3]; int nrw = 0;
+        for (int i = 0; i < nR && nrw < 3; i++) if (R[i].x < 260 && R[i].x > 30 && R[i].y > 60 && strcmp(R[i].s, "Sessions") && !strstr(R[i].s, " · ") && strcmp(R[i].s, cur)) rows[nrw++] = &R[i];
+        CHECK(nrw == 3);
+        char t0[128], t1[128], t2[128]; snprintf(t0, sizeof t0, "%s", rows[0]->s); snprintf(t1, sizeof t1, "%s", rows[1]->s); snprintf(t2, sizeof t2, "%s", rows[2]->s);
+        double y1 = rows[1]->y - 4, y2 = rows[2]->y - 4, rx = rows[0]->x + 3;
+        aa_ui_set_pointer_mods(u, AA_MOD_CMD); aa_ui_pointer(u, AA_PTR_DOWN, rx, y1); aa_ui_pointer(u, AA_PTR_UP, rx, y1);
+        aa_ui_set_pointer_mods(u, 0); draw(u, 1100, 720);
+        aa_ui_describe(u, d, sizeof d); CHECK(strstr(d, "2 selected") != NULL); /* the current one plus the clicked one */
+        aa_ui_pointer(u, AA_PTR_DOWN, rx, y2); aa_ui_pointer(u, AA_PTR_UP, rx, y2); draw(u, 1100, 720); /* while selecting, a plain click adds */
+        aa_ui_describe(u, d, sizeof d); CHECK(strstr(d, "3 selected") != NULL);
+        { const rec *cr = find("Clear"); CHECK(cr && cr->x < 260); } /* the actions stay inside the list */
+        CHECK(click(u, "Clear")); draw(u, 1100, 720); aa_ui_describe(u, d, sizeof d); CHECK(!strstr(d, "selected."));
+        aa_ui_set_pointer_mods(u, AA_MOD_SHIFT); aa_ui_pointer(u, AA_PTR_DOWN, rx, y2); aa_ui_pointer(u, AA_PTR_UP, rx, y2); aa_ui_set_pointer_mods(u, 0); draw(u, 1100, 720);
+        aa_ui_describe(u, d, sizeof d); CHECK(strstr(d, "selected") != NULL);
+        CHECK(click(u, "Pin")); draw(u, 1100, 720);
+        CHECK(aer_ai_call(cl, "session.list", "{\"pinned_only\":true}", 10, &o) == AER_AI_OK); CHECK(o && strstr(o, t2) != NULL); aer_ai_free(o); o = NULL;
+        CHECK(aer_ai_call(cl, "session.list", "{\"pinned_only\":true}", 10, &o) == AER_AI_OK);
+        { /* unpin them again so the drag below works on one partition */
+            const char *p = o; char ids[16][48]; int ni = 0;
+            while ((p = strstr(p, "\"id\":\"")) && ni < 16) { p += 6; snprintf(ids[ni++], 48, "%.*s", (int)strcspn(p, "\""), p); }
+            aer_ai_free(o); o = NULL;
+            for (int i = 0; i < ni; i++) { snprintf(q, sizeof q, "{\"session_id\":\"%s\",\"pinned\":false}", ids[i]); aer_ai_call(cl, "session.update", q, 10, &o); aer_ai_free(o); o = NULL; }
+        }
+        aa_ui_refresh(u); draw(u, 1100, 720);
+        nrw = 0; for (int i = 0; i < nR && nrw < 3; i++) if (R[i].x < 260 && R[i].x > 30 && R[i].y > 60 && strcmp(R[i].s, "Sessions") && !strstr(R[i].s, " · ")) rows[nrw++] = &R[i];
+        CHECK(nrw == 3);
+        snprintf(t0, sizeof t0, "%s", rows[0]->s); snprintf(t2, sizeof t2, "%s", rows[2]->s);
+        double ya = rows[0]->y - 4, yc = rows[2]->y - 4;
+        /* drag the first row onto the third: it lands third */
+        aa_ui_pointer(u, AA_PTR_DOWN, rx, ya);
+        for (double yy = ya; yy <= yc; yy += 8) { aa_ui_pointer(u, AA_PTR_MOVE, rx, yy); draw(u, 1100, 720); }
+        aa_ui_pointer(u, AA_PTR_MOVE, rx, yc); draw(u, 1100, 720);
+        aa_ui_pointer(u, AA_PTR_UP, rx, yc); draw(u, 1100, 720);
+        nrw = 0; for (int i = 0; i < nR && nrw < 3; i++) if (R[i].x < 260 && R[i].x > 30 && R[i].y > 60 && strcmp(R[i].s, "Sessions") && !strstr(R[i].s, " · ")) rows[nrw++] = &R[i];
+        CHECK(nrw == 3 && !strcmp(rows[2]->s, t0) && strcmp(rows[0]->s, t0)); /* moved, and the order is the host's (list re-read) */
+    }
 
     aa_ui_free(u);
     char *o = NULL; aer_ai_call(cl, "host.stop", "{}", 10, &o); aer_ai_free(o);

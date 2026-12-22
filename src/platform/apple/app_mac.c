@@ -46,7 +46,12 @@ static CGPoint loc(id self, id ev) {
     CGPoint p = MSG(CGPoint (*)(id, SEL), ev, S("locationInWindow"));
     return MSG(CGPoint (*)(id, SEL, CGPoint, id), self, S("convertPoint:fromView:"), p, nil);
 }
-static void ptr(id self, id ev, aa_ptr k) { CGPoint p = loc(self, ev); if (aa_ui_pointer(g_ui, k, p.x, p.y)) redraw(); }
+static void ptr(id self, id ev, aa_ptr k) {
+    CGPoint p = loc(self, ev);
+    unsigned long fl = MSG(unsigned long (*)(id, SEL), ev, S("modifierFlags"));
+    aa_ui_set_pointer_mods(g_ui, (fl & (1ul << 17) ? AA_MOD_SHIFT : 0) | (fl & (1ul << 18) ? AA_MOD_CTRL : 0) | (fl & (1ul << 19) ? AA_MOD_ALT : 0) | (fl & (1ul << 20) ? AA_MOD_CMD : 0));
+    if (aa_ui_pointer(g_ui, k, p.x, p.y)) redraw();
+}
 static void mouse_down(id self, SEL _c, id ev) { (void)_c; ptr(self, ev, AA_PTR_DOWN); }
 static void mouse_up(id self, SEL _c, id ev) { (void)_c; ptr(self, ev, AA_PTR_UP); }
 static void mouse_moved(id self, SEL _c, id ev) { (void)_c; ptr(self, ev, AA_PTR_MOVE); }

@@ -20,6 +20,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #include <fcntl.h>
+#include <sys/resource.h>
 #if defined(__APPLE__)
 #include <sys/event.h>
 #elif defined(__linux__)
@@ -36,19 +37,25 @@ typedef struct {
     int wq; int wfd[64]; int nw; bool watched; /* kernel watch: kqueue/inotify fd (+1, so 0 = none) and, on macOS, the folder fds */
 } trig;
 #define WATCH_DIRS 64
+static int g_watch_fds; /* across all sources: at most a quarter of the descriptor limit, and never above 256 */
+static int watch_budget(void) {
+    static int b = -1;
+    if (b < 0) { struct rlimit rl; long q = !getrlimit(RLIMIT_NOFILE, &rl) && rl.rlim_cur != RLIM_INFINITY ? (long)(rl.rlim_cur / 4) : 256; b = q > 256 ? 256 : (int)q; }
+    return b;
+}
 static bool ignored(const char *rel, const aj *ign);
 static void watch_close(trig *t) {
-    for (int i = 0; i < t->nw; i++) if (t->wfd[i] > 0) close(t->wfd[i] - 1);
-    if (t->wq > 0) close(t->wq - 1);
+    for (int i = 0; i < t->nw; i++) if (t->wfd[i] > 0) { close(t->wfd[i] - 1); g_watch_fds--; }
+    if (t->wq > 0) { close(t->wq - 1); g_watch_fds--; }
     t->wq = 0; t->nw = 0; t->watched = false;
 }
 static void watch_add(trig *t, const char *dir) {
-    if (t->wq <= 0 || t->nw >= WATCH_DIRS) return;
+    if (t->wq <= 0 || t->nw >= WATCH_DIRS || g_watch_fds >= watch_budget()) return; /* spent: the 1 s scan covers the rest */
 #if defined(__APPLE__)
     int fd = open(dir, O_EVTONLY | O_CLOEXEC | O_DIRECTORY | O_NOFOLLOW); if (fd < 0) return;
     struct kevent kv; EV_SET(&kv, (uintptr_t)fd, EVFILT_VNODE, EV_ADD | EV_CLEAR, NOTE_WRITE | NOTE_EXTEND | NOTE_ATTRIB | NOTE_DELETE | NOTE_RENAME, 0, NULL);
     if (kevent(t->wq - 1, &kv, 1, NULL, 0, NULL) < 0) { close(fd); return; }
-    t->wfd[t->nw++] = fd + 1;
+    t->wfd[t->nw++] = fd + 1; g_watch_fds++;
 #elif defined(__linux__)
     if (inotify_add_watch(t->wq - 1, dir, IN_MODIFY | IN_CREATE | IN_DELETE | IN_MOVED_FROM | IN_MOVED_TO | IN_ATTRIB | IN_CLOSE_WRITE | IN_DELETE_SELF | IN_ONLYDIR | IN_DONT_FOLLOW) >= 0) t->nw++;
 #else
@@ -66,7 +73,8 @@ static void watch_arm(trig *t, const char *root, const aj *ign) {
 #else
     return;
 #endif
-    t->wq = q + 1;
+    if (g_watch_fds + 2 > watch_budget()) { close(q); return; } /* no room for even the folder itself: keep polling every second */
+    t->wq = q + 1; g_watch_fds++;
     watch_add(t, root);
     DIR *d = opendir(root);
     for (struct dirent *e; d && (e = readdir(d)) && t->nw < WATCH_DIRS;) {

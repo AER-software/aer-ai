@@ -57,6 +57,7 @@ void aa_ui_refresh(aa_ui *u);
 void aa_ui_draw(aa_ui *u, aa_canvas *cv, double w, double h);
 /* Input. Each returns true if the view needs redrawing. */
 bool aa_ui_pointer(aa_ui *u, aa_ptr kind, double x, double y);
+void aa_ui_set_pointer_mods(aa_ui *u, int mods); /* modifiers held for the next pointer events (Cmd/Ctrl-click toggles, Shift-click a range) */
 bool aa_ui_scroll(aa_ui *u, double x, double y, double dy);
 bool aa_ui_key(aa_ui *u, aa_key k, int mods);
 bool aa_ui_text(aa_ui *u, const char *utf8); /* committed text input */

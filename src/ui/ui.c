@@ -36,7 +36,7 @@ typedef struct {
 } dec_t;
 
 enum { V_WORK, V_INBOX, V_NEW, V_PAIR, V_CANVAS };
-enum { H_WM = 100, H_TAB = 1, H_SESSION, H_ALLOW, H_DENY, H_CHOICE, H_NEW, H_SEND, H_PROJECT, H_AGENT, H_MODE, H_BACK, H_STOP, H_INPUT, H_CHANGES, H_FSTAGE, H_FUNSTAGE, H_REVIEW, H_COMMIT, H_PALBG, H_PALBOX, H_PALROW, H_TILE, H_PANE };
+enum { H_WM = 100, H_TAB = 1, H_SESSION, H_ALLOW, H_DENY, H_CHOICE, H_NEW, H_SEND, H_PROJECT, H_AGENT, H_MODE, H_BACK, H_STOP, H_INPUT, H_CHANGES, H_FSTAGE, H_FUNSTAGE, H_REVIEW, H_COMMIT, H_PALBG, H_PALBOX, H_PALROW, H_TILE, H_PANE, H_BULK };
 typedef struct { double x, y, w, h; int kind, idx; char ref[48]; int rev; } hit_t; /* ref/rev: the object drawn */
 
 #define MAXS 512
@@ -71,6 +71,8 @@ struct aa_ui {
     double cvx, cvy, cvz; bool cv_fit; int ntl, cv_total; struct { char id[48], title[128], state[24]; double x, y; bool match; } tl[256];
     /* F011 the workspace layout "main" (aer-terminal's layout engine on the host): rects in thousandths of the area */
     int npn, lfocus; struct { int id, x, y, w, h; char kind[16], ref[200]; } pn[16];
+    /* F005 multi-select and F004 drag reorder in the session list */
+    char mids[64][48]; int nm; int pmods; int drag_from, drag_to; double down_y, drag_y; bool dragging;
     double W, H;
 };
 
@@ -151,7 +153,7 @@ static void sync_draft(aa_ui *u) {
 void aa_ui_refresh(aa_ui *u) {
     u->stale = true;
     if (u->view == V_PAIR) return;
-    aj *v = call(u, "session.list", "{}", false);
+    aj *v = call(u, "session.list", "{\"sort\":\"order\"}", false); /* a person's order where set, else most recent */
     if (v) {
         u->nss = 0;
         for (aj *s = aj_get(v, "sessions") ? aj_get(v, "sessions")->child : NULL; s && u->nss < MAXS; s = s->next) {
@@ -259,7 +261,7 @@ aa_ui *aa_ui_new_remote(const char *url, const char *token, bool dark, bool comp
     if (!u) return NULL;
     u->remote = true; u->on_paired = on_paired; u->pctx = ctx;
     cpy(u->url, sizeof u->url, url); cpy(u->token, sizeof u->token, token);
-    u->dark = dark; u->compact = compact; u->touch = touch; u->hover = u->pressed = -1; u->mode_sel = 1; u->focus_seq = u->focus_hl = -1; u->lfocus = -2;
+    u->dark = dark; u->compact = compact; u->touch = touch; u->hover = u->pressed = -1; u->mode_sel = 1; u->focus_seq = u->focus_hl = -1; u->lfocus = -2; u->drag_from = u->drag_to = -1;
     aa_theme_init(&u->th, dark);
     u->view = u->url[0] && u->token[0] ? V_WORK : V_PAIR;
     if (u->view == V_WORK) aa_ui_refresh(u);
@@ -403,6 +405,27 @@ static double titlebar(aa_ui *u, aa_canvas *cv, double w) {
     return h;
 }
 
+static int msel_has(const aa_ui *u, const char *id) { for (int i = 0; i < u->nm; i++) if (!strcmp(u->mids[i], id)) return i; return -1; }
+static void msel_add(aa_ui *u, const char *id) { if (msel_has(u, id) < 0 && u->nm < 64) cpy(u->mids[u->nm++], 48, id); }
+static void msel_toggle(aa_ui *u, const char *id) { int k = msel_has(u, id); if (k < 0) msel_add(u, id); else { memmove(u->mids[k], u->mids[k + 1], (size_t)(u->nm - k - 1) * 48); u->nm--; } }
+static void bulk(aa_ui *u, int what) { /* one session.update_many for all selected */
+    if (what == 3) { u->nm = 0; return; }
+    aa_buf a = {0}; aa_buf_puts(&a, "{\"session_ids\":[");
+    for (int i = 0; i < u->nm; i++) { if (i) aa_buf_putc(&a, ','); jesc(&a, u->mids[i]); }
+    aa_buf_puts(&a, what == 0 ? "],\"pinned\":true}" : what == 1 ? "],\"archived\":true}" : "],\"settled\":true}");
+    aj_free(call(u, "session.update_many", a.p, true)); aa_buf_free(&a);
+    u->nm = 0; aa_ui_refresh(u);
+}
+/* F004: dropping row `from` at row `to` writes the order of the rows up to the larger index; later rows keep no order and follow by recency */
+static void reorder(aa_ui *u, int from, int to) {
+    if (from < 0 || to < 0 || from >= u->nss || to >= u->nss || from == to) return;
+    char ids[MAXS][48]; int n = 0, top = from > to ? from : to;
+    for (int i = 0; i <= top; i++) if (i != from) cpy(ids[n++], 48, u->ss[i].id);
+    memmove(ids[to + 1], ids[to], (size_t)(n - to) * 48); cpy(ids[to], 48, u->ss[from].id); n++;
+    for (int i = 0; i < n; i++) { char a[160]; snprintf(a, sizeof a, "{\"session_id\":\"%s\",\"order\":%d}", ids[i], (i + 1) * 10); aj_free(call(u, "session.update", a, true)); }
+    aa_ui_refresh(u);
+}
+void aa_ui_set_pointer_mods(aa_ui *u, int mods) { u->pmods = mods; }
 static void session_list(aa_ui *u, aa_canvas *cv, double x, double y, double w, double h) {
     cv->fill(cv->ctx, x, y, w, h, 0, u->th.surface);
     cv->clip(cv->ctx, x, y, w, h);
@@ -414,14 +437,32 @@ static void session_list(aa_ui *u, aa_canvas *cv, double x, double y, double w, 
     for (int i = 0; i < u->nss; i++, yy += rh + 2) {
         if (yy + rh < y || yy > y + h) { continue; }
         sess_t *s = &u->ss[i];
-        bool cur = !strcmp(s->id, u->sel) && !u->compact, hov = hovered(u, H_SESSION, i);
-        if (cur || hov) cv->fill(cv->ctx, x + 8, yy, w - 16, rh, 8, u->th.raised);
+        bool cur = !strcmp(s->id, u->sel) && !u->compact, hov = hovered(u, H_SESSION, i), picked = msel_has(u, s->id) >= 0;
+        if (cur || hov || picked) cv->fill(cv->ctx, x + 8, yy, w - 16, rh, 8, u->th.raised);
+        if (picked) { cv->stroke(cv->ctx, x + 8.5, yy + 0.5, w - 17, rh - 1, 8, 1.5, u->th.accent); }
+        if (u->dragging && u->drag_y >= yy && u->drag_y < yy + rh + 2) { u->drag_to = i; cv->fill(cv->ctx, x + 8, (i > u->drag_from ? yy + rh : yy) - 1, w - 16, 2, 1, u->th.accent); }
         if (cur) cv->fill(cv->ctx, x + 8, yy + 8, 3, rh - 16, 1.5, u->th.accent);
         glyph(u, cv, x + 26, yy + 8 + cv->line / 2, s->state);
         tx_fit(cv, x + 40, yy + 8 + cv->ascent, w - 56, s->title[0] ? s->title : s->id, AA_FONT_UI, u->th.text);
         char sub[256]; snprintf(sub, sizeof sub, "%s · %s%s%s", s->agent, state_label(s->state), s->branch[0] ? " · " : "", s->branch);
         tx_fit(cv, x + 40, yy + 8 + cv->line + cv->ascent, w - 56, sub, AA_FONT_UI, s->needs ? u->th.text : u->th.muted); /* one accent: only the current item */
         hit_ref(u, x + 8, yy, w - 16, rh, H_SESSION, i, s->id, 0);
+    }
+    if (u->nm) { /* the bar for what is selected: the count, then the actions, wrapping to stay inside the list */
+        static const char *const B[] = { "Pin", "Archive", "Settle", "Clear" };
+        double bth = u->touch ? 44 : 28, line_h = bth + 6, bx = x + 12; int lines = 1;
+        for (int k = 0; k < 4; k++) { double bw = ms(cv, B[k], AA_FONT_UI) + 24; if (bx + bw > x + w - 8 && bx > x + 12) { lines++; bx = x + 12; } bx += bw + 6; }
+        double bh = cv->line + 12 + lines * line_h + 4, by = y + h - bh;
+        cv->fill(cv->ctx, x, by, w, bh, 0, u->th.raised); cv->seg(cv->ctx, x, by, x + w, by, 1, u->th.border);
+        hit(u, x, by, w, bh, H_PALBOX, 0); /* the bar takes the clicks it covers, not the rows under it */
+        char n[32]; snprintf(n, sizeof n, "%d selected", u->nm);
+        tx(cv, x + 12, by + 8 + cv->ascent, n, AA_FONT_UI, u->th.text);
+        bx = x + 12; double ry = by + cv->line + 12;
+        for (int k = 0; k < 4; k++) {
+            double bw = ms(cv, B[k], AA_FONT_UI) + 24;
+            if (bx + bw > x + w - 8 && bx > x + 12) { bx = x + 12; ry += line_h; }
+            bx += button(u, cv, bx, ry, B[k], false, H_BULK, k) + 6;
+        }
     }
     cv->unclip(cv->ctx);
 }
@@ -1044,7 +1085,17 @@ static bool activate(aa_ui *u, const hit_t *t) {
     case H_TILE: go_session(u, t->ref); return true;
     case H_PANE: if (t->idx < u->npn) { char a[96]; snprintf(a, sizeof a, "{\"name\":\"main\",\"op\":\"focus\",\"pane\":%d}", u->pn[t->idx].id); aj_free(call(u, "layout.edit", a, true)); u->tr_scroll = 0; aa_ui_refresh(u); } return true;
     case H_NEW: u->view = V_NEW; u->nproj = 0; aa_ui_refresh(u); return true;
-    case H_SESSION: cpy(u->sel, sizeof u->sel, t->ref); u->detail = true; u->tr_scroll = 0; review(u, false); aa_ui_refresh(u); return true;
+    case H_SESSION:
+        if (u->pmods & (AA_MOD_CMD | AA_MOD_CTRL)) { if (!u->nm && u->sel[0] && strcmp(u->sel, t->ref)) msel_add(u, u->sel); msel_toggle(u, t->ref); return true; }
+        if (u->pmods & AA_MOD_SHIFT) { /* a range from the current session */
+            int a0 = -1; for (int i = 0; i < u->nss; i++) if (!strcmp(u->ss[i].id, u->sel)) a0 = i;
+            if (a0 < 0) a0 = t->idx;
+            for (int i = a0 < t->idx ? a0 : t->idx; i <= (a0 < t->idx ? t->idx : a0); i++) msel_add(u, u->ss[i].id);
+            return true;
+        }
+        if (u->nm) { msel_toggle(u, t->ref); return true; } /* while some are selected, a click adds or removes (touch has no modifiers) */
+        cpy(u->sel, sizeof u->sel, t->ref); u->detail = true; u->tr_scroll = 0; review(u, false); aa_ui_refresh(u); return true;
+    case H_BULK: bulk(u, t->idx); return true;
     case H_ALLOW: { dec_t *d = dec_checked(u, t->ref, t->rev); if (d && !d->cut) resolve(u, d, true); return true; }
     case H_DENY: { dec_t *d = dec_checked(u, t->ref, t->rev); if (d) resolve(u, d, false); return true; }
     case H_CHOICE: { dec_t *d = dec_checked(u, t->ref, t->rev); if (d && t->idx < d->nchoices) answer(u, d, d->choices[t->idx]); return true; }
@@ -1073,8 +1124,15 @@ static int hit_at(aa_ui *u, double x, double y) {
 }
 bool aa_ui_pointer(aa_ui *u, aa_ptr kind, double x, double y) {
     int i = kind == AA_PTR_LEAVE ? -1 : hit_at(u, x, y);
+    if (kind == AA_PTR_MOVE && u->drag_from >= 0 && !u->compact) { /* a held press on a session row that moves becomes a drag */
+        if (!u->dragging && fabs(y - u->down_y) > 6) u->dragging = true;
+        if (u->dragging) { u->drag_y = y; return true; }
+    }
+    if (kind == AA_PTR_LEAVE) { u->dragging = false; u->drag_from = -1; }
     if (kind == AA_PTR_MOVE || kind == AA_PTR_LEAVE) { bool ch = i != u->hover; u->hover = i; return ch; }
-    if (kind == AA_PTR_DOWN) { u->pressed = i; return false; }
+    if (kind == AA_PTR_DOWN) { u->pressed = i; u->drag_from = i >= 0 && u->hits[i].kind == H_SESSION ? u->hits[i].idx : -1; u->down_y = y; u->dragging = false; u->drag_to = -1; return false; }
+    if (u->dragging) { int f = u->drag_from, t2 = u->drag_to; u->dragging = false; u->drag_from = u->drag_to = -1; u->pressed = -1; reorder(u, f, t2); return true; }
+    u->drag_from = -1;
     /* fires on release inside the same target (design: Pressed) */
     bool r = false;
     if (i >= 0 && i == u->pressed) { hit_t t = u->hits[i]; u->input_focus = false; r = activate(u, &t); }
@@ -1212,6 +1270,7 @@ size_t aa_ui_describe(aa_ui *u, char *out, size_t n) {
     #define AP(...) do { int w_ = snprintf(out + k, n > k ? n - k : 0, __VA_ARGS__); if (w_ > 0) k += (size_t)w_; if (k >= n) k = n ? n - 1 : 0; } while (0)
     if (u->view == V_PAIR) AP("Pair with a computer. Field: %.*s. ", (int)u->in_len, u->input);
     if (u->view == V_WORK && u->npn >= 2) AP("Layout: %d panes. ", u->npn);
+    if (u->nm) AP("%d selected. ", u->nm);
     if (u->view == V_CANVAS) AP("Canvas: %d of %d sessions in view at %d%%. ", u->ntl, u->cv_total, (int)(u->cvz * 100 + 0.5));
     AP("%d sessions, %d need you. ", u->nss, u->nds);
     sess_t *s = sel_sess(u);

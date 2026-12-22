@@ -2084,6 +2084,17 @@ char q2[600];
                     else CHECK(last && strstr(aj_str(last, "outcome", ""), "deny")); /* codex cannot enforce it: the run is refused */
                 }
             }
+            { /* and so do its routes: the session an event opens keeps the denial */
+                r = call(&CLI, "sources.connect", "{\"kind\":\"webhook\",\"name\":\"hook29\"}"); CHECK(ok(r)); aj_free(r);
+                snprintf(qq, sizeof qq, "{\"source\":\"hook29\",\"event\":\"ping\",\"project\":\"%s\",\"agent\":\"fixture\",\"prompt\":\"handle it\"}", cd);
+                r = call(&ags, "routes.create", qq); CHECK(ok(r)); aj_free(r);
+                aa_coll *rc = aa_host_coll(H, AC_COLL_ROUTES); CHECK(rc->n && !strcmp(aj_str(rc->o[rc->n - 1].v, "deny_tools", ""), "Bash,WebFetch"));
+                r = call(&CLI, "events.ingest", "{\"source\":\"hook29\",\"event\":\"ping\",\"payload\":{\"id\":\"e1\",\"title\":\"hello\"}}"); aj_free(r);
+                int64_t te = aa_mono_ms() + 1500; while (aa_mono_ms() < te) aa_host_step(H, 20);
+                const aj *thr = aj_get(aa_coll_get(aa_host_coll(H, AC_COLL_ROUTES), rc->o[rc->n - 1].id)->v, "threads");
+                const char *rs = thr && thr->child && thr->child->t == AJ_STR ? thr->child->s : "";
+                CHECK(*rs && strstr(aj_str(obj_get_s(H, rs), "deny_tools", ""), "Bash"));
+            }
         }
         snprintf(qq, sizeof qq, "{\"session_id\":\"%s\"}", S);
         r = call(&CLI, "instructions.sources", qq); CHECK(aj_bool(r, "project_config_trusted", false));

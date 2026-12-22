@@ -608,6 +608,12 @@ static void stamp_deny(aa_host *h, const aa_caller *c, aj *s) {
     }
     aj_set_str(s, "deny_tools", cur);
 }
+static void set_deny_arr(aj *oa, const char *deny) { /* "a,b" -> deny_tools:["a","b"] for cmd_open_session */
+    if (!deny || !*deny) return;
+    aj *dt = aj_new(AJ_ARR); char tmp[2200]; snprintf(tmp, sizeof tmp, "%s", deny);
+    for (char *sv = NULL, *tk = strtok_r(tmp, ",", &sv); tk; tk = strtok_r(NULL, ",", &sv)) aj_push(dt, aj_new_str(tk));
+    aj_set(oa, "deny_tools", dt);
+}
 CMD(c_schedule_create) {
     const char *sid0 = sarg(a, "schedule_id");
     if (sid0 && !sched_ctl(h, c, sid0)) FAIL(E_NOT_FOUND, "schedule not found");
@@ -735,11 +741,7 @@ static void run_schedule(aa_host *h, const char *id, int64_t now, bool manual) {
             static const char *const pass[] = { "agent", "mode", "fixture_scenario", "host", NULL };
             for (int i = 0; pass[i]; i++) if (aj_get(s, pass[i])) aj_set_str(oa, pass[i], aj_str(s, pass[i], ""));
             if (aj_get(s, "model_id")) aj_set_str(oa, "model_id", aj_str(s, "model_id", ""));
-            if (*aj_str(s, "deny_tools", "")) {
-                aj *dt = aj_new(AJ_ARR); char tmp[2200]; snprintf(tmp, sizeof tmp, "%s", aj_str(s, "deny_tools", ""));
-                for (char *sv = NULL, *tk = strtok_r(tmp, ",", &sv); tk; tk = strtok_r(NULL, ",", &sv)) aj_push(dt, aj_new_str(tk));
-                aj_set(oa, "deny_tools", dt);
-            }
+            set_deny_arr(oa, aj_str(s, "deny_tools", ""));
             clamp_mode(s, oa);
             r = cmd_open_session(h, &sys, oa, sid, &e2);
             aj_free(oa);
@@ -947,7 +949,7 @@ CMD(c_route_create) {
     aj *r = aj_clone(a); aj_del(r, "_deadline");
     aj_set_str(r, "sessions", ss); if (!aj_get(r, "on")) aj_set_bool(r, "on", true);
     if (!aj_get(r, "mode")) aj_set_str(r, "mode", "ask"); /* event text can never raise this */
-    aj_del(r, "max_mode"); stamp_cap(h, c, r);
+    aj_del(r, "max_mode"); stamp_cap(h, c, r); stamp_deny(h, c, r);
     aj_set(r, "threads", aj_new(AJ_OBJ));
     if (aj_get(r, "grants")) { /* F084: outbound posting needs an explicit grant, given by a person */
         const aj *g = aj_get(r, "grants");
@@ -971,7 +973,7 @@ CMD(c_route_update) {
         for (const aj *x = g->child; x; x = x->next) if (x->t != AJ_STR || strncmp(x->s, "post:", 5) || strlen(x->s) < 6 || strlen(x->s) > 300 || strchr(x->s, '*')) { aj_free(r); FAIL(E_INVALID, "a grant reads post:<channel or URL>, with no wildcards"); }
     }
     for (const aj *x = a->child; x; x = x->next) if (strcmp(x->key, "route_id") && strcmp(x->key, "_deadline") && strcmp(x->key, "threads") && strcmp(x->key, "max_mode")) aj_set(r, x->key, aj_clone(x));
-    stamp_cap(h, c, r);
+    stamp_cap(h, c, r); stamp_deny(h, c, r); /* only ever widened: an agent's edit cannot clear it */
     aa_host_put(h, AC_COLL_ROUTES, id, r);
     aa_buf b = {0}; route_sentence(obj_get(h, AC_COLL_ROUTES, id), &b); jw_kstr(w, "description", aa_buf_cstr(&b)); aa_buf_free(&b);
     return 0;
@@ -1052,6 +1054,7 @@ static void dispatch_event(aa_host *h, const char *log_id, aj *log) {
         const char *key = one ? "_one" : *conv ? conv : log_id;
         aj *threads = aj_get(r, "threads");
         const char *existing = aj_str(threads, key, NULL);
+        if (existing && strcmp(aj_str(obj_get(h, AC_COLL_SESSIONS, existing), "deny_tools", ""), aj_str(r, "deny_tools", ""))) existing = NULL; /* other tool limits: a new session */
         char sid[48] = ""; aa_buf e2 = {0}; int rc;
         if (existing && obj_get(h, AC_COLL_SESSIONS, existing) && !aa_host_find_run(h, existing)) {
             snprintf(sid, sizeof sid, "%s", existing);
@@ -1067,6 +1070,7 @@ static void dispatch_event(aa_host *h, const char *log_id, aj *log) {
             aj_set_str(oa, "mode", aj_str(r, "mode", "ask"));
             if (aj_get(r, "agent")) aj_set_str(oa, "agent", aj_str(r, "agent", ""));
             if (aj_get(r, "fixture_scenario")) aj_set_str(oa, "fixture_scenario", aj_str(r, "fixture_scenario", ""));
+            set_deny_arr(oa, aj_str(r, "deny_tools", ""));
             char title[96]; snprintf(title, sizeof title, "%s: %.60s", src, aj_str(payload, "title", ev)); aj_set_str(oa, "title", title);
             clamp_mode(r, oa);
             aa_caller sys = { .kind = "route", .client_id = rid, .principal = "router" };

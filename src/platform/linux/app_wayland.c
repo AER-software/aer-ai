@@ -109,6 +109,8 @@ static void p_button(void *d, struct wl_pointer *p, uint32_t serial, uint32_t t,
     (void)p; (void)t; app *a = d;
     if (button != BTN_LEFT) return;
     if (state == WL_POINTER_BUTTON_STATE_PRESSED && aa_ui_is_drag_area(a->ui, a->px, a->py)) { xdg_toplevel_move(a->top, a->seat, serial); return; }
+    if (a->xst) aa_ui_set_pointer_mods(a->ui, (xkb_state_mod_name_is_active(a->xst, XKB_MOD_NAME_SHIFT, XKB_STATE_MODS_EFFECTIVE) > 0 ? AA_MOD_SHIFT : 0) |
+                                             (xkb_state_mod_name_is_active(a->xst, XKB_MOD_NAME_CTRL, XKB_STATE_MODS_EFFECTIVE) > 0 ? AA_MOD_CTRL : 0));
     aa_ui_pointer(a->ui, state == WL_POINTER_BUTTON_STATE_PRESSED ? AA_PTR_DOWN : AA_PTR_UP, a->px, a->py);
     wm_act(a);
     a->dirty = true;
