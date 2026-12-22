@@ -1188,6 +1188,48 @@ char q2[600];
 #undef PTY
     }
 #endif
+    { /* F070 an eight-column table: edit, reorder rows and columns, move a block selection, undo, Markdown round trip */
+        aj *r = call(&CLI, "notes.create", "{\"title\":\"grid\",\"markdown\":\"# Plan\\n\\n| a | b | c | d | e | f | g | h |\\n|---|---|---|---|---|---|---|---|\\n| 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 |\\n| x | y |\\n\\nafter\\n\\n- [ ] task\"}");
+        CHECK(ok(r)); char N[48], T[48], P[48], A[48], K[48]; const aj *bl = aj_get(aj_get(r, "note"), "blocks");
+        snprintf(N, 48, "%s", aj_str(aj_get(r, "note"), "id", "")); snprintf(P, 48, "%s", aj_str(aj_at(bl, 0), "id", "")); snprintf(T, 48, "%s", aj_str(aj_at(bl, 1), "id", ""));
+        snprintf(A, 48, "%s", aj_str(aj_at(bl, 2), "id", "")); snprintf(K, 48, "%s", aj_str(aj_at(bl, 3), "id", ""));
+        CHECK(aj_get(aj_at(bl, 1), "rows")->len == 3); aj_free(r);
+        char q70[600];
+#define TBL(fmt, ...) (snprintf(q70, sizeof q70, "{\"note_id\":\"%s\",\"block_id\":\"%s\"," fmt "}", N, T, __VA_ARGS__), call(&CLI, "notes.table", q70))
+        r = TBL("\"op\":\"set_cell\",\"row\":2,\"col\":7,\"text\":\"a|b\\nc\"%s", ""); CHECK(ok(r)); aj_free(r); /* the short row is padded first */
+        r = TBL("\"op\":\"move_row\",\"row\":2,\"to\":1%s", ""); CHECK(ok(r)); aj_free(r);
+        r = TBL("\"op\":\"move_col\",\"col\":7,\"to\":0%s", ""); CHECK(ok(r)); aj_free(r);
+        r = TBL("\"op\":\"insert_col\",\"col\":8%s", ""); CHECK(ok(r)); aj_free(r);
+        r = TBL("\"op\":\"delete_col\",\"col\":8%s", ""); CHECK(ok(r)); aj_free(r);
+        r = TBL("\"op\":\"set_cell\",\"row\":9,\"col\":0,\"text\":\"z\"%s", ""); CHECK_STR(errcode(r), "invalid_argument"); aj_free(r);
+        r = TBL("\"op\":\"insert_row\",\"row\":3%s", ""); CHECK(ok(r));
+        { const aj *rows = aj_get(aj_at(aj_get(aj_get(r, "note"), "blocks"), 1), "rows");
+          CHECK(rows->len == 4 && aj_at(rows, 0)->len == 8 && aj_at(rows, 3)->len == 8);
+          CHECK_STR(aj_at(aj_at(rows, 0), 0)->s, "h"); CHECK_STR(aj_at(aj_at(rows, 1), 0)->s, "a|b\nc"); CHECK_STR(aj_at(aj_at(rows, 1), 1)->s, "x"); CHECK_STR(aj_at(aj_at(rows, 2), 0)->s, "8"); }
+        /* the Markdown round trip keeps the bar and the line break */
+        aj *again = NULL; { char *md = strdup(aj_str(aj_get(r, "note"), "markdown", "")); aj *cr = aj_new(AJ_OBJ); aj_set_str(cr, "title", "copy"); aj_set_str(cr, "markdown", md); char *js = aj_dump(cr); again = call(&CLI, "notes.create", js); free(js); aj_free(cr); free(md); }
+        CHECK(ok(again) && !aj_get(aj_get(again, "note"), "markdown_losses"));
+        { const aj *a1 = aj_get(aj_at(aj_get(aj_get(r, "note"), "blocks"), 1), "rows"), *a2 = aj_get(aj_at(aj_get(aj_get(again, "note"), "blocks"), 1), "rows");
+          char *d1 = aj_dump(a1), *d2 = aj_dump(a2); CHECK_STR(d1, d2); free(d1); free(d2); }
+        aj_free(again); aj_free(r);
+        /* move the table and the paragraph after it (a block selection) to below the task, then undo */
+        snprintf(q70, sizeof q70, "{\"note_id\":\"%s\",\"block_ids\":[\"%s\",\"%s\"],\"after_block_id\":\"%s\"}", N, A, T, K);
+        r = call(&CLI, "notes.move_blocks", q70); CHECK(ok(r));
+        { const aj *b2 = aj_get(aj_get(r, "note"), "blocks"); CHECK_STR(aj_str(aj_at(b2, 1), "id", ""), K); CHECK_STR(aj_str(aj_at(b2, 2), "id", ""), T); CHECK_STR(aj_str(aj_at(b2, 3), "id", ""), A); CHECK(!aj_get(aj_get(r, "note"), "undo")); }
+        aj_free(r);
+        snprintf(q70, sizeof q70, "{\"note_id\":\"%s\",\"block_ids\":[\"%s\"],\"after_block_id\":\"%s\"}", N, A, A);
+        r = call(&CLI, "notes.move_blocks", q70); CHECK_STR(errcode(r), "invalid_argument"); aj_free(r);
+        snprintf(q70, sizeof q70, "{\"note_id\":\"%s\"}", N);
+        r = call(&CLI, "notes.undo", q70); CHECK(ok(r)); CHECK_STR(aj_str(r, "undid", ""), "blocks moved");
+        CHECK_STR(aj_str(aj_at(aj_get(aj_get(r, "note"), "blocks"), 1), "id", ""), T); aj_free(r);
+        r = call(&CLI, "notes.undo", q70); CHECK(ok(r) && aj_get(aj_at(aj_get(aj_get(r, "note"), "blocks"), 1), "rows")->len == 3); aj_free(r); /* the inserted row is gone */
+        /* explicit loss warnings */
+        snprintf(q70, sizeof q70, "{\"note_id\":\"%s\",\"blocks\":[{\"type\":\"toggle\",\"text\":\"more\"}]}", N);
+        r = call(&CLI, "notes.append", q70); CHECK(ok(r) && aj_num(aj_get(r, "note"), "markdown_loss_warnings", 0) == 1);
+        CHECK(strstr(aj_str(aj_at(aj_get(aj_get(r, "note"), "markdown_losses"), 0), "reason", ""), "no toggle") != NULL); aj_free(r);
+        r = call(&CLI, "notes.block_types", "{}"); CHECK(ok(r) && aj_get(r, "types")->len == 14); aj_free(r);
+#undef TBL
+    }
     { /* F101 offline edits of one block on two devices: both kept before choosing; keep_local / merge / keep_host */
         aa_caller phone = { "mobile", "phone", NULL, "local-user", "" }, laptop = { "ui", "laptop", NULL, "local-user", "" };
         aj *r = call(&CLI, "notes.create", "{\"title\":\"plan\",\"markdown\":\"first line\\n\\nsecond line\"}"); CHECK(ok(r));

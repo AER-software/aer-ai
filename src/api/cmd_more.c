@@ -192,27 +192,41 @@ static aj *md_to_blocks(aa_host *h, const char *md) {
         else if (!strcmp(l, "---") || !strcmp(l, "***")) block_new(h, arr, "divider", "", ind);
         else if (!strncmp(l, "$$", 2)) block_new(h, arr, "equation", l + 2, ind);
         else if (l[0] == '|') {
-            if (strspn(l, "|-: ") == strlen(l)) continue; /* separator row */
+            if (strspn(l, "|-: ") == strlen(l) && strchr(l, '-')) continue; /* separator row (an all-empty row has no dashes) */
             aj *last = arr->len ? aj_at(arr, arr->len - 1) : NULL;
             aj *row = aj_new(AJ_ARR);
-            char *save = NULL, tmp[4096]; snprintf(tmp, sizeof tmp, "%s", l + 1);
-            for (char *cell = strtok_r(tmp, "|", &save); cell; cell = strtok_r(NULL, "|", &save)) {
-                while (*cell == ' ') cell++;
-                size_t cl = strlen(cell); while (cl && cell[cl - 1] == ' ') cell[--cl] = 0;
-                aj_push(row, aj_new_str(cell));
+            aa_buf cell = {0}; /* cells split on unescaped '|'; "\\|" is a literal bar, "<br>" a line break */
+            for (const char *q = l + 1; *q; q++) {
+                if (*q == '\\' && q[1] == '|') { aa_buf_putc(&cell, '|'); q++; continue; }
+                if (!strncmp(q, "<br>", 4)) { aa_buf_putc(&cell, '\n'); q += 3; continue; }
+                if (*q != '|') { aa_buf_putc(&cell, *q); continue; }
+                const char *cs = aa_buf_cstr(&cell); while (*cs == ' ') cs++;
+                size_t cl = strlen(cs); while (cl && cs[cl - 1] == ' ') cl--;
+                aj *v = aj_new(AJ_STR); v->s = malloc(cl + 1); memcpy(v->s, cs, cl); v->s[cl] = 0; v->sn = cl; aj_push(row, v);
+                cell.n = 0;
             }
+            aa_buf_free(&cell);
             if (last && !strcmp(aj_str(last, "type", ""), "table")) aj_push(aj_get(last, "rows"), row);
             else { block_new(h, arr, "table", "", ind); aj *t = aj_at(arr, arr->len - 1); aj_set(t, "rows", aj_new(AJ_ARR)); aj_push(aj_get(t, "rows"), row); }
         } else block_new(h, arr, "paragraph", l, ind);
     }
     return arr;
 }
-static void blocks_to_md(const aj *blocks, aa_buf *o, int *lossy) {
+static void loss(aj *losses, const aj *b, const char *why) {
+    if (!losses) return;
+    aj *x = aj_new(AJ_OBJ); aj_set_str(x, "block_id", aj_str(b, "id", "")); aj_set_str(x, "reason", why); aj_push(losses, x);
+}
+static void md_cell(aa_buf *o, const char *s) {
+    for (; *s; s++) { if (*s == '|') aa_buf_puts(o, "\\|"); else if (*s == '\n') aa_buf_puts(o, "<br>"); else if (*s != '\r') aa_buf_putc(o, *s); }
+}
+/* Markdown export; what Markdown cannot hold is listed per block in losses (never dropped silently) */
+static void blocks_to_md(const aj *blocks, aa_buf *o, aj *losses) {
     int num = 0;
     for (const aj *b = blocks ? blocks->child : NULL; b; b = b->next) {
         const char *t = aj_str(b, "type", "paragraph"), *x = aj_str(b, "text", "");
         for (int i = 0, ind = (int)aj_numr(b, "indent", 0, 0, 16); i < ind; i++) aa_buf_puts(o, "  ");
         if (strcmp(t, "numbered_item")) num = 0;
+        if (strcmp(t, "code_block") && strcmp(t, "table") && strchr(x, '\n')) loss(losses, b, "line breaks inside this block become separate paragraphs");
         if (!strcmp(t, "heading_1")) aa_buf_printf(o, "# %s\n", x);
         else if (!strcmp(t, "heading_2")) aa_buf_printf(o, "## %s\n", x);
         else if (!strcmp(t, "heading_3")) aa_buf_printf(o, "### %s\n", x);
@@ -220,17 +234,20 @@ static void blocks_to_md(const aj *blocks, aa_buf *o, int *lossy) {
         else if (!strcmp(t, "bulleted_item")) aa_buf_printf(o, "- %s\n", x);
         else if (!strcmp(t, "numbered_item")) aa_buf_printf(o, "%d. %s\n", ++num, x);
         else if (!strcmp(t, "quote")) aa_buf_printf(o, "> %s\n", x);
-        else if (!strcmp(t, "callout")) aa_buf_printf(o, "> [!NOTE] %s\n", x);
+        else if (!strcmp(t, "callout")) { aa_buf_printf(o, "> [!NOTE] %s\n", x); if (*aj_str(b, "icon", "")) loss(losses, b, "the callout icon is not kept"); }
         else if (!strcmp(t, "divider")) aa_buf_puts(o, "---\n");
         else if (!strcmp(t, "equation")) aa_buf_printf(o, "$$%s\n", x);
         else if (!strcmp(t, "code_block")) aa_buf_printf(o, "```%s\n%s\n```\n", aj_str(b, "lang", ""), x);
-        else if (!strcmp(t, "toggle")) { aa_buf_printf(o, "- %s\n", x); if (lossy) (*lossy)++; } /* Markdown has no toggle */
+        else if (!strcmp(t, "toggle")) { aa_buf_printf(o, "- %s\n", x); loss(losses, b, "Markdown has no toggle: it becomes a bulleted item"); }
         else if (!strcmp(t, "table")) {
-            aj *rows = aj_get(b, "rows"); size_t ri = 0;
+            aj *rows = aj_get(b, "rows"); size_t ri = 0, wmax = 0;
+            for (aj *r = rows ? rows->child : NULL; r; r = r->next) if (r->len > wmax) wmax = r->len;
             for (aj *r = rows ? rows->child : NULL; r; r = r->next, ri++) {
-                aa_buf_putc(o, '|'); for (aj *cl = r->child; cl; cl = cl->next) aa_buf_printf(o, " %s |", cl->s ? cl->s : "");
+                aa_buf_putc(o, '|'); size_t ci = 0;
+                for (aj *cl = r->child; cl; cl = cl->next, ci++) { aa_buf_putc(o, ' '); md_cell(o, cl->t == AJ_STR ? cl->s : ""); aa_buf_puts(o, " |"); }
+                for (; ci < wmax; ci++) aa_buf_puts(o, "  |"); /* short rows are padded to the table's width */
                 aa_buf_putc(o, '\n');
-                if (ri == 0) { aa_buf_putc(o, '|'); for (aj *cl = r->child; cl; cl = cl->next) aa_buf_puts(o, " --- |"); aa_buf_putc(o, '\n'); }
+                if (ri == 0) { aa_buf_putc(o, '|'); for (size_t k = 0; k < wmax; k++) aa_buf_puts(o, " --- |"); aa_buf_putc(o, '\n'); }
             }
         } else aa_buf_printf(o, "%s\n", x);
     }
@@ -247,12 +264,24 @@ static aj *note_vis(aa_host *h, const aa_caller *c, const char *id) {
 }
 static void note_out(aa_jw *w, const char *id, const aj *n) {
     jw_key(w, "note"); jw_obj(w); jw_kstr(w, "id", id);
-    for (aj *x = n->child; x; x = x->next) { jw_key(w, x->key); jw_value(w, x); }
-    aa_buf md = {0}; int lossy = 0; blocks_to_md(aj_get(n, "blocks"), &md, &lossy);
-    jw_kstr(w, "markdown", aa_buf_cstr(&md)); if (lossy) jw_kint(w, "markdown_loss_warnings", lossy);
-    aa_buf_free(&md); jw_end_obj(w);
+    for (aj *x = n->child; x; x = x->next) {
+        if (!strcmp(x->key, "undo")) { jw_kint(w, "undo_steps", (long long)x->len); continue; } /* kept on the host, not sent */
+        jw_key(w, x->key); jw_value(w, x);
+    }
+    aa_buf md = {0}; aj *losses = aj_new(AJ_ARR); blocks_to_md(aj_get(n, "blocks"), &md, losses);
+    jw_kstr(w, "markdown", aa_buf_cstr(&md));
+    if (losses->len) { jw_kint(w, "markdown_loss_warnings", (long long)losses->len); jw_key(w, "markdown_losses"); jw_value(w, losses); }
+    aj_free(losses); aa_buf_free(&md); jw_end_obj(w);
 }
 static void note_save(aa_host *h, const char *id, aj *n, const aa_caller *c, const char *what) {
+    const aj *old = obj_get(h, AC_COLL_NOTES, id);
+    if (old && strcmp(what, "undone")) { /* bounded undo: the content before each change */
+        aj *u = aj_clone(aj_get(n, "undo")); if (!u) u = aj_new(AJ_ARR);
+        aj *snap = aj_new(AJ_OBJ); aj_set_str(snap, "title", aj_str(old, "title", "")); aj_set(snap, "blocks", aj_clone(aj_get(old, "blocks")));
+        aj_set_str(snap, "what", what); aj_push(u, snap);
+        while (u->len > 30) aj_free(aj_detach_at(u, 0));
+        aj_set(n, "undo", u);
+    }
     aj_set_num(n, "rev", aj_num(n, "rev", 0) + 1);
     aj_set_num(n, "updated", (double)aa_host_now(h));
     aj_set_str(n, "last_editor", c && c->session_id ? c->session_id : c && c->kind ? c->kind : "user");
@@ -401,6 +430,100 @@ CMD(c_notes_replace) {
     aj_set(n, "blocks", md_to_blocks(h, aj_str(a, "markdown", "")));
     if (sarg(a, "title")) aj_set_str(n, "title", sarg(a, "title"));
     note_save(h, id, n, c, "replaced");
+    note_out(w, id, obj_get(h, AC_COLL_NOTES, id));
+    return 0;
+}
+
+/* F070: the slash menu's block types and their Markdown shorthand */
+CMD(c_notes_block_types) {
+    (void)h; (void)c; (void)a; (void)err;
+    static const char *const T[][2] = { { "paragraph", "" }, { "heading_1", "# " }, { "heading_2", "## " }, { "heading_3", "### " }, { "bulleted_item", "- " },
+        { "numbered_item", "1. " }, { "todo_item", "- [ ] " }, { "toggle", "" }, { "quote", "> " }, { "callout", "> [!NOTE] " }, { "code_block", "```" },
+        { "equation", "$$" }, { "divider", "---" }, { "table", "| |" } };
+    jw_key(w, "types"); jw_arr(w);
+    for (size_t i = 0; i < sizeof T / sizeof T[0]; i++) { jw_obj(w); jw_kstr(w, "type", T[i][0]); jw_kstr(w, "markdown", T[i][1]); jw_end_obj(w); }
+    jw_end_arr(w);
+    return 0;
+}
+CMD(c_notes_undo) {
+    const char *id = sarg(a, "note_id");
+    aj *n0 = note_vis(h, c, id); if (!n0) FAIL(E_NOT_FOUND, "note not found");
+    aj *n = aj_clone(n0); aj *u = aj_get(n, "undo");
+    if (!u || !u->len) { aj_free(n); FAIL(E_CONFLICT, "nothing to undo"); }
+    aj *snap = aj_detach_at(u, u->len - 1);
+    aj_set(n, "blocks", aj_clone(aj_get(snap, "blocks"))); aj_set_str(n, "title", aj_str(snap, "title", ""));
+    jw_kstr(w, "undid", aj_str(snap, "what", "")); aj_free(snap);
+    note_save(h, id, n, c, "undone");
+    note_out(w, id, obj_get(h, AC_COLL_NOTES, id));
+    return 0;
+}
+static aj *block_in(aj *n, const char *bid, size_t *idx) {
+    size_t i = 0;
+    for (aj *b = aj_get(n, "blocks") ? aj_get(n, "blocks")->child : NULL; b && bid; b = b->next, i++) if (!strcmp(aj_str(b, "id", ""), bid)) { if (idx) *idx = i; return b; }
+    return NULL;
+}
+/* moves a selection of blocks (kept in document order) after a block, or to the top */
+CMD(c_notes_move_blocks) {
+    const char *id = sarg(a, "note_id"), *after = sarg(a, "after_block_id");
+    const aj *sel = aj_get(a, "block_ids");
+    aj *n0 = note_vis(h, c, id); if (!n0) FAIL(E_NOT_FOUND, "note not found");
+    if (!sel || sel->t != AJ_ARR || !sel->len || sel->len > 1000) FAIL(E_INVALID, "block_ids: 1-1000 blocks");
+    aj *n = aj_clone(n0); aj *blocks = aj_get(n, "blocks");
+    for (const aj *x = sel->child; x; x = x->next) {
+        if (x->t != AJ_STR || !block_in(n, x->s, NULL)) { aj_free(n); FAIL(E_NOT_FOUND, "block not found"); }
+        if (after && !strcmp(after, x->s)) { aj_free(n); FAIL(E_INVALID, "cannot move blocks after one of themselves"); }
+    }
+    if (after && !block_in(n, after, NULL)) { aj_free(n); FAIL(E_NOT_FOUND, "block not found"); }
+    aj *moved = aj_new(AJ_ARR);
+    for (size_t i = 0; i < blocks->len; ) {
+        bool pick = false; for (const aj *x = sel->child; x; x = x->next) if (!strcmp(aj_str(aj_at(blocks, i), "id", ""), x->s)) pick = true;
+        if (pick) aj_push(moved, aj_detach_at(blocks, i)); else i++;
+    }
+    size_t at = 0; if (after) { block_in(n, after, &at); at++; }
+    while (moved->len) aj_insert_at(blocks, at++, aj_detach_at(moved, 0));
+    aj_free(moved);
+    note_save(h, id, n, c, "blocks moved");
+    note_out(w, id, obj_get(h, AC_COLL_NOTES, id));
+    return 0;
+}
+/* table edits: set_cell, insert/delete/move a row or column; rows are kept the table's width */
+CMD(c_notes_table) {
+    const char *id = sarg(a, "note_id"), *op = aj_str(a, "op", "");
+    aj *n0 = note_vis(h, c, id); if (!n0) FAIL(E_NOT_FOUND, "note not found");
+    aj *n = aj_clone(n0); aj *t = block_in(n, sarg(a, "block_id"), NULL);
+    if (!t || strcmp(aj_str(t, "type", ""), "table")) { aj_free(n); FAIL(E_NOT_FOUND, "table block not found"); }
+    if (aj_get(a, "base_rev") && aj_num(a, "base_rev", 0) != aj_num(t, "rev", 1)) { aj_free(n); FAIL(E_CONFLICT, "the table changed since revision %d; read it again", AJ_INT(int, a, "base_rev", 0)); }
+    aj *rows = aj_get(t, "rows"); if (!rows) { aj_set(t, "rows", aj_new(AJ_ARR)); rows = aj_get(t, "rows"); }
+    size_t W = 0; for (aj *r = rows->child; r; r = r->next) if (r->len > W) W = r->len;
+    for (aj *r = rows->child; r; r = r->next) while (r->len < W) aj_push(r, aj_new_str(""));
+    long row = AJ_INT(long, a, "row", -1), col = AJ_INT(long, a, "col", -1), to = AJ_INT(long, a, "to", -1);
+    size_t R = rows->len;
+#define BAD(cond, msg) do { if (cond) { aj_free(n); FAIL(E_INVALID, msg); } } while (0)
+    if (!strcmp(op, "set_cell")) {
+        BAD(row < 0 || (size_t)row >= R || col < 0 || (size_t)col >= W || !sarg(a, "text"), "set_cell needs row, col (inside the table) and text");
+        aj *r = aj_at(rows, (size_t)row); aj_insert_at(r, (size_t)col, aj_new_str(sarg(a, "text"))); aj_free(aj_detach_at(r, (size_t)col + 1));
+    } else if (!strcmp(op, "insert_row")) {
+        BAD(row < 0 || (size_t)row > R || R >= 1000, "insert_row: row 0..rows (at most 1000 rows)");
+        aj *r = aj_new(AJ_ARR); for (size_t k = 0; k < (W ? W : 1); k++) aj_push(r, aj_new_str("")); aj_insert_at(rows, (size_t)row, r);
+    } else if (!strcmp(op, "delete_row")) {
+        BAD(row < 0 || (size_t)row >= R || R < 2, "delete_row: an existing row (a table keeps one)");
+        aj_free(aj_detach_at(rows, (size_t)row));
+    } else if (!strcmp(op, "move_row")) {
+        BAD(row < 0 || (size_t)row >= R || to < 0 || (size_t)to >= R, "move_row: row and to inside the table");
+        aj_insert_at(rows, (size_t)to, aj_detach_at(rows, (size_t)row));
+    } else if (!strcmp(op, "insert_col")) {
+        BAD(col < 0 || (size_t)col > W || W >= 64, "insert_col: col 0..columns (at most 64 columns)");
+        for (aj *r = rows->child; r; r = r->next) aj_insert_at(r, (size_t)col, aj_new_str(""));
+    } else if (!strcmp(op, "delete_col")) {
+        BAD(col < 0 || (size_t)col >= W || W < 2, "delete_col: an existing column (a table keeps one)");
+        for (aj *r = rows->child; r; r = r->next) aj_free(aj_detach_at(r, (size_t)col));
+    } else if (!strcmp(op, "move_col")) {
+        BAD(col < 0 || (size_t)col >= W || to < 0 || (size_t)to >= W, "move_col: col and to inside the table");
+        for (aj *r = rows->child; r; r = r->next) aj_insert_at(r, (size_t)to, aj_detach_at(r, (size_t)col));
+    } else BAD(true, "op is set_cell, insert_row, delete_row, move_row, insert_col, delete_col or move_col");
+#undef BAD
+    aj_set_num(t, "rev", aj_num(t, "rev", 1) + 1);
+    note_save(h, id, n, c, "table edited");
     note_out(w, id, obj_get(h, AC_COLL_NOTES, id));
     return 0;
 }
