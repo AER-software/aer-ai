@@ -1194,7 +1194,7 @@ char q2[600];
         char wd[700], c3[2400], q47[1200], bdir[700], W1[48];
         snprintf(wd, sizeof wd, "%s/w47", root); mkdir(wd, 0700);
         snprintf(bdir, sizeof bdir, "%s", getenv("AA_FAKE_AGENT") ? getenv("AA_FAKE_AGENT") : ""); { char *sl = strrchr(bdir, '/'); if (sl) *sl = 0; }
-        snprintf(c3, sizeof c3, "mkdir -p '%s/rproj' '%s/other' && printf '#!/bin/sh\\nD=%s\\nfor a; do p=\"$l\"; l=\"$a\"; done\\n[ -f \"$D/down-$p\" ] && exit 255\\necho \"$p $l\" >> \"$D/ssh.log\"\\nmkdir -p \"$D/home-$p\" && cd \"$D/home-$p\" && export HOME=\"$D/home-$p\"\\nif [ -f \"$D/trunc-$p\" ]; then head -c 1000 | /bin/sh -c \"$l\"; exit $?; fi\\nPATH=%s:\"$PATH\" AER_AI_STATE=\"$D/r-$p\" exec /bin/sh -c \"$l\"\\n' > '%s/ssh' && chmod +x '%s/ssh'", wd, wd, wd, bdir, wd, wd);
+        snprintf(c3, sizeof c3, "mkdir -p '%s/rproj' '%s/other' && printf '#!/bin/sh\\nD=%s\\nfor a; do p=\"$l\"; l=\"$a\"; done\\n[ -f \"$D/down-$p\" ] && exit 255\\necho \"$p $l\" >> \"$D/ssh.log\"\\nmkdir -p \"$D/home-$p\" && cd \"$D/home-$p\" && export HOME=\"$D/home-$p\"\\nif [ -f \"$D/trunc-$p\" ]; then head -c 1000 | /bin/sh -c \"$l\"; exit $?; fi\\nif [ -f \"$D/failpat-$p\" ] && printf %%s \"$l\" | grep -qF \"$(cat \"$D/failpat-$p\")\"; then exit 255; fi\\nif [ -f \"$D/failafter-$p\" ] && printf %%s \"$l\" | grep -qF \"$(cat \"$D/failafter-$p\")\"; then PATH=%s:\"$PATH\" AER_AI_STATE=\"$D/r-$p\" /bin/sh -c \"$l\" >/dev/null 2>&1; exit 255; fi\\nPATH=%s:\"$PATH\" AER_AI_STATE=\"$D/r-$p\" exec /bin/sh -c \"$l\"\\n' > '%s/ssh' && chmod +x '%s/ssh'", wd, wd, wd, bdir, bdir, wd, wd);
         CHECK(system(c3) == 0);
         snprintf(c3, sizeof c3, "%s/ssh", wd); setenv("AER_AI_SSH", c3, 1);
         const char *hosts[2] = { "w47a.example", "w47b.example" };
@@ -1268,6 +1268,40 @@ char q2[600];
           r = call(&CLI, "workers.place", q94); CHECK(ok(r));
           { char want[800]; snprintf(want, sizeof want, "%s/rproj/app", wd); CHECK_STR(aj_str(aj_get(r, "worker"), "cwd", ""), want); CHECK_STR(aj_str(aj_get(r, "worker"), "host", ""), "hst_w47b"); }
           aj_free(r); }
+        { /* F096 move a stopped session to the other host: one writer, verified work, drops at every phase */
+          char q96[1600], MS[48], fp[900];
+          snprintf(q96, sizeof q96, "{\"cwd\":\"%s/lrepo\",\"agent\":\"fixture\",\"prompt\":\"fix the parser\",\"worktree\":false}", wd);
+          r = call(&CLI, "session.open", q96); CHECK(ok(r)); snprintf(MS, sizeof MS, "%s", aj_str(aj_get(r, "session"), "id", "")); aj_free(r);
+          CHECK(pump_until(MS, "succeeded"));
+          snprintf(c3, sizeof c3, "cd '%s/lrepo' && echo b > b && git add b && git -c user.email=t@t -c user.name=t commit -qm two && echo staged >> a && git add a && echo unstaged >> b && mkdir -p 'notes dir' && echo todo > 'notes dir/to do.txt' && echo secret > private.txt", wd);
+          CHECK(system(c3) == 0);
+          snprintf(q96, sizeof q96, "{\"session_id\":\"%s\",\"host_id\":\"hst_w47b\",\"untracked\":[\"notes dir/to do.txt\"]}", MS);
+          { aa_caller mob = { "mobile", "phone", NULL, "local-user", "" }; r = call(&mob, "session.migrate", q96); CHECK_STR(errcode(r), "permission_denied"); aj_free(r); }
+          r = call(&CLI, "session.migrate", "{\"session_id\":\"x\",\"host_id\":\"hst_w47b\",\"untracked\":[\"../etc/passwd\"]}"); CHECK(!ok(r)); aj_free(r);
+          const char *pats[2] = { "cat >", "worktree add" }, *phases[2] = { "transfer", "verify" };
+          for (int i = 0; i < 2; i++) { /* the connection drops in a phase: the session stays here, usable */
+            snprintf(fp, sizeof fp, "%s/failpat-w47b.example", wd); FILE *x = fopen(fp, "w"); if (x) { fputs(pats[i], x); fclose(x); }
+            r = call(&CLI, "session.migrate", q96); CHECK_STR(errcode(r), "conflict"); aj_free(r);
+            snprintf(c3, sizeof c3, "{\"session_id\":\"%s\"}", MS); r = call(&CLI, "session.migrate_status", c3); CHECK_STR(aj_str(r, "phase", ""), phases[i]); CHECK_STR(aj_str(r, "state", ""), "failed"); aj_free(r);
+            CHECK(!*aj_str(obj_get_s(H, MS), "migrating", "")); }
+          /* the hand-over request is lost before it arrives: locked, then released after reconciling */
+          { FILE *x = fopen(fp, "w"); if (x) { fputs("session.open", x); fclose(x); } }
+          r = call(&CLI, "session.migrate", q96); CHECK_STR(errcode(r), "conflict"); aj_free(r);
+          snprintf(c3, sizeof c3, "{\"session_id\":\"%s\",\"prompt\":\"more\"}", MS); r = call(&CLI, "session.send", c3); CHECK_STR(errcode(r), "conflict"); aj_free(r); /* one writer */
+          unlink(fp);
+          snprintf(c3, sizeof c3, "{\"session_id\":\"%s\"}", MS); r = call(&CLI, "session.migrate_status", c3); CHECK_STR(aj_str(r, "state", ""), "failed"); aj_free(r);
+          CHECK(!*aj_str(obj_get_s(H, MS), "migrating", ""));
+          /* the answer is lost after it started there: reconciling finds it, and the move completes */
+          snprintf(fp, sizeof fp, "%s/failafter-w47b.example", wd); { FILE *x = fopen(fp, "w"); if (x) { fputs("session.open", x); fclose(x); } }
+          r = call(&CLI, "session.migrate", q96); CHECK_STR(errcode(r), "conflict"); aj_free(r);
+          unlink(fp);
+          snprintf(c3, sizeof c3, "{\"session_id\":\"%s\"}", MS); r = call(&CLI, "session.migrate_status", c3); CHECK(ok(r)); CHECK_STR(aj_str(r, "state", ""), "moved"); aj_free(r);
+          const aj *mv = aj_get(obj_get_s(H, MS), "moved_to"); CHECK(mv && !strcmp(aj_str(mv, "host", ""), "hst_w47b") && *aj_str(mv, "remote_session", ""));
+          { char rwt[900]; snprintf(rwt, sizeof rwt, "%s", aj_str(mv, "cwd", ""));
+            snprintf(c3, sizeof c3, "cd '%s' && [ \"$(git rev-parse HEAD)\" = \"$(git -C '%s/lrepo' rev-parse HEAD)\" ] && git diff --cached --name-only | grep -qx a && git diff --name-only | grep -qx b && grep -q todo 'notes dir/to do.txt' && [ ! -e private.txt ]", rwt, wd);
+            CHECK(system(c3) == 0); }
+          snprintf(c3, sizeof c3, "{\"session_id\":\"%s\",\"prompt\":\"more\"}", MS); r = call(&CLI, "session.send", c3); CHECK_STR(errcode(r), "conflict"); aj_free(r);
+          snprintf(c3, sizeof c3, "{\"worker_id\":\"%s\"}", aj_str(mv, "worker", "")); r = call(&CLI, "workers.status", c3); CHECK(ok(r) && *aj_str(aj_get(r, "worker"), "state", "")); aj_free(r); }
         for (int i = 0; i < 2; i++) { snprintf(c3, sizeof c3, "AER_AI_STATE='%s/r-%s' '%s/aer-ai' host stop >/dev/null 2>&1", wd, hosts[i], bdir); if (system(c3)) {} }
         unsetenv("AER_AI_SSH");
         /* the remote side: a worker whose lease is not renewed stops itself */

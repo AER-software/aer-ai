@@ -651,6 +651,7 @@ int aa_host_start_run(aa_host *h, const char *sid, const char *prompt, aa_buf *e
     aj *s = sess_copy(h, sid);
     if (!s) { aa_buf_puts(err, "no such session"); return -1; }
     if (aa_host_find_run(h, sid)) { aj_free(s); aa_buf_puts(err, "session already has a running turn; queue or steer instead"); return -1; }
+    if (*aj_str(s, "migrating", "") || aj_get(s, "moved_to")) { aj_free(s); aa_buf_puts(err, "this session is moving or has moved to another machine; it runs only there"); return -1; } /* F096 one writer */
     const aa_profile *p = aa_profile_find(aj_str(s, "agent", "fixture"));
     if (!p) { aj_free(s); aa_buf_puts(err, "unknown agent profile"); return -1; }
     if (h->o.fixture_only && p->proto != AP_FIXTURE) { aj_free(s); aa_buf_puts(err, "offline test mode: only the fixture agent can run"); return -1; }

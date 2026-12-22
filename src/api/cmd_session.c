@@ -420,6 +420,7 @@ static int send_core(ARGS) {
     if (!s0) FAIL(E_NOT_FOUND, "session not found");
     if (!prompt) FAIL(E_INVALID, "prompt is required");
     if (aj_bool(s0, "read_only", false)) FAIL(E_CONFLICT, "this session is in use in %s elsewhere, so it is read-only here; import it again when it is idle", aj_str(s0, "imported_from", "another app"));
+    if (*aj_str(s0, "migrating", "") || aj_get(s0, "moved_to")) FAIL(E_CONFLICT, "this session is moving or has moved to another machine; it has one writer, there (session.migrate_status)");
     aa_run *r = aa_host_find_run(h, sid);
     aj *s = aj_clone(s0);
     if (sarg(a, "model_id")) { /* F018: a replacement, resolved like at open */

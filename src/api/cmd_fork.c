@@ -9,7 +9,7 @@
 #define REPLAY_MAX (24 * 1024)
 
 /* lines "Person: ..." / "Agent: ..." for events with seq < before (0 = all); the newest that fit */
-static int build_replay(aa_host *h, const char *sid, int64_t before, aa_buf *out, int *turns, int64_t *last_user_seq, char *last_user, size_t lun) {
+int cmd_build_replay(aa_host *h, const char *sid, int64_t before, aa_buf *out, int *turns, int64_t *last_user_seq, char *last_user, size_t lun) {
     aa_transcript *t = aa_host_transcript(h, sid);
     size_t n = t ? t->n : 0;
     const char **who = calloc(n + 1, sizeof *who); char **txt = calloc(n + 1, sizeof *txt);
@@ -60,7 +60,7 @@ static int fork_common(ARGS, const char *prompt_override, bool edit) {
     const char *prompt = prompt_override ? prompt_override : sarg(a, "prompt");
     if (!prompt) FAIL(E_INVALID, "prompt is required");
     aa_buf rp = {0}; int turns = 0;
-    if (build_replay(h, sid, before, &rp, &turns, NULL, NULL, 0)) { aa_buf_free(&rp); FAIL(E_INTERNAL, "out of memory"); }
+    if (cmd_build_replay(h, sid, before, &rp, &turns, NULL, NULL, 0)) { aa_buf_free(&rp); FAIL(E_INTERNAL, "out of memory"); }
     const char *agent = sarg(a, "agent") ? sarg(a, "agent") : aj_str(src, "agent", "fixture");
     bool handoff = strcmp(agent, aj_str(src, "agent", ""));
     aa_buf pre = {0};
@@ -106,7 +106,7 @@ CMD(c_session_retry) {
     if (!s || !cmd_visible(h, c, s)) FAIL(E_NOT_FOUND, "session not found");
     if (aa_host_find_run(h, sid)) FAIL(E_CONFLICT, "the session is still working; stop it first or queue a message");
     aa_buf rp = {0}; int turns = 0; int64_t lseq = 0; char last[16384];
-    if (build_replay(h, sid, 0, &rp, &turns, &lseq, last, sizeof last)) { aa_buf_free(&rp); FAIL(E_INTERNAL, "out of memory"); }
+    if (cmd_build_replay(h, sid, 0, &rp, &turns, &lseq, last, sizeof last)) { aa_buf_free(&rp); FAIL(E_INTERNAL, "out of memory"); }
     aa_buf_free(&rp);
     if (!last[0]) FAIL(E_NOT_FOUND, "nothing to retry");
     aj *b = aj_new(AJ_OBJ); aj_set_str(b, "session_id", sid); aj_set_str(b, "prompt", last);

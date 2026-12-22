@@ -131,6 +131,8 @@ static const aa_cmd T[] = {
     { "hosts.helper_rollback", NULL, NULL, "Switch a host back to its previous aer-ai helper (health checked)", "host_id:s*", true, c_hosts_helper_rollback },
     { "hosts.helper_uninstall", NULL, NULL, "Remove the aer-ai helper and its versions from a host (confirm_name = address)", "host_id:s*,confirm_name:s*", true, c_hosts_helper_uninstall },
     { "hosts.map_path", NULL, NULL, "Confirm which folder on a host holds a local repository (same root commit required, not the same name)", "host_id:s*,local_path:s*,remote_path:s*", true, c_hosts_map_path },
+    { "session.migrate", NULL, NULL, "Move a stopped session to another machine (restart-based): checkpoint commit, staged, unstaged and chosen untracked files plus a summary, verify them there, then hand over", "session_id:s*,host_id:s*,untracked:a,prompt:s,lease_s:i,fixture_scenario:s", true, c_session_migrate },
+    { "session.migrate_status", NULL, NULL, "State of a move; reconciles a hand-over whose answer was lost", "session_id:s*", true, c_session_migrate_status },
     { "workers.place", NULL, NULL, "Start work on a named trusted host (explicit placement) with a lease the host enforces", "host_id:s*,cwd:s,project:s,prompt:s*,agent:s,model_id:s,mode:s,lease_s:i,fixture_scenario:s", true, c_workers_place },
     { "workers.status", NULL, NULL, "Reconcile a worker with its host and renew its lease; unreachable shows when it is fenced", "worker_id:s*", true, c_workers_status },
     { "workers.stop", NULL, NULL, "Stop a worker on its host", "worker_id:s*", true, c_workers_stop },

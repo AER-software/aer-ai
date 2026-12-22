@@ -147,3 +147,7 @@ MCP clients; event sources (HMAC-signed webhooks); scheduled and routed runs.
   root. The upload is hash-checked on the host before anything runs. The binary runs once,
   unlinked from the live path, to report its version and api, and only then is the link switched.
   A failed health check rolls back. Uninstall needs the host's address typed again.
+- **Moving a session (F096).** Only by a person here, to a trusted host and a confirmed folder. Only
+  the untracked files the person names are sent (relative, inside the folder, no .git), each
+  hash-checked on arrival. The source refuses new turns while a move is pending or done, so there is
+  one writer. The conversation travels as labelled, quoted history.
