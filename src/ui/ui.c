@@ -9,6 +9,7 @@
 #include <netinet/in.h>
 #include <sys/socket.h>
 #include <ctype.h>
+#include <strings.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -417,7 +418,12 @@ static const char *ev_text(const aj *e, char *buf, size_t n, int *font, int *ton
     if (!strcmp(k, "decision")) { snprintf(buf, n, "%s%s%s", aj_str(e, "outcome", ""), *aj_str(e, "t", "") ? ": " : "", aj_str(e, "t", "")); *tone = !strcmp(aj_str(e, "outcome", ""), "allowed") ? 3 : 4; return buf; }
     if (!strcmp(k, "question")) { snprintf(buf, n, "Asked: %s", aj_str(e, "t", "")); *tone = 1; return buf; }
     if (!strcmp(k, "answer")) { snprintf(buf, n, "Answered: %s", aj_str(e, "t", "")); *tone = 1; return buf; }
-    if (!strcmp(k, "result")) { snprintf(buf, n, "%s  %s", aj_bool(e, "ok", false) ? "Done" : "Failed", aj_str(e, "t", "")); *tone = aj_bool(e, "ok", false) ? 3 : 4; return buf; }
+    if (!strcmp(k, "result")) {
+        bool okr = aj_bool(e, "ok", false); const char *rt = aj_str(e, "t", ""), *lab = okr ? "Done" : "Failed";
+        if (!*rt || !strcasecmp(rt, lab) || !strcasecmp(rt, okr ? "done" : "failed")) snprintf(buf, n, "%s", lab); /* no "Done  done" */
+        else snprintf(buf, n, "%s  %s", lab, rt);
+        *tone = okr ? 3 : 4; return buf;
+    }
     if (!strcmp(k, "pty")) { *font = AA_FONT_MONO; return aj_str(e, "t", ""); }
     if (!strcmp(k, "status") || !strcmp(k, "setup") || !strcmp(k, "refused") || !strcmp(k, "error") || !strcmp(k, "gap")) { snprintf(buf, n, "%s", aj_str(e, "t", "")); *tone = !strcmp(k, "status") ? 1 : 4; return buf; }
     if (!strcmp(k, "child_result")) { snprintf(buf, n, "%s (%s): %s", aj_str(e, "agent", ""), aj_str(e, "state", ""), aj_str(e, "t", "")); *tone = 1; return buf; }
