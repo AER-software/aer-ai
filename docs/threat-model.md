@@ -93,3 +93,8 @@ MCP clients; event sources (HMAC-signed webhooks); scheduled and routed runs.
   Instruction files (CLAUDE.md, AGENTS.md ...) are text and always read. Residual: other agents'
   project config (e.g. Codex `.codex/config.toml`) follows that agent's own trust rules; the
   `--setting-sources` flag was checked in the installed Claude CLI's help, not against a live run.
+- **External session discovery (F009).** Off by default; when on, it reads other tools' transcripts
+  under the user's own config folders (Claude `projects/`, Codex `sessions/`), bounded to 2000
+  files and only text parts. Import locates the file through its own scan by agent and id, never a
+  path from the caller, and never writes to the source. Imported text is shown in aer and may contain
+  anything the person typed there before.

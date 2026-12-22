@@ -618,8 +618,9 @@ static int spawn_agent(aa_host *h, const char *sid, int job, aj *s, const aa_pro
     { /* F029: project agent config only when a person trusted that project */
         aa_coll *ps = aa_host_coll(h, AC_COLL_PROJECTS); const char *proot = aj_str(s, "repo_root", aj_str(s, "project", ""));
         for (size_t i = 0; i < ps->n; i++) if (!strcmp(aj_str(ps->o[i].v, "path", ""), proot) && aj_bool(ps->o[i].v, "agent_config_trusted", false)) {
-            char hx[65]; cmd_agent_config_hash(cwd ? cwd : proot, hx); /* what is in the folder now must be what was trusted */
-            if (!strcmp(aj_str(ps->o[i].v, "agent_config_hash", ""), hx)) stt.project_config = true;
+            char hx[65], hc[65]; const char *want = aj_str(ps->o[i].v, "agent_config_hash", "");
+            cmd_agent_config_hash(proot, hx); cmd_agent_config_hash(cwd ? cwd : proot, hc); /* the trusted folder and the one Claude starts in */
+            if (*want && !strcmp(want, hx) && !strcmp(want, hc)) stt.project_config = true;
         }
         stt.deny_tools = aj_str(s, "deny_tools", NULL);
     }

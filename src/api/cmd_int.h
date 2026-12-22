@@ -39,6 +39,7 @@ int cmd_wt_carry(const char *root, const char *dest, aa_buf *err);
  CMD(c_open_editor); CMD(c_draft_set); CMD(c_draft_get);
 void cmd_triggers_tick(aa_host *h, int64_t now);
 bool cmd_triggers_active(aa_host *h);
+CMD(c_sessions_discover); CMD(c_sessions_import);
 CMD(c_models_list); CMD(c_models_set); CMD(c_models_remove); CMD(c_models_default);
 int cmd_model_resolve(aa_host *h, const char *agent, const char *requested, const char *project_root, char *out, size_t n, aa_buf *err);
 bool cmd_model_retired(aa_host *h, const char *agent, const char *model);

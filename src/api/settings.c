@@ -19,6 +19,7 @@ static const setting_t REG[] = {
     { "session.mode", "ask", "Permission mode new sessions start in (plan, ask, auto, full). Not from the repository file (agents can write it).", T_ENUM, 0, 0, "plan|ask|auto|full", L_ORG | L_USER | L_LOCAL },
     { "session.worktree", "false", "Open new sessions in a separate Git worktree by default.", T_BOOL, 0, 0, NULL, L_ALL },
     { "editor.preferred", "code", "Editor that open.editor uses when none is named.", T_ENUM, 0, 0, "code|cursor|windsurf|zed|subl|idea|fleet|xed", L_ALL },
+    { "discovery.external", "false", "Look for Claude Code and Codex sessions those tools keep on this computer (off: nothing is scanned).", T_BOOL, 0, 0, NULL, L_ORG | L_USER | L_LOCAL },
     { "history.retention_days", "0", "Days to keep archived transcripts (0 keeps them).", T_INT, 0, 3650, NULL, L_ORG | L_USER },
 };
 #define NREG (sizeof REG / sizeof *REG)

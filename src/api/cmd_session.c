@@ -51,11 +51,11 @@ void cmd_write_session(aa_jw *w, aa_host *h, const char *sid, const aj *s) {
     (void)h;
     jw_obj(w);
     jw_kstr(w, "id", sid);
-    static const char *const str_fields[] = { "title", "kind", "agent", "model", "mode", "state", "cwd", "project", "parent", "host", "branch", "last_result", "icon", "native_id", "worktree", "setup_warning", NULL };
+    static const char *const str_fields[] = { "title", "kind", "agent", "model", "mode", "state", "cwd", "project", "parent", "host", "branch", "last_result", "icon", "native_id", "worktree", "setup_warning", "imported_from", NULL };
     for (int i = 0; str_fields[i]; i++) { const char *v = aj_str(s, str_fields[i], NULL); if (v) jw_kstr(w, str_fields[i], v); }
     static const char *const num_fields[] = { "attempt", "created", "updated", "snoozed_until", "pid", "copied_files", "copied_bytes", NULL };
     for (int i = 0; num_fields[i]; i++) { aj *v = aj_get(s, num_fields[i]); if (v && v->t == AJ_NUM) jw_kint(w, num_fields[i], (long long)v->num); }
-    static const char *const b_fields[] = { "archived", "pinned", "unread", "settled", "git", "result_ok", NULL };
+    static const char *const b_fields[] = { "archived", "pinned", "unread", "settled", "git", "result_ok", "read_only", NULL };
     for (int i = 0; b_fields[i]; i++) { aj *v = aj_get(s, b_fields[i]); if (v && (v->t == AJ_TRUE || v->t == AJ_FALSE)) jw_kbool(w, b_fields[i], v->t == AJ_TRUE); }
     if (aj_get(s, "usage")) { jw_key(w, "usage"); jw_value(w, aj_get(s, "usage")); }
     aj *q = aj_get(s, "queue"); jw_kint(w, "queued", q ? (long long)q->len : 0);
@@ -383,6 +383,7 @@ CMD(c_session_send) {
     aj *s0 = sid ? controlled_session(h, c, sid) : NULL;
     if (!s0) FAIL(E_NOT_FOUND, "session not found");
     if (!prompt) FAIL(E_INVALID, "prompt is required");
+    if (aj_bool(s0, "read_only", false)) FAIL(E_CONFLICT, "this session is in use in %s elsewhere, so it is read-only here; import it again when it is idle", aj_str(s0, "imported_from", "another app"));
     aa_run *r = aa_host_find_run(h, sid);
     aj *s = aj_clone(s0);
     if (sarg(a, "model_id")) { /* F018: a replacement, resolved like at open */

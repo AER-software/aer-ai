@@ -14,6 +14,8 @@ static const aa_cmd T[] = {
     { "doctor", NULL, NULL, "Check setup: state, git, agents with a distinct fix for each problem", "", false, c_doctor },
     { "agents.list", NULL, "agents.list", "Agent profiles with capabilities", "probe:b,include_catalog:b", false, c_agents_list },
     { "agents.create", NULL, "agents.create", "Register a custom agent executable", "name:s*,command:s*,protocol:s=pty|acp|fixture-ndjson,args:a", true, c_agents_create },
+    { "sessions.discover", NULL, NULL, "Opt-in (setting discovery.external): Claude Code and Codex sessions kept on this computer, with folder, title, last activity and whether in use", "limit:i", false, c_sessions_discover },
+    { "sessions.import", NULL, NULL, "Import a discovered session (text copied, source untouched); it resumes the native session; in use elsewhere = read-only", "agent:s*,native_id:s*", true, c_sessions_import },
     { "models.list", NULL, NULL, "Models per agent: id, alias, enabled, removed (kept for history), last used; no choice = the provider's default", "agent:s", false, c_models_list },
     { "models.set", NULL, NULL, "Add or update a model for an agent (alias, enabled)", "agent:s*,id:s*,alias:s,enabled:b", true, c_models_set },
     { "models.remove", NULL, NULL, "Remove a model: running work keeps it; its sessions must pick a replacement before the next request", "agent:s*,id:s*", true, c_models_remove },

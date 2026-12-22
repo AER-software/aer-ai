@@ -441,6 +441,58 @@ int main(void) {
         snprintf(q, sizeof q, "{\"session_id\":\"%s\",\"path\":\"ed.txt\",\"reveal\":true,\"dry_run\":true}", es);
         r = call(&ag6, "open.editor", q); CHECK_STR(errcode(r), "permission_denied"); aj_free(r);
     }
+    { /* F009 opt-in discovery: off scans nothing; sources untouched; a busy external session opens read-only */
+        char fh[600], qq[1400], c2[1600];
+        snprintf(fh, sizeof fh, "%s/fakehome", root);
+        snprintf(c2, sizeof c2, "mkdir -p '%s/.claude/projects/-p' '%s/.codex/sessions/2026/12/01'", fh, fh); CHECK(system(c2) == 0);
+        char f1[700], f2[700], f3[700];
+        snprintf(f1, sizeof f1, "%s/.claude/projects/-p/11111111-old.jsonl", fh); snprintf(f2, sizeof f2, "%s/.claude/projects/-p/22222222-busy.jsonl", fh);
+        snprintf(f3, sizeof f3, "%s/.codex/sessions/2026/12/01/rollout-2026-12-01-cdx1.jsonl", fh);
+        FILE *o1 = fopen(f1, "w"), *o2 = fopen(f2, "w"), *o3 = fopen(f3, "w"); CHECK(o1 && o2 && o3);
+        if (o1 && o2 && o3) {
+            fprintf(o1, "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"fix the login bug\"},\"cwd\":\"%s\",\"sessionId\":\"11111111-old\"}\n", proj);
+            fprintf(o1, "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"content\":\"raw tool output\"}]},\"sessionId\":\"11111111-old\"}\n");
+            fprintf(o1, "{\"type\":\"assistant\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"I fixed the login bug\"}]},\"cwd\":\"%s\",\"sessionId\":\"11111111-old\"}\n", proj);
+            fprintf(o1, "{\"type\":\"ai-title\",\"aiTitle\":\"Login bug\",\"sessionId\":\"11111111-old\"}\n");
+            fprintf(o2, "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"still working\"},\"cwd\":\"%s\",\"sessionId\":\"22222222-busy\"}\n", proj);
+            fprintf(o3, "{\"type\":\"session_meta\",\"payload\":{\"id\":\"cdx-1\",\"cwd\":\"%s\"}}\n", proj);
+            fprintf(o3, "{\"type\":\"response_item\",\"payload\":{\"type\":\"message\",\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"<environment_context>x</environment_context>\"}]}}\n");
+            fprintf(o3, "{\"type\":\"response_item\",\"payload\":{\"type\":\"message\",\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"add tests\"}]}}\n");
+            fprintf(o3, "{\"type\":\"response_item\",\"payload\":{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"tests added\"}]}}\n");
+        }
+        if (o1) { fclose(o1); }
+        if (o2) { fclose(o2); }
+        if (o3) { fclose(o3); }
+        snprintf(c2, sizeof c2, "touch -t 202601010000 '%s' '%s' && cksum '%s' '%s' '%s' > '%s/sum'", f1, f3, f1, f2, f3, fh); CHECK(system(c2) == 0);
+        char ccd[700], cxh[700]; snprintf(ccd, sizeof ccd, "%s/.claude", fh); snprintf(cxh, sizeof cxh, "%s/.codex", fh);
+        setenv("CLAUDE_CONFIG_DIR", ccd, 1); setenv("CODEX_HOME", cxh, 1);
+        aj *r = call(&CLI, "sessions.discover", "{}"); CHECK(ok(r) && !aj_bool(r, "enabled", true) && aj_get(r, "sessions")->len == 0); aj_free(r); /* off by default */
+        r = call(&CLI, "sessions.import", "{\"agent\":\"claude\",\"native_id\":\"11111111-old\"}"); CHECK_STR(errcode(r), "permission_denied"); aj_free(r);
+        r = call(&CLI, "settings.set", "{\"layer\":\"user\",\"key\":\"discovery.external\",\"value\":\"true\"}"); CHECK(ok(r)); aj_free(r);
+        { aa_caller ag = { "agent", "agent", "s_x", "local-user", "" }; r = call(&ag, "sessions.discover", "{}"); CHECK_STR(errcode(r), "permission_denied"); aj_free(r); }
+        r = call(&CLI, "sessions.discover", "{}"); CHECK(ok(r) && aj_get(r, "sessions")->len == 3);
+        { int good = 0; for (const aj *x = aj_get(r, "sessions")->child; x; x = x->next) {
+            const char *id = aj_str(x, "native_id", "");
+            if (!strcmp(id, "11111111-old") && !strcmp(aj_str(x, "title", ""), "Login bug") && !aj_bool(x, "busy", true)) good++;
+            if (!strcmp(id, "22222222-busy") && aj_bool(x, "busy", false)) good++;
+            if (!strcmp(id, "cdx-1") && !strcmp(aj_str(x, "agent", ""), "codex") && !strcmp(aj_str(x, "title", ""), "add tests")) good++; }
+          CHECK(good == 3); }
+        aj_free(r);
+        r = call(&CLI, "sessions.import", "{\"agent\":\"claude\",\"native_id\":\"11111111-old\"}"); CHECK(ok(r) && aj_num(r, "messages", 0) == 2 && !aj_bool(r, "read_only", true));
+        char I1[48]; snprintf(I1, sizeof I1, "%s", aj_str(aj_get(r, "session"), "id", "")); aj_free(r);
+        CHECK(transcript_has(I1, "fix the login bug") && transcript_has(I1, "I fixed the login bug") && !transcript_has(I1, "raw tool output"));
+        CHECK_STR(aj_str(obj_get_s(H, I1), "native_id", ""), "11111111-old");
+        r = call(&CLI, "sessions.import", "{\"agent\":\"claude\",\"native_id\":\"11111111-old\"}"); CHECK(ok(r) && aj_bool(r, "already_imported", false)); aj_free(r);
+        r = call(&CLI, "sessions.import", "{\"agent\":\"claude\",\"native_id\":\"22222222-busy\"}"); CHECK(ok(r) && aj_bool(r, "read_only", false));
+        char I2[48]; snprintf(I2, sizeof I2, "%s", aj_str(aj_get(r, "session"), "id", "")); aj_free(r);
+        snprintf(qq, sizeof qq, "{\"session_id\":\"%s\",\"prompt\":\"hi\"}", I2);
+        r = call(&CLI, "session.send", qq); CHECK_STR(errcode(r), "conflict"); aj_free(r); /* busy elsewhere: read-only */
+        r = call(&CLI, "sessions.import", "{\"agent\":\"codex\",\"native_id\":\"cdx-1\"}"); CHECK(ok(r) && aj_num(r, "messages", 0) == 2); aj_free(r);
+        r = call(&CLI, "sessions.import", "{\"agent\":\"claude\",\"native_id\":\"../../etc\"}"); CHECK_STR(errcode(r), "not_found"); aj_free(r);
+        snprintf(c2, sizeof c2, "cksum '%s' '%s' '%s' | cmp -s - '%s/sum'", f1, f2, f3, fh); CHECK(system(c2) == 0); /* sources untouched */
+        r = call(&CLI, "settings.revert", "{\"layer\":\"user\",\"key\":\"discovery.external\"}"); aj_free(r);
+        unsetenv("CLAUDE_CONFIG_DIR"); unsetenv("CODEX_HOME");
+    }
     { /* F018 models: aliases, enabled list, project default; remove during a run keeps identity, next request needs a replacement */
         char qq[1400], S[48], T[48];
         aj *r = call(&CLI, "models.set", "{\"agent\":\"fixture\",\"id\":\"fx-a\",\"alias\":\"fast\"}"); CHECK(ok(r)); aj_free(r);
@@ -515,6 +567,10 @@ int main(void) {
         aj_free(r);
         snprintf(c2, sizeof c2, "printf '{\"hooks\":{}}' > '%s/.claude/skills/x/SKILL.md'", cd); CHECK(system(c2) == 0); /* an edit after trusting */
         r = call(&CLI, "instructions.sources", qq); CHECK(!aj_bool(r, "project_config_trusted", true) && strstr(aj_str(r, "note", ""), "changed")); aj_free(r);
+        snprintf(c2, sizeof c2, "ln -s /etc/hosts '%s/.claude/skills/x/link'", cd); CHECK(system(c2) == 0); /* a link: cannot be reviewed whole */
+        r = call(&CLI, "instructions.sources", qq); CHECK(*aj_str(r, "agent_config_hash", "x") == 0); aj_free(r);
+        snprintf(qq, sizeof qq, "{\"project_id\":\"%s\",\"trusted\":true,\"config_hash\":\"\"}", pid);
+        r = call(&CLI, "project.agent_config", qq); CHECK_STR(errcode(r), "permission_denied"); aj_free(r);
     }
     { /* F024 mentions: two tagged reviewers answer, the owner does not unless tagged; attribution; Stop cancels all */
         char md[600], qq[1400], c2[1200], P[48];
