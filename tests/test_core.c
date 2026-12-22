@@ -10,6 +10,9 @@
 #include "sched/tz.h"
 #include <time.h>
 #include "policy/decision.h"
+#include "platform/proc.h"
+#include <signal.h>
+#include <sys/wait.h>
 #include <stdlib.h>
 #include <unistd.h>
 #include <fcntl.h>
@@ -354,7 +357,27 @@ static void t_yaml(void) {
     v = yp("", err); CHECK(v && v->t == AJ_OBJ); aj_free(v);
 }
 
+/* F055: once a child is reaped its pid may be reused; aa_proc_stop must then signal nothing */
+static void t_proc_reuse(void) {
+    const char *quick[] = { "/bin/sh", "-c", "exit 0", NULL }, *lng[] = { "/bin/sleep", "30", NULL };
+    aa_proc a, b; aa_spawn_opts oa = { .argv = quick }, ob = { .argv = lng };
+    CHECK(aa_proc_spawn(&a, &oa) == 0 && aa_proc_spawn(&b, &ob) == 0);
+    CHECK(aa_proc_wait(&a, 5000) == 0 && a.exited);
+    a.pid = b.pid; /* simulate reuse: the reaped job's pid now names a different, live process group */
+    CHECK(aa_proc_stop(&a, 50, 50) == 0);
+    usleep(200000); /* time for a wrongly sent signal to land */
+    CHECK(!aa_proc_poll_exit(&b)); /* still alive (a killed child would be reaped here) */
+    /* a group whose leader exits leaves no straggler behind */
+    const char *grp[] = { "/bin/sh", "-c", "sleep 30 & echo $! ; sleep 30", NULL }; aa_proc g; aa_spawn_opts og = { .argv = grp };
+    CHECK(aa_proc_spawn(&g, &og) == 0);
+    char buf[32] = {0}; ssize_t k = 0; for (int i = 0; i < 200 && k <= 0; i++) { k = read(g.out, buf, sizeof buf - 1); if (k <= 0) usleep(10000); }
+    pid_t kid = (pid_t)atoi(buf); CHECK(kid > 0);
+    CHECK(aa_proc_stop(&g, 50, 50) == 0 && g.exited);
+    for (int i = 0; i < 100 && kill(kid, 0) == 0; i++) usleep(10000);
+    CHECK(kill(kid, 0) != 0);
+    aa_proc_stop(&b, 50, 50); aa_proc_close_fds(&a); aa_proc_close_fds(&b); aa_proc_close_fds(&g);
+}
 int main(void) {
-    t_yaml(); t_claude_argv(); t_json(); t_fsm(); t_journal(); t_sched(); t_cron(); t_tz(); t_decision(); t_shown_request();
+    t_yaml(); t_claude_argv(); t_json(); t_fsm(); t_journal(); t_sched(); t_cron(); t_tz(); t_decision(); t_shown_request(); t_proc_reuse();
     return T_DONE();
 }

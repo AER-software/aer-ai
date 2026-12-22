@@ -13,6 +13,9 @@
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
 
 static aa_host *H;
 static aa_caller CLI = { "cli", "cli", NULL, "local-user", "" };
@@ -447,7 +450,7 @@ int main(void) {
         snprintf(c2, sizeof c2, "mkdir -p '%s/.claude/projects/-p' '%s/.codex/sessions/2026/12/01'", fh, fh); CHECK(system(c2) == 0);
         char f1[700], f2[700], f3[700];
         snprintf(f1, sizeof f1, "%s/.claude/projects/-p/11111111-old.jsonl", fh); snprintf(f2, sizeof f2, "%s/.claude/projects/-p/22222222-busy.jsonl", fh);
-        snprintf(f3, sizeof f3, "%s/.codex/sessions/2026/12/01/rollout-2026-12-01-cdx1.jsonl", fh);
+        snprintf(f3, sizeof f3, "%s/.codex/sessions/2026/12/01/rollout-2026-12-01T10-00-00-cdx-1.jsonl", fh);
         FILE *o1 = fopen(f1, "w"), *o2 = fopen(f2, "w"), *o3 = fopen(f3, "w"); CHECK(o1 && o2 && o3);
         if (o1 && o2 && o3) {
             fprintf(o1, "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"fix the login bug\"},\"cwd\":\"%s\",\"sessionId\":\"11111111-old\"}\n", proj);
@@ -489,9 +492,37 @@ int main(void) {
         r = call(&CLI, "session.send", qq); CHECK_STR(errcode(r), "conflict"); aj_free(r); /* busy elsewhere: read-only */
         r = call(&CLI, "sessions.import", "{\"agent\":\"codex\",\"native_id\":\"cdx-1\"}"); CHECK(ok(r) && aj_num(r, "messages", 0) == 2); aj_free(r);
         r = call(&CLI, "sessions.import", "{\"agent\":\"claude\",\"native_id\":\"../../etc\"}"); CHECK_STR(errcode(r), "not_found"); aj_free(r);
+        { char f4[700]; snprintf(f4, sizeof f4, "%s/.claude/projects/-p/33333333-flag.jsonl", fh); FILE *o4 = fopen(f4, "w"); /* an id that would read as a flag */
+          if (o4) { fprintf(o4, "{\"type\":\"user\",\"message\":{\"content\":\"x\"},\"cwd\":\"%s\",\"sessionId\":\"--dangerously-skip-permissions\"}\n", proj); fclose(o4); }
+          r = call(&CLI, "sessions.import", "{\"agent\":\"claude\",\"native_id\":\"--dangerously-skip-permissions\"}"); CHECK_STR(errcode(r), "not_found"); aj_free(r);
+          r = call(&CLI, "sessions.discover", "{}"); CHECK(aj_get(r, "sessions")->len == 3); aj_free(r); unlink(f4); }
+        { aa_caller mob = { "mobile", "remote", NULL, "phone", "" }; r = call(&mob, "sessions.discover", "{}"); CHECK_STR(errcode(r), "permission_denied"); aj_free(r); }
         snprintf(c2, sizeof c2, "cksum '%s' '%s' '%s' | cmp -s - '%s/sum'", f1, f2, f3, fh); CHECK(system(c2) == 0); /* sources untouched */
         r = call(&CLI, "settings.revert", "{\"layer\":\"user\",\"key\":\"discovery.external\"}"); aj_free(r);
         unsetenv("CLAUDE_CONFIG_DIR"); unsetenv("CODEX_HOME");
+    }
+    { /* F055 ports: two servers asking for one port get two ports or an explanation; outside programs are left alone */
+        aj *r = call(&CLI, "ports.claim", "{\"name\":\"web\"}"); CHECK(ok(r)); int p1 = (int)aj_num(r, "port", 0); aj_free(r);
+        CHECK(p1 >= 41000 && p1 <= 41999);
+        char qq[300]; snprintf(qq, sizeof qq, "{\"name\":\"api\",\"port\":%d}", p1);
+        r = call(&CLI, "ports.claim", qq); CHECK(ok(r) && (int)aj_num(r, "port", 0) != p1 && strstr(aj_str(r, "note", ""), "held by")); int p2 = (int)aj_num(r, "port", 0); aj_free(r);
+        snprintf(qq, sizeof qq, "{\"name\":\"api2\",\"port\":%d,\"exact\":true}", p1);
+        r = call(&CLI, "ports.claim", qq); CHECK(!ok(r) && !strcmp(errcode(r), "conflict") && strstr(aj_str(aj_get(r, "error"), "message", ""), "held by web")); aj_free(r);
+        /* a port some other program listens on */
+        int ls = socket(AF_INET, SOCK_STREAM, 0); struct sockaddr_in sa; memset(&sa, 0, sizeof sa); sa.sin_family = AF_INET; sa.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        CHECK(ls >= 0 && bind(ls, (struct sockaddr *)&sa, sizeof sa) == 0 && listen(ls, 1) == 0);
+        socklen_t sl = sizeof sa; getsockname(ls, (struct sockaddr *)&sa, &sl); int outside = ntohs(sa.sin_port);
+        snprintf(qq, sizeof qq, "{\"name\":\"x\",\"port\":%d,\"exact\":true}", outside);
+        r = call(&CLI, "ports.claim", qq); CHECK(!ok(r) && strstr(aj_str(aj_get(r, "error"), "message", ""), "did not start")); aj_free(r);
+        snprintf(qq, sizeof qq, "{\"name\":\"x\",\"port\":%d}", outside);
+        r = call(&CLI, "ports.claim", qq); CHECK(ok(r) && (int)aj_num(r, "port", 0) != outside); int p3 = (int)aj_num(r, "port", 0); aj_free(r);
+        { int cfd = socket(AF_INET, SOCK_STREAM, 0); CHECK(cfd >= 0 && connect(cfd, (struct sockaddr *)&sa, sizeof sa) == 0); if (cfd >= 0) close(cfd); } /* untouched */
+        close(ls);
+        r = call(&CLI, "ports.list", "{}"); CHECK(aj_get(r, "ports")->len >= 3); aj_free(r);
+        { aa_caller ag = { "agent", "agent", "s_x", "local-user", "" }; r = call(&ag, "ports.list", "{}"); CHECK(ok(r) && aj_get(r, "ports")->len == 0); aj_free(r); }
+        int ps[3] = { p1, p2, p3 };
+        for (int i = 0; i < 3; i++) { snprintf(qq, sizeof qq, "{\"port\":%d}", ps[i]); r = call(&CLI, "ports.release", qq); CHECK(ok(r)); aj_free(r); }
+        r = call(&CLI, "ports.list", "{}"); CHECK(aj_get(r, "ports")->len == 0); aj_free(r);
     }
     { /* F018 models: aliases, enabled list, project default; remove during a run keeps identity, next request needs a replacement */
         char qq[1400], S[48], T[48];
@@ -848,9 +879,10 @@ int main(void) {
         r = call(&CLI, "project.trust", qq); CHECK(ok(r)); aj_free(r);
         /* run (long) and setup side by side: cancelling one leaves the other */
         snprintf(qq, sizeof qq, "{\"project_id\":\"%s\",\"script\":\"run\"}", pid);
-        r = call(&CLI, "project.script", qq); char jr[40]; snprintf(jr, sizeof jr, "%s", aj_str(aj_get(r, "job"), "job_id", "")); aj_free(r);
+        r = call(&CLI, "project.script", qq); char jr[40]; snprintf(jr, sizeof jr, "%s", aj_str(aj_get(r, "job"), "job_id", "")); int jp1 = (int)aj_num(aj_get(r, "job"), "port", 0); aj_free(r);
         snprintf(qq, sizeof qq, "{\"project_id\":\"%s\",\"script\":\"setup\"}", pid);
-        r = call(&CLI, "project.script", qq); snprintf(jid, sizeof jid, "%s", aj_str(aj_get(r, "job"), "job_id", "")); aj_free(r);
+        r = call(&CLI, "project.script", qq); snprintf(jid, sizeof jid, "%s", aj_str(aj_get(r, "job"), "job_id", "")); int jp2 = (int)aj_num(aj_get(r, "job"), "port", 0); aj_free(r);
+        CHECK(jp1 >= 41000 && jp2 >= 41000 && (jp2 >= jp1 + 10 || jp1 >= jp2 + 10)); /* F055: separate 10-port blocks */
         snprintf(qq, sizeof qq, "{\"action\":\"cancel\",\"job_id\":\"%s\"}", jr);
         r = call(&CLI, "project.script", qq); CHECK_STR(aj_str(aj_get(r, "job"), "state", ""), "cancelled"); aj_free(r);
         JOB_WAIT(jid, jst); CHECK_STR(jst, "succeeded");

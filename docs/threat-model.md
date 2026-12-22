@@ -98,3 +98,7 @@ MCP clients; event sources (HMAC-signed webhooks); scheduled and routed runs.
   files and only text parts. Import locates the file through its own scan by agent and id, never a
   path from the caller, and never writes to the source. Imported text is shown in aer and may contain
   anything the person typed there before.
+- **Ports and stopping processes (F055).** aer signals a process group only while its leader is
+  aer's own unreaped child (running or a zombie, checked with `waitid(WNOWAIT)`); once reaped, the pid
+  may belong to anyone and is never signalled. Ports bound by other programs are reported, never
+  freed by killing. Port probes bind briefly to wildcard/loopback and close at once; nothing listens.

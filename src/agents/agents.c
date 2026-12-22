@@ -144,6 +144,11 @@ void aa_strv_free(aa_strv *s) { for (size_t i = 0; i < s->n; i++) free(s->v[i]);
 
 int aa_build_argv(const aa_profile *p, const char *exe, const aa_start *st, aa_strv *a, const char **why) {
     *why = NULL;
+    if (st->resume_id) { /* a native id may come from another tool's files: never let it read as a flag */
+        const char *r = st->resume_id; bool okid = *r && *r != '-' && strlen(r) <= 128;
+        for (; okid && *r; r++) if (!(((*r | 32) >= 'a' && (*r | 32) <= 'z') || (*r >= '0' && *r <= '9') || *r == '-' || *r == '_' || *r == '.')) okid = false;
+        if (!okid) { *why = "the session id to resume is not a valid id"; return -1; }
+    }
     aa_strv_push(a, exe);
     switch (p->proto) {
     case AP_FIXTURE:

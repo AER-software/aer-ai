@@ -110,17 +110,24 @@ int aa_proc_wait(aa_proc *p, int timeout_ms) {
     }
     return 0;
 }
+/* exited but not reaped: the zombie keeps its pid, and so its process group id, from being reused */
+static bool zombie(const aa_proc *p) {
+    siginfo_t si; memset(&si, 0, sizeof si);
+    return waitid(P_PID, (id_t)p->pid, &si, WEXITED | WNOHANG | WNOWAIT) == 0 && si.si_pid == p->pid;
+}
+static int wait_zombie(const aa_proc *p, int timeout_ms) {
+    int64_t end = aa_mono_ms() + timeout_ms;
+    while (!zombie(p)) { if (aa_mono_ms() >= end) return 1; struct timespec ts = { 0, 2 * 1000 * 1000 }; nanosleep(&ts, NULL); }
+    return 0;
+}
 int aa_proc_stop(aa_proc *p, int grace_ms, int kill_ms) {
-    if (aa_proc_poll_exit(p)) return 0;
-    /* signal the group; the pid is our unreaped child, so it (and its pgid) cannot be reused */
-    killpg(p->pid, SIGINT);
-    if (!aa_proc_wait(p, grace_ms)) goto reap_group;
-    killpg(p->pid, SIGTERM);
-    if (!aa_proc_wait(p, kill_ms)) goto reap_group;
-    killpg(p->pid, SIGKILL);
-    if (aa_proc_wait(p, 1000)) return -1;
-reap_group:
-    killpg(p->pid, SIGKILL); /* stragglers that left the leader behind; ESRCH if none */
+    if (p->exited || p->pid <= 0) return 0; /* reaped: its pid may belong to someone else now, never signal it */
+    /* every signal goes while the leader is unreaped (running or a zombie), so the group id is still ours */
+    int sigs[3] = { SIGINT, SIGTERM, SIGKILL }, waits[3] = { grace_ms, kill_ms, 1000 };
+    for (int i = 0; i < 3; i++) { if (zombie(p)) break; killpg(p->pid, sigs[i]); if (!wait_zombie(p, waits[i])) break; }
+    if (!zombie(p)) return -1;
+    killpg(p->pid, SIGKILL); /* stragglers that outlived the leader */
+    aa_proc_poll_exit(p);
     return 0;
 }
 void aa_proc_close_fds(aa_proc *p) {

@@ -146,7 +146,7 @@ CMD(c_project_import) {
     jw_key(w, "environment"); jw_arr(w); /* the variables each script gets; predecessor names stay set as aliases */
     static const char *const envmap[][2] = { { "CONDUCTOR_ROOT_PATH", "AER_ROOT_PATH" }, { "CONDUCTOR_WORKSPACE_PATH", "AER_WORKSPACE_PATH" }, { "CONDUCTOR_WORKSPACE_NAME", "AER_WORKSPACE_NAME" },
         { "ORCA_ROOT_PATH", "AER_ROOT_PATH" }, { "ORCA_WORKTREE_PATH", "AER_WORKSPACE_PATH" }, { "ORCA_WORKSPACE_NAME", "AER_WORKSPACE_NAME" },
-        { "SUPERSET_ROOT_PATH", "AER_ROOT_PATH" }, { "SUPERSET_WORKSPACE_NAME", "AER_WORKSPACE_NAME" }, { "CONDUCTOR_PORT", "" } };
+        { "SUPERSET_ROOT_PATH", "AER_ROOT_PATH" }, { "SUPERSET_WORKSPACE_NAME", "AER_WORKSPACE_NAME" }, { "CONDUCTOR_PORT", "AER_PORT" } };
     for (size_t i = 0; i < sizeof envmap / sizeof *envmap; i++) { jw_obj(w); jw_kstr(w, "from", envmap[i][0]); if (*envmap[i][1]) jw_kstr(w, "to", envmap[i][1]); else jw_kstr(w, "note", "not set: aer ai does not reserve ports"); jw_end_obj(w); }
     jw_end_arr(w);
     jw_kstr(w, "config_hash", hash); jw_kbool(w, "dry_run", dry); jw_kbool(w, "trusted", false);
@@ -176,7 +176,7 @@ CMD(c_project_trust) {
 
 /* ---------------- jobs ---------------- */
 #define MAX_JOBS 32
-typedef struct { char id[24], pid_proj[48], sid[48], script[24]; aa_proc proc; bool used, running, cancelled; int fd; int64_t start, end; int code; size_t logged; } job_t;
+typedef struct { char id[24], pid_proj[48], sid[48], script[24]; aa_proc proc; bool used, running, cancelled; int fd; int64_t start, end; int code, port; size_t logged; } job_t;
 static job_t g_j[MAX_JOBS];
 static aa_host *g_jh;
 static unsigned g_seq;
@@ -195,6 +195,7 @@ static void job_reap(job_t *j) {
     job_drain(j); aa_proc_close_fds(&j->proc);
     if (j->fd >= 0) { close(j->fd); j->fd = -1; }
     j->running = false; j->code = aa_proc_exit_code(&j->proc); j->end = aa_mono_ms();
+    char ow[40]; snprintf(ow, sizeof ow, "job:%s", j->id); cmd_port_release(ow); j->port = 0;
 }
 void cmd_jobs_tick(aa_host *h) {
     if (g_jh != h) { for (int i = 0; i < MAX_JOBS; i++) if (g_j[i].used && g_j[i].running) { aa_proc_stop(&g_j[i].proc, 100, 100); aa_proc_close_fds(&g_j[i].proc); if (g_j[i].fd >= 0) close(g_j[i].fd); } memset(g_j, 0, sizeof g_j); g_jh = h; }
@@ -212,6 +213,7 @@ static bool env_name_ok(const char *k) {
 static void write_job(aa_jw *w, const job_t *j) {
     jw_obj(w); jw_kstr(w, "job_id", j->id); jw_kstr(w, "script", j->script); jw_kstr(w, "project_id", j->pid_proj);
     if (*j->sid) jw_kstr(w, "session_id", j->sid);
+    if (j->running && j->port > 0) { jw_kint(w, "port", j->port); jw_kint(w, "port_count", 10); }
     jw_kstr(w, "state", j->running ? "running" : j->cancelled ? "cancelled" : j->code == 0 ? "succeeded" : "failed");
     if (!j->running) { jw_kint(w, "exit_code", j->code); jw_kint(w, "duration_ms", j->end - j->start); }
     if (!j->running && j->code != 0) { jw_key(w, "offer"); jw_arr(w); jw_str(w, "log"); jw_str(w, "retry"); if (strcmp(j->script, "archive")) jw_str(w, "rollback"); jw_end_arr(w); }
@@ -288,9 +290,12 @@ CMD(c_project_script) {
     const char **env = calloc(ne + nce + 16, sizeof *env);
     char (*kv)[PATH_MAX + 40] = calloc(16 + nce, sizeof *kv);
     if (!env || !kv) { free(env); free(kv); FAIL(E_INTERNAL, "out of memory"); }
+    { char ow[40]; snprintf(ow, sizeof ow, "job:%s", j->id); /* 10 consecutive ports, as Conductor gives CONDUCTOR_PORT */
+      j->port = cmd_port_claim(h, ow, script, sid, 0, 10, false, err);
+      if (j->port < 0) { free(env); free(kv); memset(j, 0, sizeof *j); return E_UNAVAILABLE; } }
     size_t k = 0, nk = 0;
     for (char **x = environ; *x; x++) {
-        if (!strncmp(*x, "AER_", 4) || !strncmp(*x, "CONDUCTOR_", 10) || !strncmp(*x, "ORCA_", 5) || !strncmp(*x, "SUPERSET_", 9)) continue;
+        if (!strncmp(*x, "PORT=", 5) || !strncmp(*x, "AER_", 4) || !strncmp(*x, "CONDUCTOR_", 10) || !strncmp(*x, "ORCA_", 5) || !strncmp(*x, "SUPERSET_", 9)) continue;
         bool over = false;
         for (const aj *e = nce ? cenv->child : NULL; e; e = e->next) { size_t L = strlen(e->key); if (!strncmp(*x, e->key, L) && (*x)[L] == '=') over = true; }
         if (!over) env[k++] = *x;
@@ -302,6 +307,8 @@ CMD(c_project_script) {
     for (int i = 0; wsv[i]; i++) { snprintf(kv[nk], sizeof kv[nk], "%s=%s", wsv[i], wsr); env[k++] = kv[nk++]; }
     for (int i = 0; namev[i]; i++) { snprintf(kv[nk], sizeof kv[nk], "%s=%s", namev[i], base); env[k++] = kv[nk++]; }
     for (const aj *e = nce ? cenv->child : NULL; e; e = e->next) if (e->t == AJ_STR && env_name_ok(e->key)) { snprintf(kv[nk], sizeof kv[nk], "%s=%s", e->key, e->s); env[k++] = kv[nk++]; }
+    static const char *const portv[] = { "AER_PORT", "CONDUCTOR_PORT", "PORT", NULL }; /* the config's own PORT wins */
+    for (int i = 0; portv[i]; i++) if (i < 2 || !(nce && aj_get(cenv, "PORT"))) { snprintf(kv[nk], sizeof kv[nk], "%s=%d", portv[i], j->port); env[k++] = kv[nk++]; }
     env[k] = NULL;
     char logdir[PATH_MAX]; snprintf(logdir, sizeof logdir, "%s/jobs", aa_host_dir(h)); mkdir(logdir, 0700);
     char lp[PATH_MAX]; job_log_path(h, j->id, lp, sizeof lp);
@@ -311,7 +318,7 @@ CMD(c_project_script) {
     aa_spawn_opts o = { .argv = argv, .env = env, .cwd = cwd, .merge_stderr = true };
     int rr = aa_proc_spawn(&j->proc, &o);
     aa_buf_free(&sc); free(env); free(kv);
-    if (rr) { if (j->fd >= 0) close(j->fd); memset(j, 0, sizeof *j); FAIL(E_UNAVAILABLE, "could not start the script: %s", strerror(-rr)); }
+    if (rr) { if (j->fd >= 0) close(j->fd); { char ow[40]; snprintf(ow, sizeof ow, "job:%s", j->id); cmd_port_release(ow); } memset(j, 0, sizeof *j); FAIL(E_UNAVAILABLE, "could not start the script: %s", strerror(-rr)); }
     if (j->proc.in >= 0) { close(j->proc.in); j->proc.in = -1; }
     aa_set_nonblock(j->proc.out);
     j->used = j->running = true; j->start = aa_mono_ms();

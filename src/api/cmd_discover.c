@@ -14,6 +14,15 @@
 #define BUSY_MS 15000
 typedef struct { char path[PATH_MAX]; char agent[8]; char id[96]; char cwd[PATH_MAX]; char title[160]; int64_t mtime_ms; bool busy; } ext_t;
 
+static bool local_person(const aa_caller *c) { return c && !c->session_id && c->kind && (!strcmp(c->kind, "cli") || !strcmp(c->kind, "ui") || !strcmp(c->kind, "sdk")); }
+/* the id must look like an id and match the file it came from (Claude: <id>.jsonl; Codex: rollout-...-<id>.jsonl) */
+static bool id_ok(const ext_t *e) {
+    const char *r = e->id; if (!*r || *r == '-' || strlen(r) > 96) return false;
+    for (; *r; r++) if (!(((*r | 32) >= 'a' && (*r | 32) <= 'z') || (*r >= '0' && *r <= '9') || *r == '-' || *r == '_')) return false;
+    const char *b = strrchr(e->path, '/'); b = b ? b + 1 : e->path;
+    size_t L = strlen(b), I = strlen(e->id); if (L < 6 + I) return false;
+    return !strncmp(b + L - 6 - I, e->id, I) && (L == 6 + I || b[L - 7 - I] == '-');
+}
 static bool enabled(aa_host *h) { char v[8]; cmd_setting(h, NULL, "discovery.external", v, sizeof v); return !strcmp(v, "true"); }
 static void base_dir(const char *env, const char *dflt, char *out, size_t n) {
     const char *e = getenv(env), *home = getenv("HOME");
@@ -98,7 +107,7 @@ static size_t scan(ext_t **v) {
     if (*b) { snprintf(d, sizeof d, "%s/projects", b); walk_jsonl(d, 1, "claude", NULL, v, &n, &cap); }
     base_dir("CODEX_HOME", ".codex", b, sizeof b);
     if (*b) { snprintf(d, sizeof d, "%s/sessions", b); walk_jsonl(d, 3, "codex", "rollout-", v, &n, &cap); }
-    for (size_t i = 0; i < n; i++) probe(&(*v)[i]);
+    for (size_t i = 0; i < n; i++) { probe(&(*v)[i]); if (!id_ok(&(*v)[i])) (*v)[i].id[0] = 0; } /* no usable id: not listed */
     return n;
 }
 static const char *imported_as(aa_host *h, const char *agent, const char *id) {
@@ -108,7 +117,7 @@ static const char *imported_as(aa_host *h, const char *agent, const char *id) {
 }
 
 CMD(c_sessions_discover) {
-    if (c && c->session_id) FAIL(E_DENIED, "discovery is for people");
+    if (!local_person(c)) FAIL(E_DENIED, "discovery is for a person at this computer");
     if (!enabled(h)) { jw_kbool(w, "enabled", false); jw_key(w, "sessions"); jw_arr(w); jw_end_arr(w); jw_kstr(w, "note", "Discovery is off (setting discovery.external); nothing was scanned."); return 0; }
     ext_t *v = NULL; size_t n = scan(&v);
     int limit = AJ_INT(int, a, "limit", 200); if (limit < 1) limit = 1; if (limit > MAX_FILES) limit = MAX_FILES;
@@ -129,7 +138,7 @@ CMD(c_sessions_discover) {
 }
 
 CMD(c_sessions_import) {
-    if (c && c->session_id) FAIL(E_DENIED, "importing is for people");
+    if (!local_person(c)) FAIL(E_DENIED, "importing is for a person at this computer");
     if (!enabled(h)) FAIL(E_DENIED, "discovery is off (setting discovery.external)");
     const char *agent = sarg(a, "agent"), *id = sarg(a, "native_id");
     if (!agent || !id || (strcmp(agent, "claude") && strcmp(agent, "codex"))) FAIL(E_INVALID, "agent (claude or codex) and native_id are required");
