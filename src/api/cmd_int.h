@@ -3,6 +3,7 @@
 #define AA_CMD_INT_H
 #include "api/cmd.h"
 #include "git/git.h"
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -55,6 +56,8 @@ CMD(c_accounts_add); CMD(c_accounts_login); CMD(c_accounts_list); CMD(c_accounts
 int cmd_account_check(aa_host *h, const char *agent, const char *name, aa_buf *err);
 CMD(c_hosts_set_wake); CMD(c_hosts_wake); CMD(c_hosts_shutdown);
 CMD(c_files_list); CMD(c_files_read); CMD(c_files_write); CMD(c_files_replace); CMD(c_files_create); CMD(c_files_rename); CMD(c_files_trash); CMD(c_files_restore); CMD(c_files_search); CMD(c_files_quick_open);
+CMD(c_diff_view);
+bool cmd_fd_path(int fd, char out[PATH_MAX]); /* where an open descriptor really points */
 CMD(c_coord_start); CMD(c_coord_status);
 CMD(c_session_steps); CMD(c_session_step);
 CMD(c_bots_save); CMD(c_bots_list); CMD(c_bots_memory_propose); CMD(c_bots_memory_apply); CMD(c_bots_run); CMD(c_bots_export); CMD(c_bots_import); CMD(c_sources_disconnect);

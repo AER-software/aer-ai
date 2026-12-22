@@ -6,11 +6,14 @@
  * outside, nothing is written and a three-way merge (git merge-file) is offered instead. */
 #define _XOPEN_SOURCE 700
 #include "cmd_int.h"
+#include "platform/digest.h"
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <fnmatch.h>
 #include <limits.h>
+#include <stdio.h>
+#include <strings.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -22,14 +25,27 @@ typedef struct { char root[PATH_MAX]; } froot;
 static int get_root(aa_host *h, const aa_caller *c, const aj *a, bool write, froot *fr, aa_buf *err) {
     const char *sid = sarg(a, "session_id"); aj *s = sid ? obj_get(h, AC_COLL_SESSIONS, sid) : NULL;
     if (!s || !cmd_visible(h, c, s)) { aa_buf_puts(err, "session not found"); return E_NOT_FOUND; }
-    if (write && c && c->session_id && strcmp(c->session_id, sid)) { aa_buf_puts(err, "an agent changes files only in its own session's folder"); return E_DENIED; }
+    if (c && c->session_id && strcmp(c->session_id, sid)) { aa_buf_printf(err, "an agent %s files only in its own session's folder", write ? "changes" : "reads"); return E_DENIED; }
     if (!realpath(aj_str(s, "worktree", aj_str(s, "cwd", ".")), fr->root)) { aa_buf_puts(err, "the session's folder is not available"); return E_UNAVAILABLE; }
     return 0;
 }
 static bool inside(const char *p, const char *root) { size_t L = strlen(root); return !strncmp(p, root, L) && (p[L] == '/' || !p[L]); }
+/* any ".git" component (any case): the repository's own data is never a file here */
+static bool has_git(const char *p) {
+    for (; *p; ) { while (*p == '/') p++; const char *e = strchr(p, '/'); size_t n = e ? (size_t)(e - p) : strlen(p); if (n == 4 && !strncasecmp(p, ".git", 4)) return true; p += n; }
+    return false;
+}
+/* moves without ever replacing what is at `to` */
+static int rename_noreplace(const char *from, const char *to) {
+#if defined(__APPLE__)
+    return renamex_np(from, to, RENAME_EXCL);
+#else
+    return renameat2(AT_FDCWD, from, AT_FDCWD, to, RENAME_NOREPLACE);
+#endif
+}
 static bool rel_ok(const char *rel) {
     if (!rel || rel[0] == '/' || strlen(rel) > 1024) return false;
-    for (const char *p = rel; *p; ) { const char *e = strchr(p, '/'); size_t n = e ? (size_t)(e - p) : strlen(p); if ((n == 2 && !strncmp(p, "..", 2)) || (n == 4 && !strncmp(p, ".git", 4))) return false; p += n + (e ? 1 : 0); }
+    for (const char *p = rel; *p; ) { const char *e = strchr(p, '/'); size_t n = e ? (size_t)(e - p) : strlen(p); if ((n == 2 && !strncmp(p, "..", 2)) || (n == 4 && !strncasecmp(p, ".git", 4))) return false; p += n + (e ? 1 : 0); }
     return true;
 }
 /* existing path inside root (symlinks resolved); "" rel is the root */
@@ -37,7 +53,8 @@ static int resolve(const froot *fr, const char *rel, char out[PATH_MAX]) {
     if (!rel) rel = "";
     if (*rel && !rel_ok(rel)) return -1;
     char want[PATH_MAX]; snprintf(want, sizeof want, "%s%s%s", fr->root, *rel ? "/" : "", rel);
-    return realpath(want, out) && inside(out, fr->root) ? 0 : -1;
+    if (!realpath(want, out) || !inside(out, fr->root)) return -1;
+    return has_git(out + strlen(fr->root)) ? -1 : 0; /* links into .git are refused as well */
 }
 /* a new path: its parent must exist inside root; the name itself must not exist */
 static int resolve_new(const froot *fr, const char *rel, char out[PATH_MAX]) {
@@ -110,12 +127,22 @@ CMD(c_files_read) {
     free(buf);
     return 0;
 }
-static int write_atomic(const char *real, const void *p, size_t n, mode_t mode) {
-    char tmp[PATH_MAX]; snprintf(tmp, sizeof tmp, "%s.aer-XXXXXX", real);
-    int fd = mkstemp(tmp); if (fd < 0) return -1;
+/* replaces the file at `real` through its folder's descriptor, checked to be inside root; the
+ * target must still be a regular file at version `ver` right before the swap */
+static int write_atomic(const froot *fr, const char *real, const char *ver, const void *p, size_t n, mode_t mode) {
+    char dir[PATH_MAX]; snprintf(dir, sizeof dir, "%s", real); char *sl = strrchr(dir, '/'); if (!sl) return -1; *sl = 0; const char *base = sl + 1;
+    int dfd = open(dir, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC); if (dfd < 0) return -1;
+    char at[PATH_MAX]; if (!cmd_fd_path(dfd, at) || !inside(at, fr->root) || has_git(at + strlen(fr->root))) { close(dfd); return -1; }
+    char tmp[64]; int fd = -1;
+    for (int i = 0; i < 16 && fd < 0; i++) { unsigned char rb[6]; aa_random(rb, sizeof rb); snprintf(tmp, sizeof tmp, ".aer-%02x%02x%02x%02x%02x%02x", rb[0], rb[1], rb[2], rb[3], rb[4], rb[5]);
+        fd = openat(dfd, tmp, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600); }
+    if (fd < 0) { close(dfd); return -1; }
     bool ok = (n == 0 || write(fd, p, n) == (ssize_t)n) && fsync(fd) == 0; fchmod(fd, mode & 07777); close(fd);
-    if (!ok || rename(tmp, real)) { unlink(tmp); return -1; }
-    return 0;
+    struct stat st; char now[96] = "";
+    if (ok && (fstatat(dfd, base, &st, AT_SYMLINK_NOFOLLOW) || !S_ISREG(st.st_mode))) ok = false;
+    if (ok && ver) { version_of(&st, now); if (strcmp(now, ver)) ok = false; }
+    if (!ok || renameat(dfd, tmp, dfd, base)) { unlinkat(dfd, tmp, 0); close(dfd); return -1; }
+    close(dfd); return 0;
 }
 /* the file changed since base_version: offer git merge-file of (current, base, mine) */
 static void offer_merge(const froot *fr, const char *cur_real, const char *base, const char *mine, aa_jw *w) {
@@ -148,7 +175,7 @@ CMD(c_files_write) {
         if (sarg(a, "base_text")) offer_merge(&fr, real, sarg(a, "base_text"), text, w);
         return 0;
     }
-    if (write_atomic(real, text, strlen(text), st.st_mode)) FAIL(E_INTERNAL, "could not write %s", rel);
+    if (write_atomic(&fr, real, ver, text, strlen(text), st.st_mode)) FAIL(E_CONFLICT, "could not write %s (it changed or moved while saving); read it again", rel);
     struct stat st2; stat(real, &st2); version_of(&st2, ver);
     jw_kbool(w, "written", true); jw_kstr(w, "version", ver);
     return 0;
@@ -166,7 +193,7 @@ CMD(c_files_replace) {
     size_t fl = strlen(find), wl = strlen(with); aa_buf o = {0}; int n = 0; size_t i = 0, last = 0;
     while (i + fl <= b.n) { if (!memcmp(b.p + i, find, fl)) { aa_buf_put(&o, b.p + last, i - last); aa_buf_put(&o, with, wl); i += fl; last = i; n++; } else i++; }
     aa_buf_put(&o, b.p ? b.p + last : "", b.n - last);
-    int wr = n ? write_atomic(real, o.p ? o.p : "", o.n, st.st_mode) : 0; aa_buf_free(&b); aa_buf_free(&o);
+    int wr = n ? write_atomic(&fr, real, ver, o.p ? o.p : "", o.n, st.st_mode) : 0; aa_buf_free(&b); aa_buf_free(&o);
     if (wr) FAIL(E_INTERNAL, "could not write %s", rel);
     struct stat st2; stat(real, &st2); version_of(&st2, ver);
     jw_kint(w, "replaced", n); jw_kbool(w, "written", n > 0); jw_kstr(w, "version", ver);
@@ -195,7 +222,8 @@ CMD(c_files_rename) {
     if (rr == -2) FAIL(E_CONFLICT, "%s already exists; nothing was overwritten", sarg(a, "to"));
     if (rr) FAIL(E_INVALID, "to must be a new name inside an existing folder of the session");
     if (inside(to, from)) FAIL(E_INVALID, "a folder cannot move into itself");
-    if (rename(from, to)) FAIL(E_INTERNAL, "could not move: %s", strerror(errno));
+    if (has_git(from + strlen(fr.root))) FAIL(E_DENIED, "the repository's .git is not moved here");
+    if (rename_noreplace(from, to)) FAIL(errno == EEXIST ? E_CONFLICT : E_INTERNAL, "could not move: %s", strerror(errno));
     jw_kbool(w, "moved", true);
     return 0;
 }
@@ -205,7 +233,7 @@ CMD(c_files_trash) {
     if (!rel || !*rel || !rel_ok(rel)) FAIL(E_INVALID, "path is required");
     { char par[PATH_MAX]; snprintf(par, sizeof par, "%s", rel); char *sl = strrchr(par, '/'); const char *nm = sl ? sl + 1 : par; if (sl) *sl = 0;
       char rp[PATH_MAX]; if (resolve(&fr, sl ? par : "", rp)) FAIL(E_NOT_FOUND, "no %s here", rel); snprintf(from, sizeof from, "%s/%s", rp, nm);
-      struct stat st; if (lstat(from, &st)) FAIL(E_NOT_FOUND, "no %s here", rel); }
+      struct stat st; if (lstat(from, &st) || has_git(from + strlen(fr.root))) FAIL(E_NOT_FOUND, "no %s here", rel); }
     char id[48]; aa_host_new_id(h, "tr", id);
     char t[PATH_MAX]; snprintf(t, sizeof t, "%s/trash", aa_host_dir(h)); mkdir(t, 0700); snprintf(t, sizeof t, "%s/trash/%s", aa_host_dir(h), id); mkdir(t, 0700);
     const char *base = strrchr(from, '/') + 1; char dest[PATH_MAX]; snprintf(dest, sizeof dest, "%s/%s", t, base);
@@ -220,9 +248,11 @@ CMD(c_files_restore) {
     char k[80]; snprintf(k, sizeof k, "trash:%s", sarg(a, "trash_id") ? sarg(a, "trash_id") : ""); const aj *x = obj_get(h, AC_COLL_SETTINGS, k);
     if (!x || strcmp(aj_str(x, "session", ""), sarg(a, "session_id"))) FAIL(E_NOT_FOUND, "nothing in the trash with that id");
     char from[PATH_MAX], at[PATH_MAX]; snprintf(from, sizeof from, "%s", aj_str(x, "from", "")); snprintf(at, sizeof at, "%s", aj_str(x, "at", ""));
-    if (!inside(from, fr.root)) FAIL(E_DENIED, "it came from outside this session's folder");
-    struct stat st; if (!lstat(from, &st)) FAIL(E_CONFLICT, "something new is at %s; move it first", from + strlen(fr.root) + 1);
-    if (rename(at, from)) FAIL(E_INTERNAL, "could not restore: %s", strerror(errno));
+    { /* the folder it goes back into must still be a real folder inside this session's folder */
+        char par[PATH_MAX], rp[PATH_MAX]; snprintf(par, sizeof par, "%s", from); char *ps = strrchr(par, '/'); if (!ps) FAIL(E_DENIED, "bad trash entry"); *ps = 0;
+        if (!realpath(par, rp) || strcmp(rp, par) || !inside(rp, fr.root) || has_git(rp + strlen(fr.root))) FAIL(E_DENIED, "the folder it came from is gone or now points elsewhere; nothing was restored");
+    }
+    if (rename_noreplace(at, from)) FAIL(errno == EEXIST ? E_CONFLICT : E_INTERNAL, "could not restore: %s", errno == EEXIST ? "something new is there; move it first" : strerror(errno));
     char *sl = strrchr(at, '/'); if (sl) { *sl = 0; rmdir(at); }
     aa_host_del(h, AC_COLL_SETTINGS, k); jw_kbool(w, "restored", true);
     return 0;

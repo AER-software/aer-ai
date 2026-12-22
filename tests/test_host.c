@@ -563,6 +563,37 @@ int main(void) {
         r = call(&CLI, "hosts.details", qq); CHECK_STR(errcode(r), "not_found"); aj_free(r);
         unsetenv("AER_AI_SSH_KEYSCAN");
     }
+    { /* F059 diff view: ordered hunks, whitespace toggle, split rows, context; anchors current/moved/stale after edits */
+        char dd[700], c2[1200], qq[1600], DS[48];
+        snprintf(dd, sizeof dd, "%s/d59", root);
+        snprintf(c2, sizeof c2, "mkdir -p '%s' && cd '%s' && git init -q -b main && for i in $(seq 1 40); do echo \"row $i\"; done > f.txt && git add . && git -c user.email=t@t -c user.name=t commit -qm a && "
+            "sed -i.bak -e 's/^row 20$/ROW 20/' -e 's/^row 30$/row 30 /' f.txt && rm f.txt.bak && echo new > n.txt", dd, dd); CHECK(system(c2) == 0);
+        snprintf(qq, sizeof qq, "{\"cwd\":\"%s\",\"agent\":\"fixture\",\"title\":\"dv\",\"worktree\":false}", dd); open_sess(qq, DS);
+        snprintf(qq, sizeof qq, "{\"session_id\":\"%s\"}", DS);
+        aj *r = call(&CLI, "diff.view", qq); CHECK(ok(r) && aj_get(r, "files")->len == 2);
+        const aj *f0 = aj_at(aj_get(r, "files"), 0), *f1 = aj_at(aj_get(r, "files"), 1);
+        CHECK(!strcmp(aj_str(f0, "path", ""), "f.txt") && aj_get(f0, "hunks")->len == 2 && !strcmp(aj_str(f1, "path", ""), "n.txt") && !strcmp(aj_str(f1, "status", ""), "added"));
+        const aj *h0 = aj_at(aj_get(f0, "hunks"), 0); char HID[32]; snprintf(HID, sizeof HID, "%s", aj_str(h0, "id", "")); long ns = (long)aj_num(h0, "new_start", 0);
+        { bool seen = false; for (const aj *x = aj_get(h0, "lines")->child; x; x = x->next) if (!strcmp(aj_str(x, "t", ""), "+") && !strcmp(aj_str(x, "text", ""), "ROW 20") && aj_num(x, "new", 0) == 20) seen = true;
+          CHECK(seen); }
+        aj_free(r);
+        snprintf(qq, sizeof qq, "{\"session_id\":\"%s\",\"path\":\"f.txt\",\"ignore_whitespace\":true}", DS); r = call(&CLI, "diff.view", qq); CHECK(ok(r) && aj_get(aj_at(aj_get(r, "files"), 0), "hunks")->len == 1); aj_free(r);
+        snprintf(qq, sizeof qq, "{\"session_id\":\"%s\",\"path\":\"f.txt\",\"context\":10}", DS); r = call(&CLI, "diff.view", qq); CHECK(ok(r) && aj_get(aj_at(aj_get(r, "files"), 0), "hunks")->len == 1); aj_free(r);
+        snprintf(qq, sizeof qq, "{\"session_id\":\"%s\",\"path\":\"f.txt\",\"layout\":\"split\"}", DS); r = call(&CLI, "diff.view", qq); CHECK(ok(r));
+        { bool pair = false; const aj *rows = aj_get(aj_at(aj_get(aj_at(aj_get(r, "files"), 0), "hunks"), 0), "rows");
+          for (const aj *x = rows ? rows->child : NULL; x; x = x->next) if (!strcmp(aj_str(aj_get(x, "left"), "text", ""), "row 20") && !strcmp(aj_str(aj_get(x, "right"), "text", ""), "ROW 20")) pair = true;
+          CHECK(pair); }
+        aj_free(r);
+#define ANCH() snprintf(qq, sizeof qq, "{\"session_id\":\"%s\",\"anchor\":{\"path\":\"f.txt\",\"hunk_id\":\"%s\",\"new_start\":%ld}}", DS, HID, ns)
+        ANCH(); r = call(&CLI, "diff.view", qq); CHECK_STR(aj_str(aj_get(r, "anchor"), "status", ""), "current"); aj_free(r);
+        snprintf(c2, sizeof c2, "cd '%s' && { printf 'x\\ny\\nz\\n'; cat f.txt; } > g && mv g f.txt", dd); CHECK(system(c2) == 0);
+        ANCH(); r = call(&CLI, "diff.view", qq); CHECK_STR(aj_str(aj_get(r, "anchor"), "status", ""), "moved"); CHECK(aj_num(aj_get(r, "anchor"), "hunk_index", -1) >= 0); aj_free(r);
+        snprintf(c2, sizeof c2, "cd '%s' && sed -i.bak 's/^ROW 20$/ROW twenty/' f.txt && rm f.txt.bak", dd); CHECK(system(c2) == 0);
+        ANCH(); r = call(&CLI, "diff.view", qq); CHECK_STR(aj_str(aj_get(r, "anchor"), "status", ""), "stale"); aj_free(r);
+#undef ANCH
+        { aa_caller other = { "cli", "cli", NULL, "someone-else", "other-org" }; snprintf(qq, sizeof qq, "{\"session_id\":\"%s\"}", DS); r = call(&other, "diff.view", qq); CHECK_STR(errcode(r), "not_found"); aj_free(r); }
+        snprintf(qq, sizeof qq, "{\"session_id\":\"%s\",\"from\":\"--output=/tmp/x\"}", DS); r = call(&CLI, "diff.view", qq); CHECK_STR(errcode(r), "invalid_argument"); aj_free(r);
+    }
     { /* F072 files: incremental reads, exact bytes, conflict with merge, trash/restore, search excludes, quick open, containment */
         char fd7[700], c2[1600], qq[2400], FS[48], ver[100];
         snprintf(fd7, sizeof fd7, "%s/f72", root);
@@ -607,6 +638,15 @@ int main(void) {
         CHECK(ok(r) && aj_get(r, "matches")->len == 1 && !strcmp(aj_str(aj_at(aj_get(r, "matches"), 0), "path", ""), "src/m.c") && aj_num(aj_at(aj_get(r, "matches"), 0), "column", 0) == 5); aj_free(r);
         r = call(&CLI, "files.quick_open", FQ("{\"session_id\":\"%s\",\"query\":\"mc\"}", FS)); CHECK(ok(r) && aj_get(r, "files")->len >= 1 && !strcmp(aj_at(aj_get(r, "files"), 0)->s, "src/m.c")); aj_free(r);
         r = call(&CLI, "files.list", FQ("{\"session_id\":\"%s\",\"path\":\"src\"}", FS)); CHECK(ok(r) && aj_get(r, "entries")->len == 1); aj_free(r);
+        /* review fixes: .git in any case or through a link; agents read only their own session; restore into a swapped folder */
+        snprintf(c2, sizeof c2, "cd '%s' && git init -q && ln -s .git gl && mkdir -p keep && echo k > keep/k.txt", fd7); CHECK(system(c2) == 0);
+        r = call(&CLI, "files.read", FQ("{\"session_id\":\"%s\",\"path\":\".GIT/config\"}", FS)); CHECK_STR(errcode(r), "not_found"); aj_free(r);
+        r = call(&CLI, "files.read", FQ("{\"session_id\":\"%s\",\"path\":\"gl/config\"}", FS)); CHECK_STR(errcode(r), "not_found"); aj_free(r);
+        { aa_caller ag = { "agent", "agent", "s_other", "local-user", "" }; r = call(&ag, "files.read", FQ("{\"session_id\":\"%s\",\"path\":\"a.txt\"}", FS)); CHECK_STR(errcode(r), "permission_denied"); aj_free(r); }
+        r = call(&CLI, "files.trash", FQ("{\"session_id\":\"%s\",\"path\":\"keep/k.txt\"}", FS)); CHECK(ok(r)); snprintf(TR, sizeof TR, "%s", aj_str(r, "trash_id", "")); aj_free(r);
+        snprintf(c2, sizeof c2, "cd '%s' && rmdir keep && ln -s /tmp keep", fd7); CHECK(system(c2) == 0);
+        r = call(&CLI, "files.restore", FQ("{\"session_id\":\"%s\",\"trash_id\":\"%s\"}", FS, TR)); CHECK_STR(errcode(r), "permission_denied"); aj_free(r);
+        { struct stat kst; CHECK(stat("/tmp/k.txt", &kst) != 0); }
 #undef FQ
     }
     { /* F097 wake: nothing sent until asked; setup diagnostics; the packet is exact; shutdown needs the name */

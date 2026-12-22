@@ -24,7 +24,7 @@ static bool is_image(const char *p) {
 }
 static bool inside(const char *p, const char *root) { size_t L = strlen(root); return !strncmp(p, root, L) && (p[L] == '/' || !p[L]); }
 /* where an open descriptor really points (after any race on the path) */
-static bool fd_path(int fd, char out[PATH_MAX]) {
+bool cmd_fd_path(int fd, char out[PATH_MAX]) {
 #ifdef F_GETPATH
     return fcntl(fd, F_GETPATH, out) == 0;
 #else
@@ -39,7 +39,7 @@ static int open_inside(const char *root, const char *want, struct stat *st, char
     int fd = open(real, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK);
     if (fd < 0) return -1;
     char at[PATH_MAX];
-    if (fstat(fd, st) || !S_ISREG(st->st_mode) || !fd_path(fd, at) || !inside(at, root)) { close(fd); return -1; }
+    if (fstat(fd, st) || !S_ISREG(st->st_mode) || !cmd_fd_path(fd, at) || !inside(at, root)) { close(fd); return -1; }
     return fd;
 }
 

@@ -48,6 +48,7 @@ static const aa_cmd T[] = {
     { "files.restore", NULL, NULL, "Put a trashed item back where it was", "session_id:s*,trash_id:s*", true, c_files_restore },
     { "files.search", NULL, NULL, "Search text in the session's files; exclude takes glob patterns", "session_id:s*,query:s*,exclude:a,max:i", false, c_files_search },
     { "files.quick_open", NULL, NULL, "Find files by fuzzy name", "session_id:s*,query:s*,exclude:a", false, c_files_quick_open },
+    { "diff.view", NULL, NULL, "Structured diff of a session: files and hunks in order, unified or split rows, ignore_whitespace, context; anchor reports current/moved/stale", "session_id:s*,from:s,path:s,context:i,ignore_whitespace:b,layout:s=unified|split,anchor:o", false, c_diff_view },
     { "coord.start", NULL, NULL, "Coordinate a goal: steps (default implement, test, review) run by workers once their dependencies are accepted with evidence", "goal:s*,cwd:s*,agent:s,steps:a", true, c_coord_start },
     { "coord.status", NULL, NULL, "Advance a coordinator; steps, escalated decisions and, once settled, one final summary with evidence and unresolved items", "coordinator_id:s*", true, c_coord_status },
     { "review.comment", NULL, NULL, "Draft a review comment on a session file: line or range, optional suggestion (kept locally; never posted to a forge)", "session_id:s*,path:s*,line:i*,end_line:i,body:s*,suggestion:s", true, c_review_comment },
