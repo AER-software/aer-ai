@@ -315,6 +315,21 @@ int main(void) {
         aa_ui_describe(u, d, sizeof d); CHECK(strstr(d, "Selected: Left pane") != NULL);
         CHECK(aer_ai_call(cl, "layout.get", "{\"name\":\"main\"}", 10, &o) == AER_AI_OK); CHECK(o && strstr(o, "\"focus\":1") ); aer_ai_free(o); o = NULL; /* the host's focus moved */
     }
+    { /* F018 the New view offers the agent's enabled models when it can pick one, effort only where supported */
+        char *o = NULL; char d[512];
+        CHECK(aer_ai_call(cl, "models.set", "{\"agent\":\"fixture\",\"id\":\"fx-large\",\"alias\":\"large\"}", 10, &o) == AER_AI_OK); aer_ai_free(o); o = NULL;
+        CHECK(aer_ai_call(cl, "models.set", "{\"agent\":\"fixture\",\"id\":\"fx-off\",\"enabled\":false}", 10, &o) == AER_AI_OK); aer_ai_free(o); o = NULL;
+        draw(u, 1100, 720); CHECK(click(u, "+")); draw(u, 1100, 720);
+        CHECK(click(u, "fixture")); draw(u, 1100, 720);
+        CHECK(find("Model") != NULL && find("fx-large") != NULL && find("Default") != NULL);
+        CHECK(find("fx-off") == NULL); /* disabled models are not offered */
+        CHECK(find("Reasoning effort") == NULL); /* the fixture cannot set effort */
+        CHECK(click(u, "fx-large")); draw(u, 1100, 720);
+        aa_ui_text(u, "with a model"); aa_ui_key(u, AA_KEY_ENTER, 0); draw(u, 1100, 720);
+        CHECK(aer_ai_call(cl, "session.list", "{\"query\":\"with a model\"}", 10, &o) == AER_AI_OK);
+        CHECK(o && strstr(o, "fx-large") != NULL); aer_ai_free(o); o = NULL; /* the session uses the picked model */
+        aa_ui_describe(u, d, sizeof d); (void)d;
+    }
     { /* F005 multi-select (Cmd-click, Shift-click range, bar acts through session.update_many) and F004 drag reorder */
         char q[200], *o = NULL, d[512];
         char lay[] = "{\"name\":\"main\",\"op\":\"close\",\"pane\":0}"; /* back to one pane: the list is what is tested */

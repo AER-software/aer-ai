@@ -141,6 +141,11 @@ int cmd_open_session(aa_host *h, const aa_caller *c, const aj *a, char sid[48], 
     if (mode < 0) FAIL(E_INVALID, "mode must be plan, ask, auto or full");
     if (ps) { int pm = aa_mode_parse(aj_str(ps, "mode", "ask")); if (pm >= 0 && mode > pm) mode = pm; } /* child scope <= parent scope */
     if (mode > cmd_caller_mode_cap(h, c)) mode = cmd_caller_mode_cap(h, c); /* nor wider than the agent asking */
+    if (sarg(a, "effort")) { /* it becomes part of an agent's argument (codex -c model_reasoning_effort=...): known words only */
+        static const char *const EF[] = { "minimal", "low", "medium", "high", "xhigh", NULL }; bool okf = false;
+        for (int i = 0; EF[i]; i++) if (!strcmp(sarg(a, "effort"), EF[i])) okf = true;
+        if (!okf) FAIL(E_INVALID, "effort must be minimal, low, medium, high or xhigh");
+    }
     char deny[2200] = ""; /* F029 per-session tool selection, checked before anything is created */
     if (aj_get(a, "deny_tools")) {
         const aj *dt = aj_get(a, "deny_tools"); size_t k = 0; bool bad = dt->t != AJ_ARR || dt->len > 32;

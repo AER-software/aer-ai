@@ -36,7 +36,7 @@ typedef struct {
 } dec_t;
 
 enum { V_WORK, V_INBOX, V_NEW, V_PAIR, V_CANVAS };
-enum { H_WM = 100, H_TAB = 1, H_SESSION, H_ALLOW, H_DENY, H_CHOICE, H_NEW, H_SEND, H_PROJECT, H_AGENT, H_MODE, H_BACK, H_STOP, H_INPUT, H_CHANGES, H_FSTAGE, H_FUNSTAGE, H_REVIEW, H_COMMIT, H_PALBG, H_PALBOX, H_PALROW, H_TILE, H_PANE, H_BULK, H_FOPEN, H_HSTAGE };
+enum { H_WM = 100, H_TAB = 1, H_SESSION, H_ALLOW, H_DENY, H_CHOICE, H_NEW, H_SEND, H_PROJECT, H_AGENT, H_MODE, H_BACK, H_STOP, H_INPUT, H_CHANGES, H_FSTAGE, H_FUNSTAGE, H_REVIEW, H_COMMIT, H_PALBG, H_PALBOX, H_PALROW, H_TILE, H_PANE, H_BULK, H_FOPEN, H_HSTAGE, H_MODEL, H_EFFORT };
 typedef struct { double x, y, w, h; int kind, idx; char ref[48]; int rev; } hit_t; /* ref/rev: the object drawn */
 
 #define MAXS 512
@@ -75,6 +75,8 @@ struct aa_ui {
     char mids[64][48]; int nm; int pmods; int drag_from, drag_to; double down_y, drag_y; bool dragging;
     /* F060 one file's unstaged hunks, open in the Changes panel */
     char hk_path[256]; int nhk; bool hk_more; struct { char id[80]; char *text; } hk[32];
+    /* F018 model and reasoning-effort pickers in New: per-agent capabilities, the agent's enabled models */
+    int agcap[24]; char models[16][96]; int nmod, model_sel, effort_sel, models_for;
     double W, H;
 };
 
@@ -255,7 +257,11 @@ void aa_ui_refresh(aa_ui *u) {
         aj *ag = call(u, "agents.list", "{\"probe\":true}", false);
         u->nag = 0;
         for (aj *x = ag && aj_get(ag, "agents") ? aj_get(ag, "agents")->child : NULL; x && u->nag < 24; x = x->next)
-            if (!strcmp(aj_str(aj_get(x, "probe"), "status", aj_str(x, "status", "")), "ready")) cpy(u->agents[u->nag++], 32, aj_str(x, "id", ""));
+            if (!strcmp(aj_str(aj_get(x, "probe"), "status", aj_str(x, "status", "")), "ready")) {
+                int cp = 0; for (const aj *k = aj_get(x, "capabilities") ? aj_get(x, "capabilities")->child : NULL; k; k = k->next) { if (k->t == AJ_STR && !strcmp(k->s, "model")) cp |= 1; if (k->t == AJ_STR && !strcmp(k->s, "effort")) cp |= 2; }
+                u->agcap[u->nag] = cp; cpy(u->agents[u->nag++], 32, aj_str(x, "id", ""));
+            }
+        u->models_for = -1;
         aj_free(ag);
     }
     sync_draft(u);
@@ -266,7 +272,7 @@ aa_ui *aa_ui_new_remote(const char *url, const char *token, bool dark, bool comp
     if (!u) return NULL;
     u->remote = true; u->on_paired = on_paired; u->pctx = ctx;
     cpy(u->url, sizeof u->url, url); cpy(u->token, sizeof u->token, token);
-    u->dark = dark; u->compact = compact; u->touch = touch; u->hover = u->pressed = -1; u->mode_sel = 1; u->focus_seq = u->focus_hl = -1; u->lfocus = -2; u->drag_from = u->drag_to = -1;
+    u->dark = dark; u->compact = compact; u->touch = touch; u->hover = u->pressed = -1; u->mode_sel = 1; u->focus_seq = u->focus_hl = -1; u->lfocus = -2; u->drag_from = u->drag_to = -1; u->models_for = -1;
     aa_theme_init(&u->th, dark);
     u->view = u->url[0] && u->token[0] ? V_WORK : V_PAIR;
     if (u->view == V_WORK) aa_ui_refresh(u);
@@ -734,6 +740,16 @@ static void inbox_view(aa_ui *u, aa_canvas *cv, double x, double y, double w, do
     }
 }
 
+static void models_load(aa_ui *u) { /* the selected agent's enabled models; 0 = the provider's default */
+    u->nmod = 0; u->model_sel = 0; u->effort_sel = 0; u->models_for = u->ag_sel;
+    if (u->ag_sel >= u->nag || !(u->agcap[u->ag_sel] & 1)) return;
+    aa_buf a = {0}; aa_buf_puts(&a, "{\"agent\":"); jesc(&a, u->agents[u->ag_sel]); aa_buf_putc(&a, '}');
+    aj *r = call(u, "models.list", a.p, false); aa_buf_free(&a);
+    for (const aj *g = r && aj_get(r, "agents") ? aj_get(r, "agents")->child : NULL; g; g = g->next)
+        for (const aj *m = aj_get(g, "models") ? aj_get(g, "models")->child : NULL; m && u->nmod < 16; m = m->next)
+            if (aj_bool(m, "enabled", true) && !aj_bool(m, "removed", false)) cpy_shown(u->models[u->nmod++], sizeof u->models[0], aj_str(m, "id", ""));
+    aj_free(r);
+}
 static void new_view(aa_ui *u, aa_canvas *cv, double x, double y, double w, double h) {
     cv->fill(cv->ctx, x, y, w, h, 0, u->th.bg);
     double pad = 24, yy = y + 24;
@@ -763,6 +779,23 @@ static void new_view(aa_ui *u, aa_canvas *cv, double x, double y, double w, doub
         bx += pw + 3;
     }
     yy += (u->touch ? 36 : 24) + 16;
+    if (u->models_for != u->ag_sel) models_load(u);
+    if (u->ag_sel < u->nag && (u->agcap[u->ag_sel] & 1)) {
+        tx(cv, x + pad, yy + cv->ascent, "Model", AA_FONT_UI, u->th.muted); yy += cv->line + 6; bx = x + pad;
+        for (int i = 0; i <= u->nmod; i++) {
+            const char *lab = i ? u->models[i - 1] : "Default";
+            double pw = ms(cv, lab, AA_FONT_UI) + 32; if (pw < 72) pw = 72;
+            if (bx + pw > x + w - pad) { bx = x + pad; yy += 30; }
+            pill(u, cv, bx, yy, pw, u->touch ? 36 : 24, lab, i == u->model_sel, hovered(u, H_MODEL, i), H_MODEL, i); bx += pw + 3;
+        }
+        yy += (u->touch ? 36 : 24) + 16;
+    }
+    if (u->ag_sel < u->nag && (u->agcap[u->ag_sel] & 2)) {
+        static const char *const ef[] = { "Default", "Low", "Medium", "High" };
+        tx(cv, x + pad, yy + cv->ascent, "Reasoning effort", AA_FONT_UI, u->th.muted); yy += cv->line + 6; bx = x + pad;
+        for (int i = 0; i < 4; i++) { double pw = ms(cv, ef[i], AA_FONT_UI) + 32; pill(u, cv, bx, yy, pw, u->touch ? 36 : 24, ef[i], i == u->effort_sel, hovered(u, H_EFFORT, i), H_EFFORT, i); bx += pw + 3; }
+        yy += (u->touch ? 36 : 24) + 16;
+    }
     tx(cv, x + pad, yy + cv->ascent, "Mode", AA_FONT_UI, u->th.muted); yy += cv->line + 6;
     static const char *const modes[] = { "Plan", "Ask first", "Auto", "Full access" };
     bx = x + pad;
@@ -922,7 +955,10 @@ static void submit(aa_ui *u) {
         if (!u->nproj || !u->nag) { snprintf(u->status, sizeof u->status, "Pick a project and an agent first."); return; }
         static const char *const modes[] = { "plan", "ask", "auto", "full" };
         aa_buf_puts(&a, "{\"cwd\":"); jesc(&a, u->projects[u->proj_sel]); aa_buf_puts(&a, ",\"agent\":"); jesc(&a, u->agents[u->ag_sel]);
-        aa_buf_printf(&a, ",\"mode\":\"%s\",\"prompt\":", modes[u->mode_sel]); jesc(&a, u->input); aa_buf_putc(&a, '}');
+        aa_buf_printf(&a, ",\"mode\":\"%s\"", modes[u->mode_sel]);
+        if (u->model_sel > 0 && u->model_sel <= u->nmod) { aa_buf_puts(&a, ",\"model_id\":"); jesc(&a, u->models[u->model_sel - 1]); }
+        if (u->effort_sel > 0) { static const char *const ef[] = { "", "low", "medium", "high" }; aa_buf_printf(&a, ",\"effort\":\"%s\"", ef[u->effort_sel]); }
+        aa_buf_puts(&a, ",\"prompt\":"); jesc(&a, u->input); aa_buf_putc(&a, '}');
         aj *r = call(u, "session.open", a.p, true);
         if (r && aj_bool(r, "ok", false)) { cpy(u->sel, sizeof u->sel, aj_str(aj_get(r, "session"), "id", "")); u->in_len = u->caret = 0; draft_save(u); u->view = V_WORK; u->detail = true; }
         aj_free(r);
@@ -1137,6 +1173,8 @@ static bool activate(aa_ui *u, const hit_t *t) {
     case H_CHOICE: { dec_t *d = dec_checked(u, t->ref, t->rev); if (d && t->idx < d->nchoices) answer(u, d, d->choices[t->idx]); return true; }
     case H_PROJECT: u->proj_sel = t->idx; return true;
     case H_AGENT: u->ag_sel = t->idx; return true;
+    case H_MODEL: u->model_sel = t->idx; return true;
+    case H_EFFORT: u->effort_sel = t->idx; return true;
     case H_MODE: u->mode_sel = t->idx; return true;
     case H_BACK: u->detail = false; if (u->view == V_NEW) u->view = V_WORK; return true;
     case H_STOP: { aa_buf a = {0}; aa_buf_puts(&a, "{\"session_id\":"); jesc(&a, u->sel); aa_buf_putc(&a, '}'); aj_free(call(u, "session.stop", a.p, true)); aa_buf_free(&a); aa_ui_refresh(u); return true; }

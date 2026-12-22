@@ -2070,6 +2070,8 @@ char q2[600];
             snprintf(qq, sizeof qq, "{\"cwd\":\"%s\",\"agent\":\"fixture\",\"title\":\"opened\",\"worktree\":false}", cd); r = call(&ags, "session.open", qq); CHECK(ok(r));
             char OK2[48]; snprintf(OK2, sizeof OK2, "%s", aj_str(aj_get(r, "session"), "id", aj_str(r, "session_id", ""))); aj_free(r);
             CHECK(strstr(aj_str(obj_get_s(H, OK2), "deny_tools", ""), "Bash") != NULL);
+            snprintf(qq, sizeof qq, "{\"cwd\":\"%s\",\"agent\":\"fixture\",\"worktree\":false,\"effort\":\"high\\nsandbox_mode=x\"}", cd); r = call(&CLI, "session.open", qq); CHECK_STR(errcode(r), "invalid_argument"); aj_free(r); /* effort reaches an agent's argument: known words only */
+            snprintf(qq, sizeof qq, "{\"cwd\":\"%s\",\"agent\":\"fixture\",\"worktree\":false,\"effort\":\"high\"}", cd); r = call(&CLI, "session.open", qq); CHECK(ok(r)); aj_free(r);
             snprintf(qq, sizeof qq, "{\"cwd\":\"%s\",\"agent\":\"codex\",\"worktree\":false,\"deny_tools\":[\"Bash\"]}", cd); r = call(&CLI, "session.open", qq); CHECK_STR(errcode(r), "permission_denied"); aj_free(r); /* cannot enforce it: refused */
             snprintf(qq, sizeof qq, "{\"cwd\":\"%s\",\"kind\":\"terminal\",\"worktree\":false}", cd); r = call(&ags, "session.open", qq); CHECK_STR(errcode(r), "permission_denied"); aj_free(r); /* a shell would undo the denial */
             { /* schedules an agent of a restricted session makes keep the denial when they run */
