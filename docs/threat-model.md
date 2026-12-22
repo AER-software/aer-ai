@@ -31,6 +31,8 @@ MCP clients; event sources (HMAC-signed webhooks); scheduled and routed runs.
 
 - F079 simulators: a person grants one simulator and one app per session; actions carry no device id, so a new grant revokes the old; results are recorded only for the granted app; screenshots bring that app forward first.
 
+- F084 scoped providers: person-chosen read scopes without wildcards; out-of-scope events are dropped before storage, so unrelated mail never enters the log; a routed session may only request posts to its route's person-given grants, and each post still needs approval.
+
 ## Residual risks (accepted, documented)
 - F103: the key detector is pattern-based and can miss keys an observer then reads in session.read.
 - **Same-uid agents.** Agents run as the user. A process that double-forks away from its agent

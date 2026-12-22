@@ -796,6 +796,48 @@ CMD(c_sources_list) {
     jw_end_arr(w);
     return 0;
 }
+/* F084 scoped providers. Scopes read "read:<what>:<id>": gmail label, gcal calendar, notion database
+ * or page, teams channel. Each provider's test payload names its resource; an event outside the
+ * source's scopes is dropped before anything is stored or started. */
+static bool scoped_kind(const char *k) { return k && (!strcmp(k, "gmail") || !strcmp(k, "gcal") || !strcmp(k, "notion") || !strcmp(k, "teams")); }
+static const char *scope_example(const char *k) { return !strcmp(k, "gmail") ? "read:label:INBOX" : !strcmp(k, "gcal") ? "read:calendar:primary" : !strcmp(k, "notion") ? "read:database:<id>" : "read:channel:<id>"; }
+static bool scope_ok(const char *k, const char *sc) {
+    const char *what = !strcmp(k, "gmail") ? "read:label:" : !strcmp(k, "gcal") ? "read:calendar:" : !strcmp(k, "teams") ? "read:channel:" : NULL;
+    const char *id = NULL;
+    if (what && !strncmp(sc, what, strlen(what))) id = sc + strlen(what);
+    else if (!strcmp(k, "notion") && !strncmp(sc, "read:database:", 14)) id = sc + 14;
+    else if (!strcmp(k, "notion") && !strncmp(sc, "read:page:", 10)) id = sc + 10;
+    if (!id || !*id || strlen(id) > 200) return false;
+    for (; *id; id++) if ((unsigned char)*id <= ' ' || *id == '*') return false; /* no wildcards: the person names each one */
+    return true;
+}
+static void scope_put(aj *arr, const char *what, const char *id, size_t n) { if (!id || !n || n > 200) return; char b[260]; snprintf(b, sizeof b, "read:%s:%.*s", what, (int)n, id); aj_push(arr, aj_new_str(b)); }
+/* the resources a provider event is about, from that provider's documented payload shape */
+static aj *event_resources(const char *kind, const aj *p) {
+    aj *r = aj_new(AJ_ARR);
+    if (!strcmp(kind, "gmail")) { for (const aj *x = aj_get(p, "labelIds") ? aj_get(p, "labelIds")->child : NULL; x; x = x->next) if (x->t == AJ_STR) scope_put(r, "label", x->s, strlen(x->s)); }
+    else if (!strcmp(kind, "gcal")) {
+        const char *cid = aj_str(p, "calendarId", NULL);
+        if (cid) scope_put(r, "calendar", cid, strlen(cid));
+        else { const char *u = aj_str(p, "resourceUri", ""), *k = strstr(u, "/calendars/"); if (k) { k += 11; const char *e = strchr(k, '/'); scope_put(r, "calendar", k, e ? (size_t)(e - k) : strlen(k)); } }
+    } else if (!strcmp(kind, "notion")) {
+        const aj *par = aj_get(aj_get(p, "data"), "parent");
+        if (!strcmp(aj_str(par, "type", ""), "database")) scope_put(r, "database", aj_str(par, "id", ""), strlen(aj_str(par, "id", "")));
+        const aj *en = aj_get(p, "entity"); if (!strcmp(aj_str(en, "type", ""), "page")) scope_put(r, "page", aj_str(en, "id", ""), strlen(aj_str(en, "id", "")));
+    } else if (!strcmp(kind, "teams")) {
+        for (const aj *v = aj_get(p, "value") ? aj_get(p, "value")->child : NULL; v; v = v->next) {
+            const char *res = aj_str(v, "resource", ""), *k = strstr(res, "channels('");
+            if (k) { k += 10; const char *e = strchr(k, '\''); if (e) scope_put(r, "channel", k, (size_t)(e - k)); }
+        }
+    }
+    return r;
+}
+static bool in_scope(const aj *src, const aj *payload) {
+    aj *res = event_resources(aj_str(src, "kind", ""), payload); bool hit = false;
+    for (const aj *x = res->child; x && !hit; x = x->next) for (const aj *s = aj_get(src, "scopes") ? aj_get(src, "scopes")->child : NULL; s && !hit; s = s->next) if (!strcmp(x->s, s->s)) hit = true;
+    aj_free(res);
+    return hit;
+}
 CMD(c_source_connect) {
     const char *kind = sarg(a, "kind");
     /* a command source runs a program on this computer every interval, outside any approval:
@@ -832,6 +874,13 @@ CMD(c_source_connect) {
         aj_set_bool(s, "set_up_by_person", true); /* triggers.c runs only command sources carrying this */
     } else if (aj_get(a, "argv")) aj_set(s, "argv", aj_clone(aj_get(a, "argv")));
     if (aj_get(a, "ignore")) { const aj *ig = aj_get(a, "ignore"); if (ig->t != AJ_ARR || ig->len > 64) { aj_free(s); FAIL(E_INVALID, "ignore: at most 64 patterns"); } aj_set(s, "ignore", aj_clone(ig)); }
+    if (scoped_kind(kind)) { /* F084: the person picks what aer may read; nothing outside it is kept */
+        if (c && c->session_id) { aj_free(s); FAIL(E_DENIED, "a person chooses what %s data aer may read", kind); }
+        const aj *sc = aj_get(a, "scopes");
+        if (!sc || sc->t != AJ_ARR || !sc->len || sc->len > 50) { aj_free(s); FAIL(E_INVALID, "%s sources need scopes: what may be read, e.g. %s", kind, scope_example(kind)); }
+        for (const aj *x = sc->child; x; x = x->next) if (x->t != AJ_STR || !scope_ok(kind, x->s)) { aj_free(s); FAIL(E_INVALID, "scope '%s' is not valid for %s (e.g. %s)", x->t == AJ_STR ? x->s : "?", kind, scope_example(kind)); }
+        aj_set(s, "scopes", aj_clone(sc));
+    }
     aj_set_num(s, "cooldown_ms", aj_numr(a, "cooldown_ms", 0, 0, 86400000));
     aj_set_num(s, "interval_ms", aj_numr(a, "interval_ms", 60000, 1000, 86400000));
     aj_set_num(s, "debounce_ms", aj_numr(a, "debounce_ms", 2000, 0, 600000));
@@ -860,8 +909,15 @@ CMD(c_route_create) {
     if (!aj_get(r, "mode")) aj_set_str(r, "mode", "ask"); /* event text can never raise this */
     aj_del(r, "max_mode"); stamp_cap(h, c, r);
     aj_set(r, "threads", aj_new(AJ_OBJ));
+    if (aj_get(r, "grants")) { /* F084: outbound posting needs an explicit grant, given by a person */
+        const aj *g = aj_get(r, "grants");
+        if (c && c->session_id) { aj_free(r); FAIL(E_DENIED, "a person grants where a route may post"); }
+        if (g->t != AJ_ARR || g->len > 20) { aj_free(r); FAIL(E_INVALID, "grants: up to 20 \"post:<target>\" entries"); }
+        for (const aj *x = g->child; x; x = x->next) if (x->t != AJ_STR || strncmp(x->s, "post:", 5) || strlen(x->s) < 6 || strlen(x->s) > 300 || strchr(x->s, '*')) { aj_free(r); FAIL(E_INVALID, "a grant reads post:<channel or URL>, with no wildcards"); }
+    }
+    aa_buf b = {0}; route_sentence(r, &b); /* before the put: the store owns r afterwards */
     aa_host_put(h, AC_COLL_ROUTES, id, r);
-    aa_buf b = {0}; route_sentence(r, &b); jw_kstr(w, "route_id", id); jw_kstr(w, "description", aa_buf_cstr(&b)); aa_buf_free(&b);
+    jw_kstr(w, "route_id", id); jw_kstr(w, "description", aa_buf_cstr(&b)); aa_buf_free(&b);
     return 0;
 }
 CMD(c_route_update) {
@@ -970,6 +1026,7 @@ static void dispatch_event(aa_host *h, const char *log_id, aj *log) {
             aa_caller sys = { .kind = "route", .client_id = rid, .principal = "router" };
             rc = cmd_open_session(h, &sys, oa, sid, &e2);
             aj_free(oa);
+            if (!rc) { aj *sx = obj_copy(h, AC_COLL_SESSIONS, sid); if (sx) { aj_set_str(sx, "route", rid); aa_host_put(h, AC_COLL_SESSIONS, sid, sx); } }
             if (!rc) { aj *r2 = obj_copy(h, AC_COLL_ROUTES, rid); aj *t2 = aj_get(r2, "threads"); if (!t2) { aj_set(r2, "threads", aj_new(AJ_OBJ)); t2 = aj_get(r2, "threads"); } aj_set_str(t2, key, sid); aa_host_put(h, AC_COLL_ROUTES, rid, r2); }
         }
         aj_set_str(log, "route", rid); aj_set_str(log, "session", sid);
@@ -996,6 +1053,9 @@ CMD(c_events_ingest) {
         aa_buf msg = {0}; aa_buf_printf(&msg, "%lld.%s", (long long)ts, body);
         char mac[65]; aa_hmac_sha256_hex(secret, strlen(secret), msg.p, msg.n, mac); aa_buf_free(&msg);
         if (!aa_ct_equal(mac, sig)) FAIL(E_DENIED, "event rejected: bad signature");
+    }
+    if (scoped_kind(aj_str(sv, "kind", "")) && !in_scope(sv, aj_get(a, "payload"))) { /* F084: not kept, not routed */
+        jw_kstr(w, "outcome", "outside the source's scopes; dropped without being stored"); return 0;
     }
     char lid[48];
     if (delivery) {
@@ -1032,6 +1092,12 @@ CMD(c_events_reply) {
     if (!text) FAIL(E_INVALID, "text is required");
     const char *kind = aj_str(a, "action_kind", "webhook_post");
     const char *sid = cmd_caller_session(c, a, "thread_id");
+    { const aj *ss = sid ? obj_get(h, AC_COLL_SESSIONS, sid) : NULL; const char *rid = aj_str(ss, "route", "");
+      if (*rid) { /* F084: a routed session posts only where its route was granted */
+          const aj *rt = obj_get(h, AC_COLL_ROUTES, rid); char want[320]; snprintf(want, sizeof want, "post:%s", aj_str(a, "channel_or_url", ""));
+          bool granted = false; for (const aj *x = rt && aj_get(rt, "grants") ? aj_get(rt, "grants")->child : NULL; x; x = x->next) if (!strcmp(x->s, want)) granted = true;
+          if (!granted) FAIL(E_DENIED, "this route has no grant to post to %s; a person adds it to the route", aj_str(a, "channel_or_url", "(nowhere)"));
+      } }
     char did[48]; aa_host_new_id(h, "rep", did);
     aj *d = aj_new(AJ_OBJ);
     aj_set_str(d, "kind", "reply"); aj_set_str(d, "session", sid ? sid : ""); aj_set_str(d, "op", kind);

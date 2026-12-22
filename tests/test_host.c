@@ -1637,6 +1637,42 @@ char q2[600];
         CHECK(transcript_has(D1, "8886D1A3-76A3-4287-831C-0FEE26630DF6 revoked"));
         unsetenv("AER_AI_SIMCTL");
     }
+    { /* F084 Teams, Notion, Gmail and Calendar with chosen scopes: unrelated items are dropped unstored; posting needs a route grant */
+        char q4[1600]; aj *r; aa_caller agx = { "agent", "x", "s-none", "local-user", "" };
+        r = call(&CLI, "sources.connect", "{\"kind\":\"gmail\",\"name\":\"mail84\"}"); CHECK_STR(errcode(r), "invalid_argument"); aj_free(r);
+        r = call(&CLI, "sources.connect", "{\"kind\":\"gmail\",\"name\":\"mail84\",\"scopes\":[\"read:label:*\"]}"); CHECK_STR(errcode(r), "invalid_argument"); aj_free(r);
+        r = call(&agx, "sources.connect", "{\"kind\":\"gmail\",\"name\":\"mail84\",\"scopes\":[\"read:label:Label_42\"]}"); CHECK(!ok(r)); aj_free(r);
+        r = call(&CLI, "sources.connect", "{\"kind\":\"gmail\",\"name\":\"mail84\",\"scopes\":[\"read:label:Label_42\"]}"); CHECK(ok(r)); aj_free(r);
+        r = call(&CLI, "sources.connect", "{\"kind\":\"gcal\",\"name\":\"cal84\",\"scopes\":[\"read:calendar:team@group.calendar.google.com\"]}"); CHECK(ok(r)); aj_free(r);
+        r = call(&CLI, "sources.connect", "{\"kind\":\"notion\",\"name\":\"no84\",\"scopes\":[\"read:database:db-1\"]}"); CHECK(ok(r)); aj_free(r);
+        r = call(&CLI, "sources.connect", "{\"kind\":\"teams\",\"name\":\"tm84\",\"scopes\":[\"read:channel:19:c1@thread.tacv2\"]}"); CHECK(ok(r)); aj_free(r);
+        size_t before = aa_host_coll(H, AC_COLL_EVLOG)->n;
+        /* provider-shaped test payloads */
+        r = call(&CLI, "events.ingest", "{\"source\":\"mail84\",\"event\":\"message\",\"payload\":{\"id\":\"m1\",\"labelIds\":[\"INBOX\",\"CATEGORY_PERSONAL\"],\"snippet\":\"salary details for 2027\"}}");
+        CHECK(strstr(aj_str(r, "outcome", ""), "dropped") != NULL); aj_free(r);
+        r = call(&CLI, "events.ingest", "{\"source\":\"no84\",\"event\":\"page.content_updated\",\"payload\":{\"type\":\"page.content_updated\",\"entity\":{\"id\":\"p9\",\"type\":\"page\"},\"data\":{\"parent\":{\"id\":\"db-other\",\"type\":\"database\"}}}}");
+        CHECK(strstr(aj_str(r, "outcome", ""), "dropped") != NULL); aj_free(r);
+        r = call(&CLI, "events.ingest", "{\"source\":\"tm84\",\"event\":\"created\",\"payload\":{\"value\":[{\"changeType\":\"created\",\"resource\":\"teams('t1')/channels('19:other@thread.tacv2')/messages('m1')\"}]}}");
+        CHECK(strstr(aj_str(r, "outcome", ""), "dropped") != NULL); aj_free(r);
+        CHECK(aa_host_coll(H, AC_COLL_EVLOG)->n == before); /* nothing from outside the scopes was kept */
+        { bool leak = false; aa_coll *el = aa_host_coll(H, AC_COLL_EVLOG); for (size_t i = 0; i < el->n; i++) { char *dd = aj_dump(el->o[i].v); if (strstr(dd, "salary")) leak = true; free(dd); } CHECK(!leak); }
+        r = call(&CLI, "events.ingest", "{\"source\":\"mail84\",\"event\":\"message\",\"payload\":{\"id\":\"m2\",\"labelIds\":[\"Label_42\"],\"snippet\":\"build failed\"}}"); CHECK(!strstr(aj_str(r, "outcome", ""), "dropped")); aj_free(r);
+        r = call(&CLI, "events.ingest", "{\"source\":\"no84\",\"event\":\"page.content_updated\",\"payload\":{\"entity\":{\"id\":\"p1\",\"type\":\"page\"},\"data\":{\"parent\":{\"id\":\"db-1\",\"type\":\"database\"}}}}"); CHECK(!strstr(aj_str(r, "outcome", ""), "dropped")); aj_free(r);
+        r = call(&CLI, "events.ingest", "{\"source\":\"tm84\",\"event\":\"created\",\"payload\":{\"value\":[{\"resource\":\"teams('t1')/channels('19:c1@thread.tacv2')/messages('m2')\"}]}}"); CHECK(!strstr(aj_str(r, "outcome", ""), "dropped")); aj_free(r);
+        /* a calendar route may post only where it was granted */
+        snprintf(q4, sizeof q4, "{\"source\":\"cal84\",\"event\":\"exists\",\"project\":\"%s\",\"agent\":\"fixture\",\"prompt\":\"calendar changed\",\"grants\":[\"post:*\"]}", proj);
+        r = call(&CLI, "routes.create", q4); CHECK_STR(errcode(r), "invalid_argument"); aj_free(r);
+        snprintf(q4, sizeof q4, "{\"source\":\"cal84\",\"event\":\"exists\",\"project\":\"%s\",\"agent\":\"fixture\",\"prompt\":\"calendar changed\",\"grants\":[\"post:teams:channel:19:c1@thread.tacv2\"]}", proj);
+        r = call(&agx, "routes.create", q4); CHECK(!ok(r)); aj_free(r);
+        r = call(&CLI, "routes.create", q4); CHECK(ok(r)); aj_free(r);
+        r = call(&CLI, "events.ingest", "{\"source\":\"cal84\",\"event\":\"exists\",\"payload\":{\"resourceUri\":\"https://www.googleapis.com/calendar/v3/calendars/team@group.calendar.google.com/events?alt=json\",\"resourceState\":\"exists\"}}");
+        CHECK_STR(aj_str(r, "outcome", ""), "started"); char RS[48]; snprintf(RS, sizeof RS, "%s", aj_str(r, "session", "")); aj_free(r);
+        aa_caller rag = { "agent", "x", RS, "local-user", "" };
+        r = call(&rag, "events.reply", "{\"text\":\"moved the meeting\",\"channel_or_url\":\"gmail:send:boss@example.com\"}"); CHECK_STR(errcode(r), "permission_denied"); aj_free(r);
+        r = call(&rag, "events.reply", "{\"text\":\"moved the meeting\",\"channel_or_url\":\"teams:channel:19:c1@thread.tacv2\"}"); CHECK(ok(r) && *aj_str(r, "decision_id", "")); aj_free(r); /* granted: still waits for a person's OK */
+        r = call(&rag, "events.log", "{\"source\":\"mail84\"}"); { char *dd = aj_dump(r); CHECK(!strstr(dd, "build failed")); free(dd); } aj_free(r); /* payloads are never listed */
+        CHECK(pump_until(RS, "succeeded"));
+    }
     { /* F070 an eight-column table: edit, reorder rows and columns, move a block selection, undo, Markdown round trip */
         aj *r = call(&CLI, "notes.create", "{\"title\":\"grid\",\"markdown\":\"# Plan\\n\\n| a | b | c | d | e | f | g | h |\\n|---|---|---|---|---|---|---|---|\\n| 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 |\\n| x | y |\\n\\nafter\\n\\n- [ ] task\"}");
         CHECK(ok(r)); char N[48], T[48], P[48], A[48], K[48]; const aj *bl = aj_get(aj_get(r, "note"), "blocks");
