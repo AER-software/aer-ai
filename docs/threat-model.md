@@ -35,6 +35,8 @@ MCP clients; event sources (HMAC-signed webhooks); scheduled and routed runs.
 
 - F074 pages: Markdown rendered with everything escaped; links are 128-bit random tokens with only the digest stored; served with the strict CSP plus sandbox (no scripts, no fetches, unique origin), so a page cannot reach the API; link feedback is untrusted text kept on the page for the agent to read, never queued as a prompt; approving a refresh is bound to the digest of the reviewed text; pages are purged and redacted with their session; revocation is immediate.
 
+- App approvals: a click or key approves only what was drawn unchanged for 600 ms with no overlay above it.
+- Coordinators advanced by the host act as exactly the caller who started them.
 - Reasoning effort is one of five known words before it can reach an agent's argument (codex -c).
 - Folder watch descriptors have a process-wide budget (a quarter of the descriptor limit, at most 256); past it, sources fall back to 1 s scans.
 - F076/F077 automation browser: Chrome is driven over --remote-debugging-pipe (no debugging port); the default profile is fresh and deleted on close; named profiles need a person's per-session allowance and are signed into by the person; tabs aer did not open need a person's consent; remote callers cannot drive it; each session gets its own browser context; named-profile allowance re-checked per use, withdrawal closes tabs; tab consent bound to the requesting session; only people put a selection in the composer; design mode never invents a source mapping.

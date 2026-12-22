@@ -921,6 +921,15 @@ char q2[600];
             CHECK(transcript_has(tsid, "Step impl (implement) finished: edited")); /* a worker sees what the earlier step did */
             aj_free(r);
         }
+        { /* the host advances a coordinator by itself: no coord.status call until the end */
+            snprintf(qq, sizeof qq, "{\"goal\":\"two notes\",\"cwd\":\"%s\",\"agent\":\"fixture\",\"steps\":["
+                "{\"name\":\"first\",\"role\":\"other\",\"prompt\":\"one\",\"fixture_scenario\":\"echo\"},"
+                "{\"name\":\"second\",\"role\":\"other\",\"prompt\":\"two\",\"after\":[\"first\"],\"fixture_scenario\":\"echo\"}]}", cd);
+            aj *r3 = call(&CLI, "coord.start", qq); CHECK(ok(r3)); char C3[48]; snprintf(C3, sizeof C3, "%s", aj_str(r3, "coordinator_id", "")); aj_free(r3);
+            char ck[80]; snprintf(ck, sizeof ck, "coord:%s", C3); const char *stt = "";
+            for (int i = 0; i < 400; i++) { aa_host_step(H, 20); aa_obj *co = aa_coll_get(aa_host_coll(H, AC_COLL_SETTINGS), ck); stt = co ? aj_str(co->v, "state", "") : ""; if (strcmp(stt, "running")) break; }
+            CHECK_STR(stt, "complete"); /* both steps ran and the summary was fixed with no client asking */
+        }
         /* the summary is fixed: asking again changes nothing */
         snprintf(qq, sizeof qq, "{\"coordinator_id\":\"%s\"}", C1); r = call(&CLI, "coord.status", qq); CHECK(ok(r) && aj_bool(aj_get(r, "summary"), "complete", false)); aj_free(r);
         /* a test step that ran nothing is rejected; review never starts; the change is unresolved */

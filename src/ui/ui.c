@@ -78,7 +78,7 @@ struct aa_ui {
     /* F018 model and reasoning-effort pickers in New: per-agent capabilities, the agent's enabled models */
     int agcap[24]; char models[16][96]; int nmod, model_sel, effort_sel, models_for;
     /* F024 @mention suggestions: names matching the word before the caret */
-    char mc[8][40]; int nmc, mci; bool mc_loaded; size_t mc_hide; /* caret+1 where Escape closed the list; 0 none */
+    char mc[8][40]; int nmc, mci; bool mc_loaded; double mc_x, mc_y; /* composer top-left the list sits above */ size_t mc_hide; /* caret+1 where Escape closed the list; 0 none */
     double W, H;
 };
 
@@ -589,8 +589,12 @@ static void composer(aa_ui *u, aa_canvas *cv, double x, double y, double w, doub
     cv->fill(cv->ctx, cx, y + pad, 1.5, cv->line, 0, u->th.accent);
     cv->unclip(cv->ctx);
     hit(u, x, y, w, h, H_INPUT, 0);
-    mention_update(u);
-    if (u->nmc) { /* suggestions above the composer */
+    mention_update(u); u->mc_x = x; u->mc_y = y; /* drawn on top of everything by mention_overlay */
+}
+static void mention_overlay(aa_ui *u, aa_canvas *cv) {
+    if (!u->nmc) return;
+    {
+        double x = u->mc_x, y = u->mc_y;
         double rh = u->touch ? 44 : cv->line + 10, pw = 260, ph = rh * u->nmc + 8, py = y - ph - 4;
         cv->fill(cv->ctx, x, py, pw, ph, 8, u->th.surface); cv->stroke(cv->ctx, x + 0.5, py + 0.5, pw - 1, ph - 1, 8, 1, u->th.border);
         for (int i = 0; i < u->nmc; i++) {
@@ -914,7 +918,7 @@ static void panes_draw(aa_ui *u, aa_canvas *cv, double x, double y, double w, do
     }
 }
 static void draw_views(aa_ui *u, aa_canvas *cv, double w, double h) {
-    u->nhits = 0; u->W = w; u->H = h; u->stale = false; u->shown_drawn = false;
+    u->nhits = 0; u->W = w; u->H = h; u->stale = false; u->shown_drawn = false; u->nmc = 0; /* the composer recomputes suggestions when it is drawn */
     cv->fill(cv->ctx, 0, 0, w, h, 0, u->th.bg);
     if (u->view == V_PAIR) { pair_view(u, cv, 0, 0, w, h); return; }
     double top = titlebar(u, cv, w);
@@ -963,6 +967,10 @@ static void palette_draw(aa_ui *u, aa_canvas *cv, double w, double h) {
 }
 void aa_ui_draw(aa_ui *u, aa_canvas *cv, double w, double h) {
     draw_views(u, cv, w, h);
+    if (u->nmc && u->view == V_WORK && !u->pal) { /* suggestions on top: an approval they may cover is not "shown" */
+        mention_overlay(u, cv);
+        u->shown_drawn = false; u->shown_dec[0] = 0;
+    }
     if (u->pal && u->view != V_PAIR) {
         palette_draw(u, cv, w, h);
         /* an approval under the overlay was not seen: no keyboard approval, and its grace period
@@ -1216,7 +1224,10 @@ static bool activate(aa_ui *u, const hit_t *t) {
         if (u->nm) { msel_toggle(u, t->ref); return true; } /* while some are selected, a click adds or removes (touch has no modifiers) */
         cpy(u->sel, sizeof u->sel, t->ref); u->detail = true; u->tr_scroll = 0; review(u, false); aa_ui_refresh(u); return true;
     case H_BULK: bulk(u, t->idx); return true;
-    case H_ALLOW: { dec_t *d = dec_checked(u, t->ref, t->rev); if (d && !d->cut) resolve(u, d, true); return true; }
+    case H_ALLOW: { /* like the keyboard: only an approval drawn unchanged for 600 ms (nothing appeared under the pointer just now) */
+        dec_t *d = dec_checked(u, t->ref, t->rev);
+        if (d && !d->cut && !strcmp(u->shown_dec, d->id) && u->shown_rev == d->rev && now_ms() - u->shown_since >= 600) resolve(u, d, true);
+        return true; }
     case H_DENY: { dec_t *d = dec_checked(u, t->ref, t->rev); if (d) resolve(u, d, false); return true; }
     case H_CHOICE: { dec_t *d = dec_checked(u, t->ref, t->rev); if (d && t->idx < d->nchoices) answer(u, d, d->choices[t->idx]); return true; }
     case H_PROJECT: u->proj_sel = t->idx; return true;

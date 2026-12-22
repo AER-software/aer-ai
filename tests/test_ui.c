@@ -98,6 +98,8 @@ int main(void) {
     CHECK(find("Wants to exec") != NULL);
     char desc[512]; aa_ui_describe(u, desc, sizeof desc);
     CHECK(strstr(desc, "Approval needed") != NULL);
+    CHECK(click(u, "Allow once")); CHECK(wait_state(s1, "waiting_approval")); /* too soon after it appeared: nothing happens */
+    usleep(650000); draw(u, 1100, 720);
     CHECK(click(u, "Allow once"));
     CHECK(wait_state(s1, "succeeded"));
 

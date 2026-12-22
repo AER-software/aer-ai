@@ -154,6 +154,7 @@ CMD(c_coord_start) {
     char id[48]; aa_host_new_id(h, "co", id);
     aj *rec = aj_new(AJ_OBJ); aj_set_str(rec, "id", id); aj_set_str(rec, "goal", goal); aj_set_str(rec, "cwd", cwd); aj_set_str(rec, "org", c && c->org ? c->org : ""); aj_set_str(rec, "principal", c && c->principal ? c->principal : "");
     if (sarg(a, "agent")) aj_set_str(rec, "agent", sarg(a, "agent"));
+    aj_set_str(rec, "by_kind", c && c->kind ? c->kind : "cli"); aj_set_str(rec, "by_client", c && c->client_id ? c->client_id : ""); /* the tick acts as exactly this caller */
     aj_set_str(rec, "state", "running"); aj_set(rec, "steps", steps);
     advance(h, c, rec);
     char k[80]; snprintf(k, sizeof k, "coord:%s", id); aa_host_put(h, AC_COLL_SETTINGS, k, rec);
@@ -161,24 +162,46 @@ CMD(c_coord_start) {
     return 0;
 }
 
-/* advances the plan, then reports steps, escalations and (once settled) the final summary.
- * shortcut: advances when asked (the UI and CLI poll status); move into the host tick if
- * coordinators must progress with no client open */
-CMD(c_coord_status) {
-    const char *id = sarg(a, "coordinator_id"); aj *r0 = coord_get(h, c, id);
-    if (!r0) FAIL(E_NOT_FOUND, "no coordinator %s", id ? id : "");
-    if (c && c->session_id) FAIL(E_DENIED, "a person drives a coordinator (it starts workers)");
+/* one step of a coordinator: advance the plan, fix the summary once settled, post it once; returns the record (caller frees) */
+static aj *coord_step(aa_host *h, const aa_caller *c, const char *id, aj *r0) {
     aj *rec = aj_clone(r0);
     bool fin_before = aj_get(rec, "summary") != NULL;
     if (!fin_before) {
         bool ch = advance(h, c, rec); finalize(h, rec);
         if (ch || aj_get(rec, "summary")) { char k[80]; snprintf(k, sizeof k, "coord:%s", id); aa_host_put(h, AC_COLL_SETTINGS, k, aj_clone(rec)); }
-        if (!fin_before && aj_get(rec, "summary")) { /* posted once, on the first worker's session */
+        if (aj_get(rec, "summary")) { /* posted once, on the first worker's session */
             const aj *st0 = aj_get(rec, "steps")->child; const char *sid = st0 ? aj_str(st0, "session", "") : "";
             aj *ws = *sid ? obj_get(h, AC_COLL_SESSIONS, sid) : NULL;
             if (ws && cmd_visible(h, c, ws) && !strcmp(aj_str(ws, "coordinator", ""), id)) { aj *ev = aj_new(AJ_OBJ); aj_set_str(ev, "k", "status"); char t[200]; snprintf(t, sizeof t, "Coordinator %s finished: %s", id, aj_str(rec, "state", "")); aj_set_str(ev, "t", t); aa_host_event(h, sid, ev); }
         }
     }
+    return rec;
+}
+/* the host advances running coordinators itself, as the person who started each: no client needs to be open */
+void cmd_coord_tick(aa_host *h, int64_t now) {
+    static int64_t next; static aa_host *for_h;
+    if (for_h != h) { for_h = h; next = 0; }
+    if (now < next) return;
+    next = now + 500;
+    char ids[64][48]; int n = 0;
+    aa_coll *st = aa_host_coll(h, AC_COLL_SETTINGS);
+    for (size_t i = 0; i < st->n && n < 64; i++)
+        if (!strncmp(st->o[i].id, "coord:", 6) && !strcmp(aj_str(st->o[i].v, "state", ""), "running") && !aj_get(st->o[i].v, "summary")) snprintf(ids[n++], 48, "%s", st->o[i].id + 6);
+    for (int i = 0; i < n; i++) {
+        aj *r0 = coord_raw(h, ids[i]); if (!r0) continue;
+        char org[96], pr[96], kd[32], cid[96];
+        snprintf(org, sizeof org, "%s", aj_str(r0, "org", "")); snprintf(pr, sizeof pr, "%s", aj_str(r0, "principal", ""));
+        snprintf(kd, sizeof kd, "%s", aj_str(r0, "by_kind", "cli")); snprintf(cid, sizeof cid, "%s", aj_str(r0, "by_client", ""));
+        aa_caller who = { .kind = kd, .client_id = cid, .session_id = NULL, .principal = pr, .org = org };
+        aj_free(coord_step(h, &who, ids[i], r0));
+    }
+}
+/* advances the plan (the host also does so on its own), then reports steps, escalations and (once settled) the final summary */
+CMD(c_coord_status) {
+    const char *id = sarg(a, "coordinator_id"); aj *r0 = coord_get(h, c, id);
+    if (!r0) FAIL(E_NOT_FOUND, "no coordinator %s", id ? id : "");
+    if (c && c->session_id) FAIL(E_DENIED, "a person drives a coordinator (it starts workers)");
+    aj *rec = coord_step(h, c, id, r0);
     jw_kstr(w, "coordinator_id", id); jw_kstr(w, "goal", aj_str(rec, "goal", "")); jw_kstr(w, "state", aj_str(rec, "state", ""));
     jw_key(w, "steps"); jw_value(w, aj_get(rec, "steps"));
     jw_key(w, "escalations"); jw_arr(w); /* workers waiting for a person */
