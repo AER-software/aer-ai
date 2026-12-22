@@ -1,6 +1,6 @@
 # STATUS
 
-Revision: 38ba14b · Platform: Apple M2 Pro, macOS 26.6.2, Apple clang 21 + gcc-14, Xcode iOS 26.5 SDK
+Revision: 45ede1c · Platform: Apple M2 Pro, macOS 26.6.2, Apple clang 21 + gcc-14, Xcode iOS 26.5 SDK
 
 ## Next command
 ```
@@ -8,11 +8,18 @@ make sanitize && make verify && packaging/ios/build.sh
 ```
 Linux: `colima start` then build in the `aer-linux` image (see docs/architecture.md).
 Then, in order: measure the remote model on a real Tailscale link (docs/models/remote-protocol.md) → models for other subsystems → pending features in
-docs/parity.csv (63 pending, 39 partial, 0 fully verified) → Android (blocked: NDK not installed;
+docs/parity.csv (55 pending, 47 partial, 0 fully verified) → Android (blocked: NDK not installed;
 installing needs the user's approval).
 
 ## Done (verified on this machine)
 - Core, host, server, SDK, MCP, CLI, authorization, git hardening (see git log; earlier entries kept below)
+- Since acd4c3d (all tests pass: macOS clang+ASan/UBSan, gcc-14, Linux aarch64 gcc ASan):
+  F040 history search/export/redact/purge · F060/F063 git actions (hunks, recovery, exact commit,
+  previewed never-forced push; repo-config allowlist + per-run pins; refused while an agent runs in
+  the repo) · F004/F005 list sort/group/filter/snooze + session.update_many · F051 worktree copy
+  rules (.worktreeinclude, preview, default exclusions, carry_changes) · F068 open.editor + aerai://session
+  links · F085 local triggers (folder/git/command; debounce, ignore, cooldown, loopback; command
+  sources people-at-host only). UI for these is not built yet (API + CLI only).
 - Portable C UI core (src/ui): sessions, transcript, approvals (exact argv, sanitized, never silently
   cut, id+revision bound, keyboard grace), questions, new session, compact phone layout, pairing screen
 - macOS app in C (src/platform/apple/app_mac.c): AppKit via objc runtime; runs; headless PNG snapshots
