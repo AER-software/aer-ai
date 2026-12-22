@@ -809,6 +809,16 @@ static void submit(aa_ui *u) {
         dec_t *d = dec_for(u, s->id);
         if (d && !strcmp(d->kind, "question")) { answer(u, d, u->input); u->in_len = u->caret = 0; aa_buf_free(&a); return; }
         aa_buf_puts(&a, "{\"session_id\":"); jesc(&a, s->id); aa_buf_puts(&a, ",\"prompt\":"); jesc(&a, u->input); aa_buf_putc(&a, '}');
+        bool mention = u->input[0] == '@'; /* F024: "@agent" at a word start tags other agents */
+        for (const char *p = u->input; *p && !mention; p++) if (p[0] == '@' && p > u->input && (p[-1] == ' ' || p[-1] == '\n' || p[-1] == '(')) mention = true;
+        if (mention) {
+            aj *ra = call(u, "session.ask", a.p, true);
+            bool asked = ra && aj_bool(ra, "ok", false), plain = !asked && ra && strstr(aj_str(aj_get(ra, "error"), "message", ""), "no agent is tagged");
+            aj_free(ra);
+            if (asked) { u->in_len = u->caret = 0; u->input[0] = 0; draft_save(u); aa_buf_free(&a); u->tr_scroll = 0; aa_ui_refresh(u); return; }
+            if (!plain) { aa_buf_free(&a); return; } /* unknown agent: the message stays, the status line says why */
+            u->status[0] = 0;
+        }
         aj *r = call(u, "session.send", a.p, true);
         if (r && aj_bool(r, "ok", false)) { u->in_len = u->caret = 0; draft_save(u); } /* sent: the kept draft goes too */
         aj_free(r);
