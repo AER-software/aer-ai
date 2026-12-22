@@ -330,6 +330,22 @@ int main(void) {
         CHECK(o && strstr(o, "fx-large") != NULL); aer_ai_free(o); o = NULL; /* the session uses the picked model */
         aa_ui_describe(u, d, sizeof d); (void)d;
     }
+    { /* F024 typing "@" plus the start of a name suggests agents; Tab completes, Escape closes */
+        char sm[48]; open_sess(proj, "Mentions", "echo", "", sm); CHECK(wait_state(sm, "succeeded"));
+        char lk[96]; snprintf(lk, sizeof lk, "aerai://session/%s", sm); CHECK(aa_ui_open_link(u, lk)); draw(u, 1100, 720);
+        aa_ui_text(u, "ask @fix"); draw(u, 1100, 720);
+        CHECK(find("@fixture") != NULL);
+        aa_ui_key(u, AA_KEY_TAB, 0); draw(u, 1100, 720);
+        CHECK(find("ask @fixture ") != NULL && find("@fixture") != find("ask @fixture ")); /* completed with a space; list gone */
+        { bool popup = false; for (int i = 0; i < nR; i++) if (!strcmp(R[i].s, "@fixture")) popup = true; CHECK(!popup); }
+        aa_ui_text(u, "and @ow"); draw(u, 1100, 720); CHECK(find("@owner") != NULL);
+        aa_ui_key(u, AA_KEY_ESCAPE, 0); draw(u, 1100, 720);
+        { bool popup = false; for (int i = 0; i < nR; i++) if (!strcmp(R[i].s, "@owner")) popup = true; CHECK(!popup); }
+        aa_ui_text(u, "n"); draw(u, 1100, 720); CHECK(find("@owner") != NULL); /* typing opens it again */
+        CHECK(click(u, "@owner")); draw(u, 1100, 720); CHECK(find("ask @fixture and @owner ") != NULL);
+        for (int i = 0; i < 64; i++) aa_ui_key(u, AA_KEY_BACKSPACE, 0); /* leave the composer empty for what follows */
+        draw(u, 1100, 720); CHECK(find("ask @") == NULL);
+    }
     { /* F005 multi-select (Cmd-click, Shift-click range, bar acts through session.update_many) and F004 drag reorder */
         char q[200], *o = NULL, d[512];
         char lay[] = "{\"name\":\"main\",\"op\":\"close\",\"pane\":0}"; /* back to one pane: the list is what is tested */

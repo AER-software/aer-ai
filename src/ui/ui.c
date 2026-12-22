@@ -36,7 +36,7 @@ typedef struct {
 } dec_t;
 
 enum { V_WORK, V_INBOX, V_NEW, V_PAIR, V_CANVAS };
-enum { H_WM = 100, H_TAB = 1, H_SESSION, H_ALLOW, H_DENY, H_CHOICE, H_NEW, H_SEND, H_PROJECT, H_AGENT, H_MODE, H_BACK, H_STOP, H_INPUT, H_CHANGES, H_FSTAGE, H_FUNSTAGE, H_REVIEW, H_COMMIT, H_PALBG, H_PALBOX, H_PALROW, H_TILE, H_PANE, H_BULK, H_FOPEN, H_HSTAGE, H_MODEL, H_EFFORT };
+enum { H_WM = 100, H_TAB = 1, H_SESSION, H_ALLOW, H_DENY, H_CHOICE, H_NEW, H_SEND, H_PROJECT, H_AGENT, H_MODE, H_BACK, H_STOP, H_INPUT, H_CHANGES, H_FSTAGE, H_FUNSTAGE, H_REVIEW, H_COMMIT, H_PALBG, H_PALBOX, H_PALROW, H_TILE, H_PANE, H_BULK, H_FOPEN, H_HSTAGE, H_MODEL, H_EFFORT, H_MENTION };
 typedef struct { double x, y, w, h; int kind, idx; char ref[48]; int rev; } hit_t; /* ref/rev: the object drawn */
 
 #define MAXS 512
@@ -77,6 +77,8 @@ struct aa_ui {
     char hk_path[256]; int nhk; bool hk_more; struct { char id[80]; char *text; } hk[32];
     /* F018 model and reasoning-effort pickers in New: per-agent capabilities, the agent's enabled models */
     int agcap[24]; char models[16][96]; int nmod, model_sel, effort_sel, models_for;
+    /* F024 @mention suggestions: names matching the word before the caret */
+    char mc[8][40]; int nmc, mci; bool mc_loaded; size_t mc_hide; /* caret+1 where Escape closed the list; 0 none */
     double W, H;
 };
 
@@ -540,6 +542,40 @@ static double approval_panel(aa_ui *u, aa_canvas *cv, double x, double bottom, d
     return ph;
 }
 
+/* the "@name" being typed: the '@' at a word start before the caret, then name characters up to the caret */
+static bool mention_at(const aa_ui *u, size_t *at) {
+    size_t i = u->caret;
+    while (i > 0 && (isalnum((unsigned char)u->input[i - 1]) || u->input[i - 1] == '-' || u->input[i - 1] == '_')) i--;
+    if (i == 0 || u->input[i - 1] != '@') return false;
+    if (i >= 2 && !(u->input[i - 2] == ' ' || u->input[i - 2] == '\n' || u->input[i - 2] == '(')) return false;
+    *at = i; return true;
+}
+static void mention_update(aa_ui *u) {
+    u->nmc = 0; size_t at;
+    if (u->view != V_WORK || !mention_at(u, &at)) { u->mci = 0; u->mc_hide = 0; return; }
+    if (u->mc_hide == u->caret + 1) return; /* closed here; typing moves the caret and opens it again */
+    if (!u->mc_loaded) { /* the agents that can be tagged: ready ones, loaded once */
+        aj *ag = call(u, "agents.list", "{\"probe\":true}", false); u->nag = 0;
+        for (aj *x = ag && aj_get(ag, "agents") ? aj_get(ag, "agents")->child : NULL; x && u->nag < 24; x = x->next)
+            if (!strcmp(aj_str(aj_get(x, "probe"), "status", aj_str(x, "status", "")), "ready")) { u->agcap[u->nag] = 0; cpy(u->agents[u->nag++], 32, aj_str(x, "id", "")); }
+        aj_free(ag); u->mc_loaded = true; u->models_for = -1;
+    }
+    size_t pl = u->caret - at;
+    for (int i = 0; i <= u->nag && u->nmc < 8; i++) {
+        const char *nm = i < u->nag ? u->agents[i] : "owner"; /* @owner answers the asking session's owner */
+        if (strlen(nm) >= pl && !strncasecmp(nm, u->input + at, pl) && strlen(nm) != pl) cpy(u->mc[u->nmc++], sizeof u->mc[0], nm);
+    }
+    if (u->mci >= u->nmc) u->mci = 0;
+}
+static void mention_take(aa_ui *u, int k) { /* replace the partial name with the whole one and a space */
+    size_t at; if (k < 0 || k >= u->nmc || !mention_at(u, &at)) return;
+    const char *nm = u->mc[k]; size_t nl = strlen(nm), old = u->caret - at;
+    if (u->in_len - old + nl + 1 >= sizeof u->input) return;
+    memmove(u->input + at + nl + 1, u->input + u->caret, u->in_len - u->caret);
+    memcpy(u->input + at, nm, nl); u->input[at + nl] = ' ';
+    u->in_len = u->in_len - old + nl + 1; u->caret = at + nl + 1; u->input[u->in_len] = 0;
+    u->nmc = 0; u->mci = 0;
+}
 static void composer(aa_ui *u, aa_canvas *cv, double x, double y, double w, double h, const char *placeholder) {
     cv->fill(cv->ctx, x, y, w, h, 8, u->th.raised);
     cv->stroke(cv->ctx, x + 0.5, y + 0.5, w - 1, h - 1, 8, 1, u->th.border);
@@ -553,6 +589,18 @@ static void composer(aa_ui *u, aa_canvas *cv, double x, double y, double w, doub
     cv->fill(cv->ctx, cx, y + pad, 1.5, cv->line, 0, u->th.accent);
     cv->unclip(cv->ctx);
     hit(u, x, y, w, h, H_INPUT, 0);
+    mention_update(u);
+    if (u->nmc) { /* suggestions above the composer */
+        double rh = u->touch ? 44 : cv->line + 10, pw = 260, ph = rh * u->nmc + 8, py = y - ph - 4;
+        cv->fill(cv->ctx, x, py, pw, ph, 8, u->th.surface); cv->stroke(cv->ctx, x + 0.5, py + 0.5, pw - 1, ph - 1, 8, 1, u->th.border);
+        for (int i = 0; i < u->nmc; i++) {
+            double ry = py + 4 + i * rh;
+            if (i == u->mci) cv->fill(cv->ctx, x + 4, ry, pw - 8, rh, 6, u->th.raised);
+            char lab[48]; snprintf(lab, sizeof lab, "@%s", u->mc[i]);
+            tx(cv, x + 14, ry + (rh - cv->line) / 2 + cv->ascent, lab, AA_FONT_MONO, i == u->mci ? u->th.accent : u->th.text);
+            hit(u, x + 4, ry, pw - 8, rh, H_MENTION, i);
+        }
+    }
 }
 
 /* F060/F063 in the app: per-file stage/unstage and a commit that contains exactly the reviewed diff */
@@ -1174,6 +1222,7 @@ static bool activate(aa_ui *u, const hit_t *t) {
     case H_PROJECT: u->proj_sel = t->idx; return true;
     case H_AGENT: u->ag_sel = t->idx; return true;
     case H_MODEL: u->model_sel = t->idx; return true;
+    case H_MENTION: mention_take(u, t->idx); u->input_focus = true; return true;
     case H_EFFORT: u->effort_sel = t->idx; return true;
     case H_MODE: u->mode_sel = t->idx; return true;
     case H_BACK: u->detail = false; if (u->view == V_NEW) u->view = V_WORK; return true;
@@ -1255,6 +1304,13 @@ bool aa_ui_key(aa_ui *u, aa_key k, int mods) {
     if (cmd && (k == AA_KEY_ENTER || k == AA_KEY_BACKSPACE)) {
         if (d && strcmp(d->kind, "question") && (k == AA_KEY_BACKSPACE || !d->cut)) resolve(u, d, k == AA_KEY_ENTER);
         return true; /* never falls through to send */
+    }
+    if (u->nmc && u->view == V_WORK && (k == AA_KEY_TAB || k == AA_KEY_UP || k == AA_KEY_DOWN || k == AA_KEY_ESCAPE)) { /* the suggestion list has the keys */
+        if (k == AA_KEY_TAB) mention_take(u, u->mci);
+        else if (k == AA_KEY_UP) u->mci = u->mci > 0 ? u->mci - 1 : u->nmc - 1;
+        else if (k == AA_KEY_DOWN) u->mci = (u->mci + 1) % u->nmc;
+        else { u->nmc = 0; u->mc_hide = u->caret + 1; }
+        return true;
     }
     switch (k) {
     case AA_KEY_ENTER: if (mods & AA_MOD_SHIFT) { if (u->in_len + 1 < sizeof u->input) { memmove(u->input + u->caret + 1, u->input + u->caret, u->in_len - u->caret); u->input[u->caret++] = '\n'; u->in_len++; } } else submit(u); return true;
