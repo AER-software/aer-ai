@@ -596,6 +596,18 @@ CMD(c_schedule_preview) {
     jw_end_arr(w);
     return 0;
 }
+/* an agent's schedules keep the tools its session was denied (only ever widened by union, never cleared) */
+static void stamp_deny(aa_host *h, const aa_caller *c, aj *s) {
+    const aj *me = c && c->session_id ? obj_get(h, AC_COLL_SESSIONS, c->session_id) : NULL;
+    const char *add = aj_str(me, "deny_tools", ""); if (!*add) return;
+    char cur[2200]; snprintf(cur, sizeof cur, "%s", aj_str(s, "deny_tools", ""));
+    char tmp[2200]; snprintf(tmp, sizeof tmp, "%s", add);
+    for (char *sv = NULL, *tk = strtok_r(tmp, ",", &sv); tk; tk = strtok_r(NULL, ",", &sv)) {
+        char pad[2204], nd[84]; snprintf(pad, sizeof pad, ",%s,", cur); snprintf(nd, sizeof nd, ",%s,", tk);
+        if (!strstr(pad, nd) && strlen(cur) + strlen(tk) + 2 < sizeof cur) { if (*cur) strcat(cur, ","); strcat(cur, tk); }
+    }
+    aj_set_str(s, "deny_tools", cur);
+}
 CMD(c_schedule_create) {
     const char *sid0 = sarg(a, "schedule_id");
     if (sid0 && !sched_ctl(h, c, sid0)) FAIL(E_NOT_FOUND, "schedule not found");
@@ -603,6 +615,7 @@ CMD(c_schedule_create) {
     if (sid0 && !s) FAIL(E_NOT_FOUND, "schedule not found");
     if (!sid0 || !c || !c->session_id) aj_set_str(s, "created_by_session", c && c->session_id ? c->session_id : ""); /* new, or a person's edit: owner is the editor */
     if (c && c->session_id) { const aj *me = obj_get(h, AC_COLL_SESSIONS, c->session_id); if (*aj_str(me, "route", "")) aj_set_str(s, "route", aj_str(me, "route", "")); } /* F084: a routed agent's schedules keep its posting limits */
+    stamp_deny(h, c, s);
     char when[160] = "";
     if (sarg(a, "when")) snprintf(when, sizeof when, "%s", sarg(a, "when"));
     else if (sarg(a, "cron")) snprintf(when, sizeof when, "%s", sarg(a, "cron"));
@@ -685,6 +698,7 @@ CMD(c_schedule_set_prompt) {
         aj_set_str(s, "max_mode", aa_mode_name((aa_mode)(old < cap ? old : cap)));
     }
     if (!c || !c->session_id) aj_set_str(s, "created_by_session", ""); /* a person's edit makes it user-owned */
+    stamp_deny(h, c, s);
     aa_host_put(h, AC_COLL_SCHEDULES, id, s);
     jw_kbool(w, "updated", true);
     return 0;
@@ -702,7 +716,8 @@ static void run_schedule(aa_host *h, const char *id, int64_t now, bool manual) {
     const char *prev = aj_str(s, "session", "");
     aj *ps = *prev ? obj_get(h, AC_COLL_SESSIONS, prev) : NULL;
     bool reuse = aj_bool(s, "reuse", true) && ps && !strcmp(aj_str(ps, "cwd", ""), aj_str(s, "cwd", "")) &&
-                 (!aj_get(s, "agent") || !strcmp(aj_str(ps, "agent", ""), aj_str(s, "agent", "")));
+                 (!aj_get(s, "agent") || !strcmp(aj_str(ps, "agent", ""), aj_str(s, "agent", ""))) &&
+                 !strcmp(aj_str(ps, "deny_tools", ""), aj_str(s, "deny_tools", "")); /* a session with other tool limits is not reused */
     if (ps && aa_host_find_run(h, prev)) {
         aj_set_str(rec, "outcome", "skipped: previous run still going"); /* no overlapping runs */
     } else {
@@ -720,6 +735,11 @@ static void run_schedule(aa_host *h, const char *id, int64_t now, bool manual) {
             static const char *const pass[] = { "agent", "mode", "fixture_scenario", "host", NULL };
             for (int i = 0; pass[i]; i++) if (aj_get(s, pass[i])) aj_set_str(oa, pass[i], aj_str(s, pass[i], ""));
             if (aj_get(s, "model_id")) aj_set_str(oa, "model_id", aj_str(s, "model_id", ""));
+            if (*aj_str(s, "deny_tools", "")) {
+                aj *dt = aj_new(AJ_ARR); char tmp[2200]; snprintf(tmp, sizeof tmp, "%s", aj_str(s, "deny_tools", ""));
+                for (char *sv = NULL, *tk = strtok_r(tmp, ",", &sv); tk; tk = strtok_r(NULL, ",", &sv)) aj_push(dt, aj_new_str(tk));
+                aj_set(oa, "deny_tools", dt);
+            }
             clamp_mode(s, oa);
             r = cmd_open_session(h, &sys, oa, sid, &e2);
             aj_free(oa);

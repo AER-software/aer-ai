@@ -3,7 +3,11 @@
  * debounce_ms of quiet; cooldown_ms spaces events; changes made while an aer run works in the
  * folder are absorbed into the baseline (self-generated loopback). Events go through
  * events.ingest, so routes, filters and the event log apply. Runtime state is not journaled:
- * after a restart the first scan is the new baseline. */
+ * after a restart the first scan is the new baseline.
+ * The kernel says when to look: kqueue (macOS) or inotify (Linux) on the folder and its first-level
+ * folders makes the next tick scan at once; the fingerprint stays the judge (a notification is only
+ * a hint), and a slower 5 s scan still catches what the watches do not cover (deeper folders, and
+ * content-only changes on macOS, where a folder watch reports entries but not file writes). */
 #include "cmd_int.h"
 #include "git/git.h"
 #include "git/wtcopy.h"
@@ -15,6 +19,12 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <fcntl.h>
+#if defined(__APPLE__)
+#include <sys/event.h>
+#elif defined(__linux__)
+#include <sys/inotify.h>
+#endif
 
 #define MAX_TRIG 64
 #define SCAN_MAX 20000
@@ -23,7 +33,64 @@ typedef struct {
     bool init; uint64_t fp; char head[160];
     int64_t pending_since, last_change, last_fire, next_poll;
     aa_proc proc; bool running; int64_t run_started; aa_buf tail;
+    int wq; int wfd[64]; int nw; bool watched; /* kernel watch: kqueue/inotify fd (+1, so 0 = none) and, on macOS, the folder fds */
 } trig;
+#define WATCH_DIRS 64
+static bool ignored(const char *rel, const aj *ign);
+static void watch_close(trig *t) {
+    for (int i = 0; i < t->nw; i++) if (t->wfd[i] > 0) close(t->wfd[i] - 1);
+    if (t->wq > 0) close(t->wq - 1);
+    t->wq = 0; t->nw = 0; t->watched = false;
+}
+static void watch_add(trig *t, const char *dir) {
+    if (t->wq <= 0 || t->nw >= WATCH_DIRS) return;
+#if defined(__APPLE__)
+    int fd = open(dir, O_EVTONLY | O_CLOEXEC | O_DIRECTORY | O_NOFOLLOW); if (fd < 0) return;
+    struct kevent kv; EV_SET(&kv, (uintptr_t)fd, EVFILT_VNODE, EV_ADD | EV_CLEAR, NOTE_WRITE | NOTE_EXTEND | NOTE_ATTRIB | NOTE_DELETE | NOTE_RENAME, 0, NULL);
+    if (kevent(t->wq - 1, &kv, 1, NULL, 0, NULL) < 0) { close(fd); return; }
+    t->wfd[t->nw++] = fd + 1;
+#elif defined(__linux__)
+    if (inotify_add_watch(t->wq - 1, dir, IN_MODIFY | IN_CREATE | IN_DELETE | IN_MOVED_FROM | IN_MOVED_TO | IN_ATTRIB | IN_CLOSE_WRITE | IN_DELETE_SELF | IN_ONLYDIR | IN_DONT_FOLLOW) >= 0) t->nw++;
+#else
+    (void)dir;
+#endif
+}
+/* (re)arm the watches on the folder and its first-level folders after a scan */
+static void watch_arm(trig *t, const char *root, const aj *ign) {
+    watch_close(t);
+#if defined(__APPLE__)
+    int q = kqueue(); if (q < 0) return;
+    fcntl(q, F_SETFD, FD_CLOEXEC);
+#elif defined(__linux__)
+    int q = inotify_init1(IN_NONBLOCK | IN_CLOEXEC); if (q < 0) return;
+#else
+    return;
+#endif
+    t->wq = q + 1;
+    watch_add(t, root);
+    DIR *d = opendir(root);
+    for (struct dirent *e; d && (e = readdir(d)) && t->nw < WATCH_DIRS;) {
+        if (e->d_name[0] == '.' && (!e->d_name[1] || !strcmp(e->d_name, "..") || !strcmp(e->d_name, ".git"))) continue;
+        if (ignored(e->d_name, ign)) continue;
+        char f[PATH_MAX]; snprintf(f, sizeof f, "%s/%s", root, e->d_name);
+        struct stat st; if (!lstat(f, &st) && S_ISDIR(st.st_mode)) watch_add(t, f);
+    }
+    if (d) closedir(d);
+    t->watched = t->nw > 0;
+}
+/* did the kernel report anything since the last look? (drains, never blocks) */
+static bool watch_fired(trig *t) {
+    if (t->wq <= 0) return false;
+    bool any = false;
+#if defined(__APPLE__)
+    struct kevent ev[16]; struct timespec z = { 0, 0 }; int n;
+    while ((n = kevent(t->wq - 1, NULL, 0, ev, 16, &z)) > 0) any = true;
+#elif defined(__linux__)
+    _Alignas(struct inotify_event) char buf[4096];
+    while (read(t->wq - 1, buf, sizeof buf) > 0) any = true;
+#endif
+    return any;
+}
 static trig g_t[MAX_TRIG];
 static int g_budget;
 static double g_root_ino, g_root_dev; static bool g_root_bad; /* identity of the folder being scanned */ /* entries all folder scans may visit in one tick */
@@ -93,19 +160,22 @@ static void fire(aa_host *h, const char *src_id, const char *event, aj *payload)
 }
 
 static void tick_folder(aa_host *h, const char *id, const aj *s, trig *t, int64_t now) {
+    if (watch_fired(t)) t->next_poll = now; /* the kernel saw a change: look now */
     if (now < t->next_poll || g_budget <= 0) return;
-    t->next_poll = now + 1000;
+    t->next_poll = now + (t->watched ? 5000 : 1000);
     const char *path = aj_str(s, "path", "");
-    if (!path_same(path)) return;
+    if (!path_same(path)) { watch_close(t); return; }
     char skip[PATH_MAX]; if (!realpath(aa_host_dir(h), skip)) skip[0] = 0;
     uint64_t fp = 1469598103934665603ULL; int n = 0;
     g_root_ino = aj_num(s, "ino", 0); g_root_dev = aj_num(s, "dev", 0); g_root_bad = false;
     scan(path, "", aj_get(s, "ignore"), skip[0] ? skip : NULL, &fp, &n, 0);
     if (g_root_bad) return;
     if (g_budget <= 0) return; /* incomplete scan: not a valid fingerprint; next tick resumes the rotation */
-    if (!t->init) { t->init = true; t->fp = fp; return; }
+    if (!t->init) { t->init = true; t->fp = fp; watch_arm(t, path, aj_get(s, "ignore")); return; }
+    if (fp != t->fp) watch_arm(t, path, aj_get(s, "ignore")); /* folders may have come or gone */
     if (own_run_inside(h, path)) { t->fp = fp; t->pending_since = 0; return; }
     if (fp != t->fp) { t->fp = fp; t->last_change = now; if (!t->pending_since) t->pending_since = now; }
+    if (t->pending_since) t->next_poll = now + 200; /* settling: look again soon to see the quiet period end */
     int64_t deb = AJ_INT(int64_t, s, "debounce_ms", 2000), cool = AJ_INT(int64_t, s, "cooldown_ms", 0);
     if (t->pending_since && now - t->last_change >= deb && now - t->last_fire >= cool) {
         aj *p = aj_new(AJ_OBJ); char title[200]; snprintf(title, sizeof title, "files changed in %s", aj_str(s, "name", path));
@@ -176,7 +246,7 @@ static void tick_command(aa_host *h, const char *id, const aj *s, trig *t, int64
 
 void cmd_triggers_tick(aa_host *h, int64_t now) {
     if (g_for != h) { /* a new host (tests open several): forget runtime state */
-        for (int i = 0; i < MAX_TRIG; i++) { if (g_t[i].running) { aa_proc_stop(&g_t[i].proc, 100, 100); aa_proc_close_fds(&g_t[i].proc); } aa_buf_free(&g_t[i].tail); }
+        for (int i = 0; i < MAX_TRIG; i++) { if (g_t[i].running) { aa_proc_stop(&g_t[i].proc, 100, 100); aa_proc_close_fds(&g_t[i].proc); } aa_buf_free(&g_t[i].tail); watch_close(&g_t[i]); }
         memset(g_t, 0, sizeof g_t); g_for = h;
     }
     g_budget = 40000;
@@ -192,6 +262,11 @@ void cmd_triggers_tick(aa_host *h, int64_t now) {
         trig *t = slot(id); if (!t) continue;
         if (f) tick_folder(h, id, s, t, now); else if (g) tick_git(h, id, s, t, now); else tick_command(h, id, s, t, now);
         cs = aa_host_coll(h, AC_COLL_SOURCES); /* firing may have written to the store */
+    }
+    for (int i = 0; i < MAX_TRIG; i++) { /* a removed or switched-off folder source lets go of its watches */
+        if (!g_t[i].wq) continue;
+        aa_obj *o = aa_coll_get(cs, g_t[i].id);
+        if (!o || !aj_bool(o->v, "on", true)) watch_close(&g_t[i]);
     }
 }
 bool cmd_triggers_active(aa_host *h) {

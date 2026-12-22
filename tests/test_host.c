@@ -2072,6 +2072,18 @@ char q2[600];
             CHECK(strstr(aj_str(obj_get_s(H, OK2), "deny_tools", ""), "Bash") != NULL);
             snprintf(qq, sizeof qq, "{\"cwd\":\"%s\",\"agent\":\"codex\",\"worktree\":false,\"deny_tools\":[\"Bash\"]}", cd); r = call(&CLI, "session.open", qq); CHECK_STR(errcode(r), "permission_denied"); aj_free(r); /* cannot enforce it: refused */
             snprintf(qq, sizeof qq, "{\"cwd\":\"%s\",\"kind\":\"terminal\",\"worktree\":false}", cd); r = call(&ags, "session.open", qq); CHECK_STR(errcode(r), "permission_denied"); aj_free(r); /* a shell would undo the denial */
+            { /* schedules an agent of a restricted session makes keep the denial when they run */
+                for (int k = 0; k < 2; k++) {
+                    snprintf(qq, sizeof qq, "{\"when\":\"every day at 9am\",\"prompt\":\"later\",\"cwd\":\"%s\",\"agent\":\"%s\"}", cd, k ? "codex" : "fixture");
+                    r = call(&ags, "schedule.create", qq); CHECK(ok(r)); aj_free(r);
+                    aa_coll *sc = aa_host_coll(H, AC_COLL_SCHEDULES); char sch[64]; snprintf(sch, sizeof sch, "%s", sc->o[sc->n - 1].id);
+                    CHECK_STR(aj_str(obj_get_t(H, sch), "deny_tools", ""), "Bash,WebFetch");
+                    snprintf(qq, sizeof qq, "{\"schedule_id\":\"%s\"}", sch); r = call(&ags, "schedule.run", qq); aj_free(r);
+                    const aj *sv = obj_get_t(H, sch); const aj *runs = aj_get(sv, "runs"); const aj *last = runs && runs->len ? aj_at(runs, runs->len - 1) : NULL;
+                    if (!k) { const char *ns = aj_str(sv, "session", ""); CHECK(*ns && strstr(aj_str(obj_get_s(H, ns), "deny_tools", ""), "Bash")); }
+                    else CHECK(last && strstr(aj_str(last, "outcome", ""), "deny")); /* codex cannot enforce it: the run is refused */
+                }
+            }
         }
         snprintf(qq, sizeof qq, "{\"session_id\":\"%s\"}", S);
         r = call(&CLI, "instructions.sources", qq); CHECK(aj_bool(r, "project_config_trusted", false));
@@ -2414,6 +2426,24 @@ char q2[600];
             snprintf(q, sizeof q, "{\"session_id\":\"%s\"}", lh); r = call(&CLI, "session.stop", q); aj_free(r); CHECK(pump_until(lh, "cancelled"));
             tend = aa_mono_ms() + 2500; while (aa_mono_ms() < tend) aa_host_step(H, 50);
             r = call(&CLI, "events.log", "{\"source\":\"trigF\",\"limit\":50}"); CHECK(aj_get(r, "events") && aj_get(r, "events")->len == 1); aj_free(r);
+        }
+        { /* kqueue/inotify: a change in the folder or a first-level folder is seen at once (the fallback scan is every 5 s), a deeper one by that scan */
+            char kf[640]; snprintf(kf, sizeof kf, "%s/kw", root);
+            snprintf(cmd, sizeof cmd, "mkdir -p '%s/sub/deep'", kf); CHECK(system(cmd) == 0);
+            snprintf(q, sizeof q, "{\"kind\":\"folder\",\"path\":\"%s\",\"name\":\"trigK\",\"debounce_ms\":100}", kf); r = call(&CLI, "sources.connect", q); CHECK(ok(r)); aj_free(r);
+            int64_t t0 = aa_mono_ms() + 1500; while (aa_mono_ms() < t0) aa_host_step(H, 20); /* baseline and watches */
+            const char *where[3] = { "a.txt", "sub/b.txt", "sub/deep/c.txt" };
+            for (int k = 0; k < 3; k++) {
+                t0 = aa_mono_ms() + 1200; while (aa_mono_ms() < t0) aa_host_step(H, 20); /* past the last scan's settling */
+                snprintf(cmd, sizeof cmd, "echo %d > '%s/%s'", k, kf, where[k]); CHECK(system(cmd) == 0);
+                int64_t wst = aa_mono_ms(), got = -1;
+                while (aa_mono_ms() - wst < 8000 && got < 0) {
+                    aa_host_step(H, 20);
+                    r = call(&CLI, "events.log", "{\"source\":\"trigK\",\"limit\":50}"); if (aj_get(r, "events") && (int)aj_get(r, "events")->len == k + 1) got = aa_mono_ms() - wst; aj_free(r);
+                }
+                if (k < 2) CHECK(got >= 0 && got < 900); /* by the kernel's word, not the 5 s scan */
+                else CHECK(got >= 0); /* deeper: the fallback scan still finds it */
+            }
         }
         { /* a watched folder swapped for a symlink elsewhere is not followed */
             char sw[640]; snprintf(sw, sizeof sw, "%s/swap", tf);
