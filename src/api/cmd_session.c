@@ -1015,6 +1015,7 @@ static int redact_value(aj *v, const char *needle) {
     for (aj *ch = v->child; ch; ch = ch->next) n += redact_value(ch, needle);
     return n;
 }
+static int drop_drafts(aa_host *h, const char *sid);
 CMD(c_session_redact) {
     if (!person_local(c)) FAIL(E_DENIED, "redaction is done by a person on the host computer");
     const char *sid = sarg(a, "session_id"), *needle = aj_str(a, "text", "");
@@ -1037,10 +1038,20 @@ CMD(c_session_redact) {
     }
     aj *s2 = aj_clone(s); int m = redact_value(s2, needle); n += m;
     if (m) aa_host_put(h, AC_COLL_SESSIONS, sid, s2); else aj_free(s2);
+    n += drop_drafts(h, sid); /* unsent text may hold what is being redacted */
     if (n && aa_host_checkpoint(h)) FAIL(E_INTERNAL, "redacted in memory but could not rewrite the store; retry");
     jw_kint(w, "replaced", n);
     jw_kstr(w, "note", "the journal is rewritten; earlier backups or quarantined files (journal.aaj.corrupt.*) are not changed");
     return 0;
+}
+/* drafts of a session (any org: keys are draft:<org>:<sid>) hold unsent text: removed with it */
+static int drop_drafts(aa_host *h, const char *sid) {
+    aa_coll *st = aa_host_coll(h, AC_COLL_SETTINGS); int n = 0; size_t sl = strlen(sid);
+    for (size_t i = st->n; i-- > 0;) {
+        const char *k = st->o[i].id, *colon = strrchr(k, ':');
+        if (!strncmp(k, "draft:", 6) && colon && strlen(colon + 1) == sl && !strcmp(colon + 1, sid)) { aa_host_del(h, AC_COLL_SETTINGS, k); n++; st = aa_host_coll(h, AC_COLL_SETTINGS); }
+    }
+    return n;
 }
 CMD(c_session_purge) {
     if (!person_local(c)) FAIL(E_DENIED, "purging is done by a person on the host computer");
@@ -1051,6 +1062,7 @@ CMD(c_session_purge) {
     aa_coll *ds = aa_host_coll(h, AC_COLL_DECISIONS);
     for (size_t i = ds->n; i-- > 0;) if (!strcmp(aj_str(ds->o[i].v, "session", ""), sid)) aa_host_del(h, AC_COLL_DECISIONS, ds->o[i].id);
     aa_host_transcript_drop(h, sid);
+    drop_drafts(h, sid);
     aa_host_del(h, AC_COLL_SESSIONS, sid);
     if (aa_host_checkpoint(h)) FAIL(E_INTERNAL, "purged in memory but could not rewrite the store; retry");
     jw_kbool(w, "purged", true);

@@ -1087,13 +1087,19 @@ CMD(c_device_revoke) {
 
 /* F003 drafts: the person's unsent text per scope (a session id, or "new"), kept in the store so
  * a restart restores it. Agents have no access. */
+/* key draft:<org>:<scope>; a session scope must be a session the caller can see */
+static int draft_key(aa_host *h, const aa_caller *c, const char *sc, char *id, size_t n, aa_buf *err) {
+    if (strcmp(sc, "new")) { aj *s = obj_get(h, AC_COLL_SESSIONS, sc); if (!s || !cmd_visible(h, c, s)) { aa_buf_puts(err, "session not found"); return E_NOT_FOUND; } }
+    snprintf(id, n, "draft:%s:%s", c && c->org ? c->org : "", sc);
+    return 0;
+}
 static bool draft_scope_ok(const char *s) { if (!s || !*s || strlen(s) > 47) return false; for (; *s; s++) if (!isalnum((unsigned char)*s) && *s != '_' && *s != '-') return false; return true; }
 CMD(c_draft_set) {
     if (c && c->session_id) FAIL(E_DENIED, "drafts belong to people");
     const char *sc = sarg(a, "scope"), *t = aj_str(a, "text", "");
     if (!draft_scope_ok(sc)) FAIL(E_INVALID, "bad scope");
     if (strlen(t) > 16384) FAIL(E_INVALID, "a draft is at most 16 KB");
-    char id[64]; snprintf(id, sizeof id, "draft:%s", sc);
+    char id[160]; int rk = draft_key(h, c, sc, id, sizeof id, err); if (rk) return rk;
     if (!*t) { if (obj_get(h, AC_COLL_SETTINGS, id)) aa_host_del(h, AC_COLL_SETTINGS, id); jw_kbool(w, "cleared", true); return 0; }
     if (!strcmp(aj_str(obj_get(h, AC_COLL_SETTINGS, id), "text", "\x01"), t)) { jw_kbool(w, "unchanged", true); return 0; }
     aj *v = aj_new(AJ_OBJ); aj_set_str(v, "text", t); aj_set_num(v, "ts", (double)aa_host_now(h));
@@ -1105,7 +1111,7 @@ CMD(c_draft_get) {
     if (c && c->session_id) FAIL(E_DENIED, "drafts belong to people");
     const char *sc = sarg(a, "scope");
     if (!draft_scope_ok(sc)) FAIL(E_INVALID, "bad scope");
-    char id[64]; snprintf(id, sizeof id, "draft:%s", sc);
+    char id[160]; int rk = draft_key(h, c, sc, id, sizeof id, err); if (rk) return rk;
     jw_kstr(w, "text", aj_str(obj_get(h, AC_COLL_SETTINGS, id), "text", ""));
     return 0;
 }

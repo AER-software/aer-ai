@@ -489,6 +489,19 @@ int main(void) {
         aa_coll *srcs = aa_host_coll(H, AC_COLL_SOURCES); /* stop polling for the remaining tests */
         while (srcs->n) { char sid2[48]; snprintf(sid2, sizeof sid2, "%s", srcs->o[0].id); aa_host_del(H, AC_COLL_SOURCES, sid2); srcs = aa_host_coll(H, AC_COLL_SOURCES); }
     }
+    { /* F003 drafts: scoped to visible sessions, dropped by purge */
+        char ds2[48]; snprintf(q, sizeof q, "{\"cwd\":\"%s\",\"agent\":\"fixture\",\"title\":\"draftee\"}", root); open_sess(q, ds2);
+        snprintf(q, sizeof q, "{\"scope\":\"%s\",\"text\":\"secret-draft-9931\"}", ds2);
+        aj *r = call(&CLI, "draft.set", q); CHECK(ok(r)); aj_free(r);
+        r = call(&CLI, "draft.set", "{\"scope\":\"s_nope\",\"text\":\"x\"}"); CHECK_STR(errcode(r), "not_found"); aj_free(r);
+        aa_caller ag9 = { "agent", "agent", ds2, "local-user", "" };
+        snprintf(q, sizeof q, "{\"scope\":\"%s\"}", ds2);
+        r = call(&ag9, "draft.get", q); CHECK_STR(errcode(r), "permission_denied"); aj_free(r);
+        r = call(&CLI, "draft.get", q); CHECK_STR(aj_str(r, "text", ""), "secret-draft-9931"); aj_free(r);
+        snprintf(q, sizeof q, "{\"session_id\":\"%s\"}", ds2);
+        r = call(&CLI, "session.purge", q); CHECK(ok(r)); aj_free(r);
+        snprintf(cmd, sizeof cmd, "! grep -rq secret-draft-9931 '%s/state'", root); CHECK(system(cmd) == 0);
+    }
     /* 9. all 36 Diri-compatible MCP names exist and have schemas */
     static const char *diri[] = { "diri_close_session","diri_connect_source","diri_create_route","diri_delete_route","diri_delete_schedule","diri_events_log","diri_events_replay","diri_events_reply","diri_list_children","diri_list_event_sources","diri_list_hosts","diri_list_route_runs","diri_list_routes","diri_list_schedules","diri_list_sessions","diri_notes_append","diri_notes_create","diri_notes_delete_block","diri_notes_list","diri_notes_read","diri_notes_replace","diri_notes_update_block","diri_open_browser","diri_open_session","diri_open_sessions","diri_read_session","diri_report_to_parent","diri_schedule_agent","diri_send_message","diri_set_parent","diri_split_pane","diri_submit_result","diri_tag_agent","diri_update_route","diri_wait_for_session","diri_whoami" };
     int found = 0;
