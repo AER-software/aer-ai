@@ -339,6 +339,7 @@ CMD(c_git_switch) {
 CMD(c_git_fetch) {
     int rc = 0; aj *s = gsess(h, c, a, true, err, &rc); if (!s) return rc;
     const char *rm = sarg(a, "remote"); if (rm && !ref_ok(rm)) FAIL(E_INVALID, "not a remote name");
+    if (cmd_remote_safe(aj_str(s, "cwd", "."), err)) return E_DENIED;
     const char *args[] = { "fetch", "--prune", "--no-recurse-submodules", rm ? rm : "--all", NULL };
     aa_buf o = {0}; int g = gitc(aj_str(s, "cwd", "."), args, &o, 120000); aa_buf_free(&o);
     if (g) FAIL(E_UNAVAILABLE, "fetch failed (network or credentials)");
@@ -347,6 +348,7 @@ CMD(c_git_fetch) {
 }
 CMD(c_git_pull) { /* fast-forward only: anything else is an explicit merge or rebase by a person */
     int rc = 0; aj *s = gsess(h, c, a, true, err, &rc); if (!s) return rc;
+    if (cmd_remote_safe(aj_str(s, "cwd", "."), err)) return E_DENIED;
     const char *args[] = { "pull", "--ff-only", "--no-rebase", "--no-recurse-submodules", NULL };
     aa_buf o = {0}; int g = gitc(aj_str(s, "cwd", "."), args, &o, 120000); aa_buf_free(&o);
     if (g) FAIL(E_CONFLICT, "not a fast-forward (or no upstream): merge or rebase explicitly");
@@ -398,6 +400,7 @@ CMD(c_git_push) {
     if (!confirm || strcmp(confirm, target)) FAIL(E_CONFLICT, "confirm_target must equal the target shown by git.push_preview: %s", target);
     snprintf(spec, sizeof spec, "HEAD:refs/heads/%s", branch);
     if (url[0] == '-') FAIL(E_INVALID, "refusing a push URL that starts with '-'");
+    if (cmd_remote_safe(cwd, err)) return E_DENIED;
     /* to the confirmed URL itself, not the remote name: remote.<name>.* cannot change between preview and push */
     const char *args[] = { "push", "--no-verify", "--porcelain", "--recurse-submodules=no", url, spec, NULL }; /* never --force */
     int g = gitc(cwd, args, &o, 120000);

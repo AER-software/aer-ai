@@ -129,6 +129,8 @@ MCP clients; event sources (HMAC-signed webhooks); scheduled and routed runs.
   is confirmed at the local head; merges pin the reviewed SHA. Tests use a stand-in gh: nothing
   is ever published by the test suite.
 - **Network git from a checkout (F065/F067).** Before push or ls-remote, aer reads config with
-  --show-scope and refuses if the repository or worktree itself sets ssh commands, credential
-  helpers, URL rewrites, pack programs, proxies or includes; only the person's global/system config
-  may. Delivery pins the target repository at start.
+  --show-scope and refuses any key the repository or worktree itself sets outside a plain allowlist
+  (format, remotes' url/fetch, branch tracking, user name/email); ssh commands, helpers, rewrites,
+  signing programs and the rest may come only from the person's global/system config. Applies to
+  git.fetch/pull/push too. Delivery pins the target repository at start. Issue text and titles reach
+  agents only inside a data fence longer than any backtick run.

@@ -1,6 +1,6 @@
 # STATUS
 
-Revision: c382f9e · Platform: Apple M2 Pro, macOS 26.6.2, Apple clang 21 + gcc-14, Xcode iOS 26.5 SDK
+Revision: 43f37dc+ · Platform: Apple M2 Pro, macOS 26.6.2, Apple clang 21 + gcc-14, Xcode iOS 26.5 SDK
 
 ## Next command
 ```
@@ -8,10 +8,15 @@ make sanitize && make verify && packaging/ios/build.sh
 ```
 Linux: `colima start` then build in the `aer-linux` image with openssh-client installed (F092 test; see docs/architecture.md).
 Then, in order: measure the remote model on a real Tailscale link (docs/models/remote-protocol.md) → models for other subsystems → pending features in
-docs/parity.csv (24 pending, 78 partial, 3 blocked, 0 fully verified) → Android (blocked: NDK not installed;
+docs/parity.csv (20 pending, 82 partial, 3 blocked, 1 untested-integration, 0 fully verified) → Android (blocked: NDK not installed;
 installing needs the user's approval).
 
 ## Done (verified on this machine)
+- Since c382f9e (all tests pass: macOS clang+ASan/UBSan, gcc-14, Linux aarch64 gcc ASan; test_host 805/0):
+  F065/F066 forge checks panel, PR preview/exact submit, exact-SHA merge; F067 supervised delivery
+  (rounds and spend bounds, stops for people, auto-merge only at the started head); F064 issues to
+  workspaces. gh runs outside the checkout with --repo; network git (forge and git.fetch/pull/push)
+  refuses checkout-local config beyond a plain allowlist. Stand-in gh only; no real forge was touched.
 - Core, host, server, SDK, MCP, CLI, authorization, git hardening (see git log; earlier entries kept below)
 - Since acd4c3d (all tests pass: macOS clang+ASan/UBSan, gcc-14, Linux aarch64 gcc ASan):
   F040 history search/export/redact/purge · F060/F063 git actions (hunks, recovery, exact commit,
