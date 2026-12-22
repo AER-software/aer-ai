@@ -330,6 +330,42 @@ void aa_host_shutdown(aa_host *h) {
 }
 
 /* ---------- runs ---------- */
+/* F031: a usage limit or an expired sign-in, once per run. The decision to resume is taken when the
+ * run ends (finish_tail), from what was noted here. */
+static void note_limit(aa_host *h, aa_run *r, int kind, const char *text) {
+    aj *s = sess_copy(h, r->sid); if (!s) return;
+    if (aj_num(s, "limit_hit", 0) != 0) { aj_free(s); return; }
+    int64_t reset = 0; aa_limit_classify(text, aa_now_ms(), &reset);
+    aj_set_num(s, "limit_hit", kind); aj_set_num(s, "limit_reset_at", (double)reset); aj_set_str(s, "limit_text", text ? text : "");
+    sess_save(h, r->sid, s);
+    aj *ev = aj_new(AJ_OBJ);
+    if (kind == 1) { aj_set_str(ev, "k", "rate_limit"); aj_set_str(ev, "t", text ? text : "usage limit"); if (reset) aj_set_num(ev, "reset_at", (double)reset); aa_host_event(h, r->sid, ev); aa_host_transition(h, r->sid, AA_EV_RATE_LIMIT); }
+    else {
+        char t[400]; snprintf(t, sizeof t, "Sign-in expired or missing for %s%s%s. Not retried: sign in, then send again.", r->prof->name, *r->prof->login_hint ? ": " : "", r->prof->login_hint);
+        aj_set_str(ev, "k", "error"); aj_set_str(ev, "t", t); aj_set_bool(ev, "sign_in", true); aa_host_event(h, r->sid, ev);
+    }
+}
+/* after a limited run: when to resume, or why not. Only the agent's own session is continued, with a
+ * continuation prompt; aer never re-sends the original request, so no side effect runs twice. */
+static void plan_resume(aa_host *h, const char *sid, aj *s) {
+    int kind = (int)aj_num(s, "limit_hit", 0);
+    int64_t reset = (int64_t)aj_num(s, "limit_reset_at", 0), now = aa_now_ms();
+    aj_set_num(s, "limit_hit", 0);
+    char t[300];
+    if (kind == 2) { aj_set_bool(s, "sign_in_needed", true); return; }
+    int probes = (int)aj_num(s, "limit_probes", 0);
+    const aa_profile *p = aa_profile_find(aj_str(s, "agent", ""));
+    bool resumable = p && (p->caps & AC_RESUME) && *aj_str(s, "native_id", "");
+    if (!resumable) snprintf(t, sizeof t, "Usage limit. aer will not repeat the request on its own (this agent cannot continue its session); send again after it resets.");
+    else if (!reset && probes >= 6) snprintf(t, sizeof t, "Usage limit, reset time unknown: stopped checking after %d tries. Send again when it resets.", probes);
+    else {
+        int64_t until = reset ? reset + 30000 : now + (int64_t)(probes < 4 ? 300000LL << probes : 3600000LL); /* 5, 10, 20, 40, 60, 60 min */
+        if (until < now + 30000) until = now + 30000;
+        aj_set_num(s, "limit_until", (double)until); aj_set_bool(s, "limit_reset_known", reset != 0);
+        snprintf(t, sizeof t, "Usage limit: aer continues this session in %lld min%s (Stop cancels).", (long long)((until - now + 59999) / 60000), reset ? "" : ", reset time unknown");
+    }
+    aj *ev = aj_new(AJ_OBJ); aj_set_str(ev, "k", "status"); aj_set_str(ev, "t", t); aa_host_event(h, sid, ev);
+}
 static void ev_sink(void *ctx, const aa_ev *e);
 typedef struct { aa_host *h; aa_run *r; } sink_ctx;
 
@@ -452,6 +488,7 @@ static void ev_sink(void *ctx, const aa_ev *e) {
         aj_free(ev); return;
     }
     case AE_RESULT: {
+        if (!e->ok) { int64_t rs; int lk = aa_limit_classify(e->text, aa_now_ms(), &rs); if (lk) note_limit(h, r, lk, e->text); }
         aj_set_str(ev, "k", "result"); aj_set_bool(ev, "ok", e->ok); aj_set_str(ev, "t", e->text ? e->text : "");
         aa_host_event(h, r->sid, ev);
         aj *s = sess_copy(h, r->sid);
@@ -460,8 +497,12 @@ static void ev_sink(void *ctx, const aa_ev *e) {
         if (r->prof->proto == AP_CLAUDE_STREAM && r->proc.in >= 0) { close(r->proc.in); r->proc.in = -1; } /* end of turn */
         return;
     }
-    case AE_RATE_LIMIT: aj_set_str(ev, "k", "rate_limit"); aj_set_str(ev, "t", e->text ? e->text : ""); aa_host_event(h, r->sid, ev); aa_host_transition(h, r->sid, AA_EV_RATE_LIMIT); return;
-    case AE_ERROR: aj_set_str(ev, "k", "error"); aj_set_str(ev, "t", e->text ? e->text : ""); break;
+    case AE_RATE_LIMIT: aj_free(ev); note_limit(h, r, 1, e->text); return;
+    case AE_ERROR: {
+        int64_t rs; int lk = aa_limit_classify(e->text, aa_now_ms(), &rs);
+        if (lk) { aj_free(ev); note_limit(h, r, lk, e->text); return; }
+        aj_set_str(ev, "k", "error"); aj_set_str(ev, "t", e->text ? e->text : ""); break;
+    }
     case AE_RAW: aj_set_str(ev, "k", "raw"); aj_set_str(ev, "t", e->text ? e->text : ""); break;
     }
     aa_host_event(h, r->sid, ev);
@@ -532,6 +573,7 @@ int aa_host_start_run(aa_host *h, const char *sid, const char *prompt, aa_buf *e
     aj_set_num(s, "attempt", aj_num(s, "attempt", 0) + 1);
     aj_set_num(s, "gen", aj_num(s, "gen", 0) + 1);
     aj_set_str(s, "pending_prompt", prompt ? prompt : "");
+    aj_set_num(s, "limit_until", 0); aj_set_bool(s, "sign_in_needed", false); aj_set_num(s, "limit_hit", 0);
     sess_save(h, sid, s);
     aj *ev = aj_new(AJ_OBJ); aj_set_str(ev, "k", "user"); aj_set_str(ev, "t", prompt ? prompt : "");
     aa_host_event(h, sid, ev);
@@ -772,9 +814,12 @@ static void finish_tail(aa_host *h, const bgjob *j) {
     aa_sched_finish(h->sched, j->job, e == AA_EV_EXIT_OK);
     /* deliver the next queued follow-up, unless the user stopped (Stop pauses the queue, F023) */
     aj *s2 = sess_copy(h, sid);
+    bool limited = false;
+    if (s2 && aj_num(s2, "limit_hit", 0) != 0) { limited = !j->cancelled; if (limited) plan_resume(h, sid, s2); else aj_set_num(s2, "limit_hit", 0); }
+    else if (s2 && result_ok) aj_set_num(s2, "limit_probes", 0);
     if (s2) {
         aj *q = aj_get(s2, "queue");
-        if (q && q->len && !j->cancelled && !aj_bool(s2, "queue_paused", false)) {
+        if (q && q->len && !j->cancelled && !limited && !aj_bool(s2, "queue_paused", false)) { /* a limited session holds its queue until it resumes */
             aj *first = aj_detach_at(q, 0);
             char *txt = strdup(first && first->s ? first->s : "");
             aj_free(first); sess_save(h, sid, s2);
@@ -822,6 +867,7 @@ void aa_host_arm_timer(aa_host *h, int64_t at, const char *sched_id) {
 }
 extern void aa_cmd_fire_schedule(aa_host *h, const char *sched_id, int64_t now, int64_t due); /* api/cmd.c */
 extern void aa_cmd_tick(aa_host *h, int64_t now);
+static void limits_tick(aa_host *h);
 extern bool cmd_triggers_active(aa_host *h); /* api/triggers.c */
 extern bool cmd_jobs_active(void); /* api/projcfg.c */
 
@@ -841,6 +887,7 @@ int aa_host_pollfds(aa_host *h, struct pollfd *pf, int max, int *timeout_ms) {
     for (size_t i = 0; i < h->nruns; i++) if (h->runs[i]->cancel_requested) { if (*timeout_ms < 0 || *timeout_ms > 50) *timeout_ms = 50; }
     if (cmd_jobs_active() && (*timeout_ms < 0 || *timeout_ms > 200)) *timeout_ms = 200; /* F052 jobs: reap and drain output */
     if (cmd_triggers_active(h) && (*timeout_ms < 0 || *timeout_ms > 1000)) *timeout_ms = 1000; /* F085 polling */
+    if (*timeout_ms < 0 || *timeout_ms > 1000) { aa_coll *ss = &h->c[AC_COLL_SESSIONS]; for (size_t i = 0; i < ss->n; i++) if (aj_num(ss->o[i].v, "limit_until", 0) > 0) { *timeout_ms = 1000; break; } } /* F031 resume timers */
     int n = 0;
     if (h->bg_out && n < max) { pf[n] = (struct pollfd){ h->bg_r, POLLIN, 0 }; g_who[n++] = NULL; }
     for (size_t i = 0; i < h->nruns && n + 2 <= max; i++) {
@@ -902,9 +949,32 @@ void aa_host_process(aa_host *h, struct pollfd *pf, int n) {
         }
     }
     aa_cmd_tick(h, now);
+    limits_tick(h);
     aa_journal_defer(h->j, false);
     if (aa_journal_sync(h->j)) { aj *ev = aj_new(AJ_OBJ); aj_set_str(ev, "k", "error"); aj_set_str(ev, "t", "could not make the journal durable; recent output may be lost on power failure"); aa_host_event(h, "_host", ev); }
     aa_host_gc(h);
+}
+/* F031: continue sessions whose usage limit has reset. Runs in the host, so it goes on after the UI quits. */
+static int64_t g_limit_next;
+static void limits_tick(aa_host *h) {
+    int64_t now = aa_now_ms(); if (now < g_limit_next) return;
+    g_limit_next = now + 1000;
+    aa_coll *ss = &h->c[AC_COLL_SESSIONS];
+    for (size_t i = 0; i < ss->n; i++) {
+        int64_t until = (int64_t)aj_num(ss->o[i].v, "limit_until", 0);
+        if (!until || until > now || aj_bool(ss->o[i].v, "archived", false)) continue;
+        char sid[48]; snprintf(sid, sizeof sid, "%s", ss->o[i].id);
+        if (aa_host_find_run(h, sid)) continue;
+        aj *s = sess_copy(h, sid); if (!s) continue;
+        aj_set_num(s, "limit_until", 0); aj_set_num(s, "limit_probes", aj_num(s, "limit_probes", 0) + 1); aj_set_bool(s, "resume_native", true);
+        sess_save(h, sid, s);
+        aa_buf err = {0};
+        if (aa_host_start_run(h, sid, "Continue the task from where you stopped. Do not repeat steps that already completed.", &err)) {
+            aj *ev = aj_new(AJ_OBJ); aj_set_str(ev, "k", "error"); char t[300]; snprintf(t, sizeof t, "Could not continue after the usage limit: %s", aa_buf_cstr(&err)); aj_set_str(ev, "t", t); aa_host_event(h, sid, ev);
+        }
+        aa_buf_free(&err);
+        ss = &h->c[AC_COLL_SESSIONS];
+    }
 }
 int aa_host_step(aa_host *h, int timeout_ms) {
     int n = aa_host_pollfds(h, g_pf, 2 * MAX_RUNS, &timeout_ms);

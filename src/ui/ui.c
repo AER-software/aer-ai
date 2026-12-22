@@ -425,6 +425,7 @@ static const char *ev_text(const aj *e, char *buf, size_t n, int *font, int *ton
         *tone = okr ? 3 : 4; return buf;
     }
     if (!strcmp(k, "pty")) { *font = AA_FONT_MONO; return aj_str(e, "t", ""); }
+    if (!strcmp(k, "rate_limit")) { snprintf(buf, n, "Usage limit: %s", aj_str(e, "t", "")); *tone = 4; return buf; }
     if (!strcmp(k, "status") || !strcmp(k, "setup") || !strcmp(k, "refused") || !strcmp(k, "error") || !strcmp(k, "gap")) { snprintf(buf, n, "%s", aj_str(e, "t", "")); *tone = !strcmp(k, "status") ? 1 : 4; return buf; }
     if (!strcmp(k, "child_result")) { snprintf(buf, n, "%s (%s): %s", aj_str(e, "agent", ""), aj_str(e, "state", ""), aj_str(e, "t", "")); *tone = 1; return buf; }
     if (!strcmp(k, "replay")) { snprintf(buf, n, "\xE2\x86\xB3 %s", aj_str(e, "t", "Summarized replay")); *tone = 2; return buf; } /* F027: never looks like the original conversation */

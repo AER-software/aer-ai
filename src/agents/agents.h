@@ -81,6 +81,9 @@ typedef struct {
     double cost_usd;           /* < 0 unknown */
 } aa_ev;
 typedef void (*aa_ev_sink)(void *ctx, const aa_ev *e);
+/* F031: an agent error that is a usage/rate limit (1, *reset_ms = when it lifts, 0 if not said)
+ * or an expired/missing sign-in (2); 0 otherwise. Message patterns are inferred, not documented. */
+int aa_limit_classify(const char *msg, int64_t now_ms, int64_t *reset_ms);
 /* Feeds one complete output line. Unknown lines become AE_RAW (never dropped silently). */
 void aa_parse_line(aa_protocol proto, const char *line, size_t n, aa_ev_sink sink, void *ctx);
 /* Encodes host->agent control into stdin bytes. kind: "user" | "permission_response" | "answer". */

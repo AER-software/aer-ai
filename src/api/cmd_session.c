@@ -53,9 +53,9 @@ void cmd_write_session(aa_jw *w, aa_host *h, const char *sid, const aj *s) {
     jw_kstr(w, "id", sid);
     static const char *const str_fields[] = { "title", "kind", "agent", "model", "mode", "state", "cwd", "project", "parent", "host", "branch", "last_result", "icon", "native_id", "worktree", "setup_warning", "imported_from", NULL };
     for (int i = 0; str_fields[i]; i++) { const char *v = aj_str(s, str_fields[i], NULL); if (v) jw_kstr(w, str_fields[i], v); }
-    static const char *const num_fields[] = { "attempt", "created", "updated", "snoozed_until", "pid", "copied_files", "copied_bytes", NULL };
+    static const char *const num_fields[] = { "attempt", "created", "updated", "snoozed_until", "pid", "copied_files", "copied_bytes", "limit_until", "limit_probes", NULL };
     for (int i = 0; num_fields[i]; i++) { aj *v = aj_get(s, num_fields[i]); if (v && v->t == AJ_NUM) jw_kint(w, num_fields[i], (long long)v->num); }
-    static const char *const b_fields[] = { "archived", "pinned", "unread", "settled", "git", "result_ok", "read_only", NULL };
+    static const char *const b_fields[] = { "archived", "pinned", "unread", "settled", "git", "result_ok", "read_only", "sign_in_needed", "limit_reset_known", NULL };
     for (int i = 0; b_fields[i]; i++) { aj *v = aj_get(s, b_fields[i]); if (v && (v->t == AJ_TRUE || v->t == AJ_FALSE)) jw_kbool(w, b_fields[i], v->t == AJ_TRUE); }
     if (aj_get(s, "usage")) { jw_key(w, "usage"); jw_value(w, aj_get(s, "usage")); }
     aj *q = aj_get(s, "queue"); jw_kint(w, "queued", q ? (long long)q->len : 0);
@@ -316,7 +316,7 @@ CMD(c_session_list) {
 }
 
 static bool is_step(const char *k) {
-    static const char *const shown[] = { "user", "text", "result", "question", "approval", "decision", "answer", "status", "refused", "error", "child_result", "revert", "replay" };
+    static const char *const shown[] = { "user", "text", "result", "question", "approval", "decision", "answer", "status", "refused", "error", "child_result", "revert", "replay", "rate_limit" };
     for (size_t i = 0; i < sizeof shown / sizeof *shown; i++) if (!strcmp(k, shown[i])) return false;
     return true;
 }
@@ -455,12 +455,14 @@ CMD(c_session_stop) {
     aj *s = sid ? controlled_session(h, c, sid) : NULL;
     if (!s) FAIL(E_NOT_FOUND, "session not found");
     int r = aa_host_stop_run(h, sid);
+    bool waited = aj_num(s, "limit_until", 0) > 0;
+    if (waited) { aj *ns = obj_copy(h, AC_COLL_SESSIONS, sid); aj_set_num(ns, "limit_until", 0); aa_host_put(h, AC_COLL_SESSIONS, sid, ns); jw_kbool(w, "limit_resume_cancelled", true); } /* F031 */
     /* Stop also cancels tagged child work started from this session (F024) */
     aa_coll *ss = aa_host_coll(h, AC_COLL_SESSIONS); int kids = 0;
     for (size_t i = 0; i < ss->n; i++) if (!strcmp(aj_str(ss->o[i].v, "parent", ""), sid) && aj_bool(ss->o[i].v, "tagged", false)) { char k[48]; snprintf(k, sizeof k, "%s", ss->o[i].id); if (!aa_host_stop_run(h, k)) kids++; }
     jw_kbool(w, "stopping", r == 0);
     jw_kint(w, "children_stopped", kids);
-    if (r) jw_kstr(w, "note", "nothing was running");
+    if (r && !waited) jw_kstr(w, "note", "nothing was running");
     return 0;
 }
 

@@ -102,3 +102,7 @@ MCP clients; event sources (HMAC-signed webhooks); scheduled and routed runs.
   aer's own unreaped child (running or a zombie, checked with `waitid(WNOWAIT)`); once reaped, the pid
   may belong to anyone and is never signalled. Ports bound by other programs are reported, never
   freed by killing. Port probes bind briefly to wildcard/loopback and close at once; nothing listens.
+- **Usage limits (F031).** aer never retries before the provider's stated reset, never switches
+  accounts on its own, and bounds unknown-reset checks to six, then stops. A resume continues the
+  agent's own session with a fixed continuation prompt, so nothing aer sent is replayed; agents that
+  cannot resume are not retried. Expired sign-in is never retried.

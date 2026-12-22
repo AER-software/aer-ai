@@ -501,6 +501,43 @@ int main(void) {
         r = call(&CLI, "settings.revert", "{\"layer\":\"user\",\"key\":\"discovery.external\"}"); aj_free(r);
         unsetenv("CLAUDE_CONFIG_DIR"); unsetenv("CODEX_HOME");
     }
+    { /* F031 usage limits: known reset, "try again in", unknown reset (bounded backoff), expired sign-in */
+        char qq[1400], L1[48], L2[48], L3[48], L4[48];
+        int64_t t0 = aa_now_ms();
+        snprintf(qq, sizeof qq, "{\"cwd\":\"%s\",\"agent\":\"fixture\",\"title\":\"lim\",\"worktree\":false,\"fixture_scenario\":\"limit\",\"prompt\":\"deploy it\"}", proj); open_sess(qq, L1);
+        CHECK(pump_until(L1, "failed"));
+        { aj *s = obj_get_s(H, L1); int64_t u = (int64_t)aj_num(s, "limit_until", 0);
+          CHECK(u >= t0 + 25000 && u <= t0 + 40000 && aj_bool(s, "limit_reset_known", false)); }
+        CHECK(transcript_has(L1, "\"rate_limit\"") && transcript_has(L1, "continues this session in"));
+        snprintf(qq, sizeof qq, "{\"session_id\":\"%s\",\"last_n\":50,\"include_steps\":true}", L1); /* the host keeps the timer: no client needed */
+        { aj *ns = aj_clone(obj_get_s(H, L1)); aj_set_num(ns, "limit_until", (double)(aa_now_ms() - 1)); aa_host_put(H, AC_COLL_SESSIONS, L1, ns); }
+        CHECK(pump_until(L1, "succeeded"));
+        CHECK(transcript_has(L1, "continued after the limit") && transcript_has(L1, "Do not repeat steps"));
+        { aj *r = call(&CLI, "session.read", qq); int execs = 0, users = 0;
+          for (const aj *e = aj_get(r, "events")->child; e; e = e->next) { if (!strcmp(aj_str(e, "k", ""), "tool")) execs++; if (!strcmp(aj_str(e, "k", ""), "user") && strstr(aj_str(e, "t", ""), "deploy it")) users++; }
+          CHECK(execs == 1 && users == 1); aj_free(r); } /* the original request (and its side effect) ran once */
+        CHECK(aj_num(obj_get_s(H, L1), "limit_probes", 9) == 0); /* reset after success */
+        t0 = aa_now_ms();
+        snprintf(qq, sizeof qq, "{\"cwd\":\"%s\",\"agent\":\"fixture\",\"title\":\"lim2\",\"worktree\":false,\"fixture_scenario\":\"limit_in\",\"prompt\":\"x\"}", proj); open_sess(qq, L2);
+        CHECK(pump_until(L2, "failed"));
+        { int64_t u = (int64_t)aj_num(obj_get_s(H, L2), "limit_until", 0); int64_t want = t0 + (2 * 3600 + 5 * 60) * 1000LL + 30000; CHECK(u >= want - 5000 && u <= want + 5000); }
+        snprintf(qq, sizeof qq, "{\"session_id\":\"%s\"}", L2); { aj *r = call(&CLI, "session.stop", qq); CHECK(aj_bool(r, "limit_resume_cancelled", false)); aj_free(r); }
+        CHECK(aj_num(obj_get_s(H, L2), "limit_until", 1) == 0);
+        t0 = aa_now_ms();
+        snprintf(qq, sizeof qq, "{\"cwd\":\"%s\",\"agent\":\"fixture\",\"title\":\"lim3\",\"worktree\":false,\"fixture_scenario\":\"limit_unknown\",\"prompt\":\"x\"}", proj); open_sess(qq, L3);
+        CHECK(pump_until(L3, "failed"));
+        { aj *s = obj_get_s(H, L3); int64_t u = (int64_t)aj_num(s, "limit_until", 0); CHECK(u >= t0 + 295000 && u <= t0 + 310000 && !aj_bool(s, "limit_reset_known", true)); }
+        { aj *ns = aj_clone(obj_get_s(H, L3)); aj_set_num(ns, "limit_until", 0); aj_set_num(ns, "limit_probes", 6); aa_host_put(H, AC_COLL_SESSIONS, L3, ns); } /* backoff used up */
+        snprintf(qq, sizeof qq, "{\"session_id\":\"%s\",\"prompt\":\"again\"}", L3); { aj *r = call(&CLI, "session.send", qq); CHECK(ok(r)); aj_free(r); }
+        CHECK(pump_until(L3, "failed"));
+        { int64_t e = aa_mono_ms() + 300; while (aa_mono_ms() < e) aa_host_step(H, 20); }
+        CHECK(aj_num(obj_get_s(H, L3), "limit_until", 1) == 0 && transcript_has(L3, "stopped checking after 6 tries"));
+        snprintf(qq, sizeof qq, "{\"cwd\":\"%s\",\"agent\":\"fixture\",\"title\":\"lim4\",\"worktree\":false,\"fixture_scenario\":\"auth\",\"prompt\":\"x\"}", proj); open_sess(qq, L4);
+        CHECK(pump_until(L4, "failed"));
+        { int64_t e = aa_mono_ms() + 300; while (aa_mono_ms() < e) aa_host_step(H, 20); }
+        { aj *s = obj_get_s(H, L4); CHECK(aj_bool(s, "sign_in_needed", false) && aj_num(s, "limit_until", 1) == 0); }
+        CHECK(transcript_has(L4, "Not retried") && transcript_has(L4, "\"sign_in\":true"));
+    }
     { /* F055 ports: two servers asking for one port get two ports or an explanation; outside programs are left alone */
         aj *r = call(&CLI, "ports.claim", "{\"name\":\"web\"}"); CHECK(ok(r)); int p1 = (int)aj_num(r, "port", 0); aj_free(r);
         CHECK(p1 >= 41000 && p1 <= 41999);

@@ -7,6 +7,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
+#include <time.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -128,6 +129,17 @@ int main(int argc, char **argv) {
         aj *v; while ((v = wait_for(NULL, NULL))) aj_free(v); /* until stdin closes or a signal */
         result(false, "stdin closed");
     } else if (!strcmp(scenario, "crash")) { emit_text("about to crash"); return 3; }
+    else if (!strncmp(scenario, "limit", 5) || !strcmp(scenario, "auth")) { /* F031: limited until resumed */
+        if (resume && strcmp(scenario, "limit_unknown")) { emit_text("continued after the limit"); result(true, "continued"); aa_buf_free(&task); return 0; }
+        emit("{\"type\":\"tool\",\"name\":\"exec\",\"exit\":0}"); /* a side effect that must not run twice */
+        char m[200];
+        if (!strcmp(scenario, "limit")) snprintf(m, sizeof m, "Claude AI usage limit reached|%lld", (long long)time(NULL) + 2);
+        else if (!strcmp(scenario, "limit_in")) snprintf(m, sizeof m, "You've hit your usage limit. Try again in 2 hours 5 minutes.");
+        else if (!strcmp(scenario, "auth")) snprintf(m, sizeof m, "OAuth token has expired. Please run /login");
+        else snprintf(m, sizeof m, "You've hit your usage limit.");
+        aa_buf t = {0}; jw_init(&w, &t); jw_obj(&w); jw_kstr(&w, "type", "error"); jw_kstr(&w, "text", m); jw_end_obj(&w); emit(aa_buf_cstr(&t)); aa_buf_free(&t);
+        result(false, m); aa_buf_free(&task); return 1;
+    }
     else if (!strcmp(scenario, "multi")) {
         emit_text("step 1: reading");
         emit("{\"type\":\"tool\",\"name\":\"read\",\"path\":\"README.md\"}");

@@ -358,6 +358,16 @@ static void t_yaml(void) {
 }
 
 /* F055: once a child is reaped its pid may be reused; aa_proc_stop must then signal nothing */
+static void t_limit_classify(void) {
+    int64_t r, now = 1700000000000LL;
+    CHECK(aa_limit_classify("Claude AI usage limit reached|1700003600", now, &r) == 1 && r == 1700003600000LL);
+    CHECK(aa_limit_classify("You've hit your usage limit. Try again in 2 hours 5 minutes.", now, &r) == 1 && r == now + 7500000);
+    CHECK(aa_limit_classify("429 Too Many Requests; retry after 30 seconds", now, &r) == 1 && r == now + 30000);
+    CHECK(aa_limit_classify("rate limit exceeded", now, &r) == 1 && r == 0);
+    CHECK(aa_limit_classify("OAuth token has expired. Please run /login", now, &r) == 2);
+    CHECK(aa_limit_classify("file not found", now, &r) == 0 && aa_limit_classify(NULL, now, &r) == 0);
+    CHECK(aa_limit_classify("usage limit|12", now, &r) == 1 && r == 0); /* not a plausible time */
+}
 static void t_proc_reuse(void) {
     const char *quick[] = { "/bin/sh", "-c", "exit 0", NULL }, *lng[] = { "/bin/sleep", "30", NULL };
     aa_proc a, b; aa_spawn_opts oa = { .argv = quick }, ob = { .argv = lng };
@@ -378,6 +388,6 @@ static void t_proc_reuse(void) {
     aa_proc_stop(&b, 50, 50); aa_proc_close_fds(&a); aa_proc_close_fds(&b); aa_proc_close_fds(&g);
 }
 int main(void) {
-    t_yaml(); t_claude_argv(); t_json(); t_fsm(); t_journal(); t_sched(); t_cron(); t_tz(); t_decision(); t_shown_request(); t_proc_reuse();
+    t_yaml(); t_claude_argv(); t_json(); t_fsm(); t_journal(); t_sched(); t_cron(); t_tz(); t_decision(); t_shown_request(); t_proc_reuse(); t_limit_classify();
     return T_DONE();
 }

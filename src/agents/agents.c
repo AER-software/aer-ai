@@ -214,6 +214,40 @@ int aa_build_argv(const aa_profile *p, const char *exe, const aa_start *st, aa_s
 /* ---------- output parsers ---------- */
 static void ev(aa_ev_sink s, void *c, aa_ev e) { s(c, &e); }
 
+static const char *ci_find(const char *h, const char *n) {
+    size_t L = strlen(n);
+    for (; *h; h++) { size_t i = 0; while (i < L && h[i] && (h[i] | 32) == (n[i] | 32)) i++; if (i == L) return h; }
+    return NULL;
+}
+int aa_limit_classify(const char *msg, int64_t now_ms, int64_t *reset_ms) {
+    *reset_ms = 0;
+    if (!msg || !*msg) return 0;
+    static const char *const auth[] = { "oauth token has expired", "please run /login", "not logged in", "invalid api key", "authentication_error", "sign in again", "log in again", "login required", "unauthorized", NULL };
+    for (int i = 0; auth[i]; i++) if (ci_find(msg, auth[i])) return 2;
+    static const char *const lim[] = { "usage limit", "rate limit", "rate_limit", "quota", "too many requests", "limit reached", "overloaded", NULL };
+    bool hit = false; for (int i = 0; lim[i] && !hit; i++) if (ci_find(msg, lim[i])) hit = true;
+    if (!hit) return 0;
+    const char *bar = strrchr(msg, '|'); /* "...limit reached|<unix seconds>" */
+    if (bar) { char *e; long long t = strtoll(bar + 1, &e, 10); if (e > bar + 1 && t > 1000000000LL && t < 100000000000LL) { *reset_ms = t * 1000; return 1; } }
+    static const char *const in[] = { "try again in ", "resets in ", "retry after ", "reset in ", NULL };
+    for (int i = 0; in[i]; i++) {
+        const char *q = ci_find(msg, in[i]); if (!q) continue;
+        q += strlen(in[i]); int64_t total = 0; bool any = false;
+        for (int part = 0; part < 3; part++) {
+            char *e; double n = strtod(q, &e); if (e == q || n < 0) break;
+            while (*e == ' ') e++;
+            int64_t mul = 1000;
+            if ((*e | 32) == 'h') mul = 3600000; else if ((*e | 32) == 'm' && (e[1] | 32) != 's') mul = 60000; else if ((*e | 32) == 'd') mul = 86400000;
+            total += (int64_t)(n * (double)mul); any = true;
+            while (*e && *e != ' ' && *e != ',') e++;
+            while (*e == ' ' || *e == ',') e++;
+            if (!strncmp(e, "and ", 4)) e += 4;
+            q = e;
+        }
+        if (any && total > 0 && total < 8LL * 86400000) { *reset_ms = now_ms + total; return 1; }
+    }
+    return 1;
+}
 static void parse_fixture(const aj *v, aa_ev_sink s, void *c) {
     const char *t = aj_str(v, "type", "");
     if (!strcmp(t, "session")) ev(s, c, (aa_ev){ .kind = AE_SESSION, .id = aj_str(v, "id", ""), .model = aj_str(v, "model", NULL), .cost_usd = -1 });
