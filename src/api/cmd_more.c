@@ -648,9 +648,19 @@ CMD(c_source_connect) {
     const char *base = strrchr(real, '/');
     aj_set_str(s, "name", sarg(a, "name") ? sarg(a, "name") : *real ? (base ? base + 1 : real) : kind);
     if (sarg(a, "secret_env")) aj_set_str(s, "secret_env", sarg(a, "secret_env")); /* name of an env var; the secret itself is never stored */
-    if (aj_get(a, "argv")) aj_set(s, "argv", aj_clone(aj_get(a, "argv")));
-    aj_set_num(s, "interval_ms", aj_num(a, "interval_ms", 60000));
-    aj_set_num(s, "debounce_ms", aj_num(a, "debounce_ms", 2000));
+    if (!strcmp(kind, "command")) { /* F085: setup error now, not a silent failure later */
+        const aj *av = aj_get(a, "argv"); const aj *a0 = av && av->t == AJ_ARR && av->len ? aj_at(av, 0) : NULL;
+        if (!a0 || a0->t != AJ_STR || av->len > 32) { aj_free(s); FAIL(E_INVALID, "command sources need argv (1 to 32 strings)"); }
+        char exe[PATH_MAX];
+        if (aa_which(a0->s, NULL, exe, sizeof exe)) { aj_free(s); FAIL(E_INVALID, "setup error: '%s' was not found (absolute path or trusted PATH)", a0->s); }
+        aj *av2 = aj_new(AJ_ARR); aj_push(av2, aj_new_str(exe));
+        for (size_t k = 1; k < av->len; k++) { const aj *e = aj_at(av, k); if (!e || e->t != AJ_STR) { aj_free(av2); aj_free(s); FAIL(E_INVALID, "argv must be strings"); } aj_push(av2, aj_new_str(e->s)); }
+        aj_set(s, "argv", av2);
+    } else if (aj_get(a, "argv")) aj_set(s, "argv", aj_clone(aj_get(a, "argv")));
+    if (aj_get(a, "ignore")) { const aj *ig = aj_get(a, "ignore"); if (ig->t != AJ_ARR || ig->len > 64) { aj_free(s); FAIL(E_INVALID, "ignore: at most 64 patterns"); } aj_set(s, "ignore", aj_clone(ig)); }
+    aj_set_num(s, "cooldown_ms", aj_numr(a, "cooldown_ms", 0, 0, 86400000));
+    aj_set_num(s, "interval_ms", aj_numr(a, "interval_ms", 60000, 1000, 86400000));
+    aj_set_num(s, "debounce_ms", aj_numr(a, "debounce_ms", 2000, 0, 600000));
     aa_host_put(h, AC_COLL_SOURCES, id, s);
     jw_kstr(w, "source_id", id);
     return 0;
@@ -984,6 +994,7 @@ static aa_host *armed_for;
 void aa_cmd_tick(aa_host *h, int64_t now);
 void aa_cmd_tick(aa_host *h, int64_t now) {
     if (armed_for != h) { armed_for = h; catch_up(h); }
+    cmd_triggers_tick(h, now);
     /* expire pending decisions: default deny after one hour (F020) */
     aa_coll *ds = aa_host_coll(h, AC_COLL_DECISIONS);
     for (size_t i = 0; i < ds->n; i++) {

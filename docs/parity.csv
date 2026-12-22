@@ -83,7 +83,7 @@ F081,07 Scheduling and integrations,partial,macOS arm64; Linux aarch64 (containe
 F082,07 Scheduling and integrations,partial,macOS arm64; Linux aarch64 (container),,,,missed-tick dedup and overlap skip in scheduler; wake-host missing
 F083,07 Scheduling and integrations,untested-integration,,,,,events.ingest/routes exist; no live GitHub/Slack/Linear/Sentry/Vercel run (needs the user's accounts)
 F084,07 Scheduling and integrations,pending,,,,,not implemented yet
-F085,07 Scheduling and integrations,pending,,,,,not implemented yet
+F085,07 Scheduling and integrations,partial,"macOS arm64 (clang+ASan, gcc-14); Linux aarch64 gcc ASan",test_host#F085,tests/test_host.c,(this commit),"folder (fingerprint scan, debounce quiet period: 500-file burst = 1 event; ignore patterns; cooldown), git (commit/branch), command (non-blocking periodic run, fires on failure, missing executable = setup error at connect); changes while an aer run works in the folder are absorbed (loopback). Polling (1 s); runtime state not journaled. Missing: kqueue/inotify, UI"
 F086,07 Scheduling and integrations,partial,macOS arm64; Linux aarch64 (container),,,,"named sources, routes, event log, selective replay"
 F087,07 Scheduling and integrations,pending,,,,,not implemented yet
 F088,07 Scheduling and integrations,pending,,,,,not implemented yet
