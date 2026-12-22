@@ -1,6 +1,6 @@
 # STATUS
 
-Revision: 9f93b0c · Platform: Apple M2 Pro, macOS 26.6.2, Apple clang 21 + gcc-14, Xcode iOS 26.5 SDK
+Revision: 129d8f8 · Platform: Apple M2 Pro, macOS 26.6.2, Apple clang 21 + gcc-14, Xcode iOS 26.5 SDK
 
 ## Next command
 ```
@@ -8,7 +8,7 @@ make sanitize && make verify && packaging/ios/build.sh
 ```
 Linux: `colima start` then build in the `aer-linux` image (see docs/architecture.md).
 Then, in order: measure the remote model on a real Tailscale link (docs/models/remote-protocol.md) → models for other subsystems → pending features in
-docs/parity.csv (50 pending, 52 partial, 0 fully verified) → Android (blocked: NDK not installed;
+docs/parity.csv (46 pending, 56 partial, 0 fully verified) → Android (blocked: NDK not installed;
 installing needs the user's approval).
 
 ## Done (verified on this machine)
@@ -23,7 +23,11 @@ installing needs the user's approval).
   drafts per session (org-scoped; purge/redact delete them), F008 command palette (Cmd/Ctrl+K,
   archived history search, jump to turn, rebinding) · F052/F053/F057 project script import from
   .paradev/.superset config.json, conductor.json, orca.yaml (bounded YAML subset, fuzzed), person-only
-  trust by hash, jobs with log/retry/rollback/cancel.
+  trust by hash, jobs with log/retry/rollback/cancel · F014 layered settings (locked policy wins,
+  comment-preserving edits, malformed files rejected, live) · F027 fork/edit/retry with a fenced,
+  labelled summarized replay (palette Retry/Fork) · F054 root test mode (exclusive lease, stash,
+  recovery after restart, no overwrite of ignored files) · F024 @agent mentions (tagged children,
+  owner only with @owner, Stop cancels all; composer routing).
 - Portable C UI core (src/ui): sessions, transcript, approvals (exact argv, sanitized, never silently
   cut, id+revision bound, keyboard grace), questions, new session, compact phone layout, pairing screen
 - macOS app in C (src/platform/apple/app_mac.c): AppKit via objc runtime; runs; headless PNG snapshots
