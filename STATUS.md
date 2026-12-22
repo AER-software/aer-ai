@@ -1,6 +1,6 @@
 # STATUS
 
-Revision: 5a2d832 · Platform: Apple M2 Pro, macOS 26.6.2, Apple clang 21 + gcc-14, Xcode iOS 26.5 SDK
+Revision: 103f663 · Platform: Apple M2 Pro, macOS 26.6.2, Apple clang 21 + gcc-14, Xcode iOS 26.5 SDK
 
 ## Next command
 ```
@@ -8,7 +8,7 @@ make sanitize && make verify && packaging/ios/build.sh
 ```
 Linux: `colima start` then build in the `aer-linux` image (see docs/architecture.md).
 Then, in order: measure the remote model on a real Tailscale link (docs/models/remote-protocol.md) → models for other subsystems → pending features in
-docs/parity.csv (42 pending, 60 partial, 3 blocked, 0 fully verified) → Android (blocked: NDK not installed;
+docs/parity.csv (36 pending, 66 partial, 3 blocked, 0 fully verified) → Android (blocked: NDK not installed;
 installing needs the user's approval).
 
 ## Done (verified on this machine)
@@ -35,6 +35,12 @@ installing needs the user's approval).
   mid-run keeps the run, the next request needs a replacement) · F009 opt-in Claude Code/Codex session
   discovery and text import (sources untouched, busy = read-only, local person only) · F055 port
   claims with conflict explanations and job port blocks; aa_proc_stop never signals a reaped pid.
+  Since 5a2d832: F031 usage limits (persisted reset, bounded backoff, continuation-only resume, sign-in
+  never retried) · F046 races (isolated worktrees, pinned snapshots, take stages without committing,
+  conflicting combine opens a review worktree) · F050 multi-repo tasks (per-repo bases, failures,
+  diffs; commits never atomic) · F101 note block versions kept and resolved (keep_host/local/merge) ·
+  F037 bounded terminal memory + persisted, searchable, redactable term log (1M lines < 6 MB) ·
+  F087 bots (no secrets, memory proposals, export/import, revoked connectors left out).
 - Portable C UI core (src/ui): sessions, transcript, approvals (exact argv, sanitized, never silently
   cut, id+revision bound, keyboard grace), questions, new session, compact phone layout, pairing screen
 - macOS app in C (src/platform/apple/app_mac.c): AppKit via objc runtime; runs; headless PNG snapshots
