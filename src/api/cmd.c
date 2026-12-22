@@ -146,6 +146,7 @@ static const aa_cmd T[] = {
     { "workers.status", NULL, NULL, "Reconcile a worker with its host and renew its lease; unreachable shows when it is fenced", "worker_id:s*", true, c_workers_status },
     { "workers.stop", NULL, NULL, "Stop a worker on its host", "worker_id:s*", true, c_workers_stop },
     { "workers.replace", NULL, NULL, "Start the work again (optionally elsewhere) only once the old run is reconciled or fenced", "worker_id:s*,host_id:s", true, c_workers_replace },
+    { "session.surface", NULL, NULL, "Show the same conversation as chat or as the agent's own terminal (switching while streaming stops the stream first; one process per session); a non-resumable agent gets a labelled handoff offer", "session_id:s*,surface:s*", true, c_session_surface },
     { "session.stop", NULL, NULL, "Stop the running turn (and tagged child work); queued messages pause", "session_id:s*", true, c_session_stop },
     { "session.close", "diri_close_session", NULL, "Stop and close a session; results are kept", "session_id:s*,force:b", true, c_session_close },
     { "session.tag", "diri_tag_agent", NULL, "Ask another agent; its answer returns to this chat", "agent:s*,prompt:s*,parent_session_id:s,cwd:s,split:s=none|left|right|bottom,wait:b,timeout_s:n,mode:s,fixture_scenario:s,fixture_args:a", true, c_session_tag },

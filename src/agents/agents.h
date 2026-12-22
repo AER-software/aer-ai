@@ -69,6 +69,7 @@ void aa_strv_free(aa_strv *s);
 /* Builds argv (argv[0] = resolved exe). Returns 0, or -1 with *why when the mode cannot be
  * honoured safely (fail closed, F019). */
 int aa_build_argv(const aa_profile *p, const char *exe, const aa_start *st, aa_strv *argv, const char **why);
+int aa_build_terminal_argv(const aa_profile *p, const char *exe, const aa_start *st, aa_strv *a, const char **why); /* F017 */
 
 /* Normalized agent events. */
 typedef enum { AE_SESSION, AE_TEXT, AE_TOOL, AE_PERMISSION, AE_QUESTION, AE_USAGE, AE_RESULT, AE_ERROR, AE_RATE_LIMIT, AE_RAW } aa_ev_kind;

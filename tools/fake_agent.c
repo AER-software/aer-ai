@@ -88,7 +88,17 @@ int main(int argc, char **argv) {
     jw_obj(&w); jw_kstr(&w, "type", "session"); jw_kstr(&w, "id", sid); jw_kstr(&w, "model", model); jw_kbool(&w, "resumed", resume != NULL); jw_end_obj(&w);
     emit(aa_buf_cstr(&b)); aa_buf_free(&b);
 
-    if (!strcmp(scenario, "echo")) { aa_buf t = {0}; aa_buf_printf(&t, "You asked: %s", aa_buf_cstr(&task)); emit_text(aa_buf_cstr(&t)); aa_buf_free(&t); result(true, "done"); }
+    if (!strcmp(scenario, "terminal")) { /* F017: the same conversation as an interactive terminal program */
+        printf("fixture terminal: resumed %s\r\n> ", sid); fflush(stdout);
+        char ln[1024];
+        while (fgets(ln, sizeof ln, stdin)) {
+            ln[strcspn(ln, "\r\n")] = 0;
+            if (!strcmp(ln, "exit")) break;
+            printf("got: %s\r\n> ", ln); fflush(stdout);
+        }
+        return 0;
+    }
+    else if (!strcmp(scenario, "echo")) { aa_buf t = {0}; aa_buf_printf(&t, "You asked: %s", aa_buf_cstr(&task)); emit_text(aa_buf_cstr(&t)); aa_buf_free(&t); result(true, "done"); }
     else if (!strcmp(scenario, "env")) { /* F033 tests: which endpoint settings arrived; secrets shown only as their length */
         static const char *const V[] = { "ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY", "CLAUDE_CODE_USE_BEDROCK", "AWS_REGION", "AWS_PROFILE", "OPENAI_BASE_URL", "CLAUDE_CONFIG_DIR", NULL };
         aa_buf t = {0};

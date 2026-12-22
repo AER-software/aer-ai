@@ -1280,7 +1280,7 @@ CMD(c_draft_get) {
     return 0;
 }
 
-/* F026 push-to-talk. The client captures audio and recognises it (on the device by default); the
+/* F026 push-to-talk (a dictation left open over 10 minutes is abandoned; a new one replaces it). The client captures audio and recognises it (on the device by default); the
  * host keeps the dictation's state: the exact prior draft and cursor, the live preview, who holds
  * the microphone, and whether any recognition leaves the machine. Cancel puts the prior text back
  * byte for byte and releases the microphone; nothing here is needed to type. */
@@ -1300,7 +1300,7 @@ static void dict_preview(const aj *d, const char *heard, aa_buf *out) {
 CMD(c_dictation_begin) {
     char did[200], drid[160]; int r = dict_load(h, c, a, did, drid, err); if (r) return r;
     const aj *cur = obj_get(h, AC_COLL_SETTINGS, did);
-    if (cur && aj_bool(cur, "mic", false)) FAIL(E_CONFLICT, "dictation is already running here (from %s); accept or cancel it first", aj_str(cur, "client", "another client"));
+    if (cur && aj_bool(cur, "mic", false) && aa_host_now(h) - (int64_t)aj_num(cur, "started", 0) < 10 * 60000) FAIL(E_CONFLICT, "dictation is already running here (from %s); accept or cancel it first", aj_str(cur, "client", "another client"));
     const char *eng = aj_str(a, "engine", "local");
     if (strcmp(eng, "local") && strcmp(eng, "external")) FAIL(E_INVALID, "engine is local or external");
     if (!strcmp(eng, "external") && !aj_bool(a, "allow_external", false))

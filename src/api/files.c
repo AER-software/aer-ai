@@ -409,8 +409,12 @@ CMD(c_files_preview) {
         jw_kstr(w, "renderer", "native"); jw_kstr(w, "needs", "pages are drawn by the platform's own PDF viewer (PDFKit on Apple systems) with scripts, actions, forms and links off; this host does not rasterise PDFs");
     } else if (!strcasecmp(ext, "svg") || (has_ci(s, n < 512 ? n : 512, "<svg") && !has_ci(s, n < 512 ? n : 512, "<html"))) {
         jw_kstr(w, "kind", "image"); jw_kstr(w, "format", "svg");
-        bool act = has_ci(s, n, "<script") || has_ci(s, n, "javascript:") || has_ci(s, n, "<foreignObject");
-        for (size_t i = 0; i + 3 < n && !act; i++) if ((s[i] == ' ' || s[i] == '\n' || s[i] == '\t') && (s[i + 1] | 32) == 'o' && (s[i + 2] | 32) == 'n' && isalpha((unsigned char)s[i + 3])) act = true;
+        /* refuse anything that could carry or smuggle code: no XML parser here, so err on the side of refusing */
+        static const char *const bad[] = { "script", "javascript", "foreignobject", "<!doctype", "<!entity", "&#", "<iframe", "<embed", "<object", "<animate", "<set", "<handler", "<listener", "data:text", "xml-stylesheet", NULL };
+        bool act = !utf8_ok(b, n) || memchr(b, 0, n);
+        for (int k = 0; bad[k] && !act; k++) if (has_ci(s, n, bad[k])) act = true;
+        for (size_t i = 0; i + 3 < n && !act; i++) if (strchr(" \t\n\r\f/\"'", s[i]) && (s[i + 1] | 32) == 'o' && (s[i + 2] | 32) == 'n' && isalpha((unsigned char)s[i + 3])) act = true;
+        jw_kstr(w, "draw_as", "an image only (scripts and network off), never as a document");
         jw_kbool(w, "active_content", act);
         if (act) jw_kstr(w, "refused", "this SVG carries scripts, event handlers or embedded HTML; it is not drawn");
         remote_refs(w, s, n);

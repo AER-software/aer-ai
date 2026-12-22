@@ -29,19 +29,23 @@ bool cmd_visible(aa_host *h, const aa_caller *c, const aj *s) {
     for (int i = 0; reads[i]; i++) if (g_aa_cmd_now && !strcmp(g_aa_cmd_now, reads[i])) return true;
     return false;
 }
-/* the nearest session, itself or an ancestor (parent, fork source), that carries a member list */
-static const aj *shared_root(aa_host *h, const aj *s) {
-    for (int depth = 0; s && depth < 16; depth++) {
-        if (aj_get(s, "members")) return s;
-        const char *up = *aj_str(s, "parent", "") ? aj_str(s, "parent", "") : aj_str(aj_get(s, "forked_from"), "session_id", "");
-        s = *up ? obj_get(h, AC_COLL_SESSIONS, up) : NULL;
-    }
-    return NULL;
+/* F103: who may act on a session comes from its own member list or from acl_root, the shared
+ * session it was made from, stamped once at creation (or at sharing) and never changed by moves.
+ * A missing root fails closed: only the session's own principal keeps it. */
+const char *cmd_acl_root_of(aa_host *h, const char *sid) {
+    const aj *s = sid && *sid ? obj_get(h, AC_COLL_SESSIONS, sid) : NULL;
+    if (!s) return NULL;
+    if (aj_get(s, "members")) return sid;
+    return *aj_str(s, "acl_root", "") ? aj_str(s, "acl_root", "") : NULL;
 }
 const char *cmd_role(aa_host *h, const aa_caller *c, const aj *s) {
-    const aj *root = shared_root(h, s);
-    if (!root) return "owner"; /* not shared: as before, everyone in the organization acts on it */
     const char *p = c && c->principal ? c->principal : "local-user";
+    const aj *root = aj_get(s, "members") ? s : NULL;
+    if (!root && *aj_str(s, "acl_root", "")) {
+        root = obj_get(h, AC_COLL_SESSIONS, aj_str(s, "acl_root", ""));
+        if (!root || !aj_get(root, "members")) return !strcmp(p, aj_str(s, "principal", "local-user")) ? "owner" : NULL; /* fail closed */
+    }
+    if (!root) return "owner"; /* never shared: as before, everyone in the organization acts on it */
     if (!strcmp(p, aj_str(root, "principal", "local-user"))) return "owner";
     const aj *x = aj_get(aj_get(root, "members"), p);
     return x ? aj_str(x, "role", NULL) : NULL;
@@ -212,6 +216,7 @@ int cmd_open_session(aa_host *h, const aa_caller *c, const aj *a, char sid[48], 
     aj_set_bool(s, "git", repo.is_git);
     aj_set_str(s, "title", sarg(a, "title") ? sarg(a, "title") : sarg(a, "prompt") ? sarg(a, "prompt") : "New session");
     aj_set_str(s, "parent", parent ? parent : "");
+    { const char *ar = cmd_acl_root_of(h, parent); if (ar) aj_set_str(s, "acl_root", ar); } /* F103: made under a shared session, shared with it */
     aj_set_str(s, "host", sarg(a, "host") ? sarg(a, "host") : "local");
     if (aj_get(a, "lease_s")) { /* F047: a worker placed from another host stops itself unless its lease is renewed */
         int ls = AJ_INT(int, a, "lease_s", 0); if (ls < 30 || ls > 3600) { aj_free(s); FAIL(E_INVALID, "lease_s is 30-3600"); }
@@ -794,7 +799,7 @@ CMD(c_open_browser) {
     char sid[48]; aa_host_new_id(h, "b", sid);
     aj *s = aj_new(AJ_OBJ);
     aj_set_str(s, "kind", "browser"); aj_set_str(s, "url", url); aj_set_str(s, "title", aj_str(a, "title", url));
-    aj_set_str(s, "parent", target ? target : ""); aj_set_str(s, "state", "succeeded"); aj_set_str(s, "org", c && c->org ? c->org : "");
+    aj_set_str(s, "parent", target ? target : ""); { const char *ar = cmd_acl_root_of(h, target); if (ar) aj_set_str(s, "acl_root", ar); } aj_set_str(s, "state", "succeeded"); aj_set_str(s, "org", c && c->org ? c->org : "");
     aj_set_str(s, "agent", "browser"); aj_set_num(s, "created", (double)aa_host_now(h));
     aa_host_put(h, AC_COLL_SESSIONS, sid, s);
     aj *ev = aj_new(AJ_OBJ); aj_set_str(ev, "k", "layout"); aj_set_str(ev, "split", aj_str(a, "split", "right")); aj_set_str(ev, "session", sid); aj_set_str(ev, "url", url);
@@ -1155,7 +1160,7 @@ static int drop_drafts(aa_host *h, const char *sid) {
     aa_coll *st = aa_host_coll(h, AC_COLL_SETTINGS); int n = 0; size_t sl = strlen(sid);
     for (size_t i = st->n; i-- > 0;) {
         const char *k = st->o[i].id, *colon = strrchr(k, ':');
-        if (!strncmp(k, "draft:", 6) && colon && strlen(colon + 1) == sl && !strcmp(colon + 1, sid)) { aa_host_del(h, AC_COLL_SETTINGS, k); n++; st = aa_host_coll(h, AC_COLL_SETTINGS); }
+        if ((!strncmp(k, "draft:", 6) || !strncmp(k, "dict:draft:", 11)) && colon && strlen(colon + 1) == sl && !strcmp(colon + 1, sid)) { aa_host_del(h, AC_COLL_SETTINGS, k); n++; st = aa_host_coll(h, AC_COLL_SETTINGS); }
     }
     return n;
 }
@@ -1173,5 +1178,40 @@ CMD(c_session_purge) {
     if (aa_host_checkpoint(h)) FAIL(E_INTERNAL, "purged in memory but could not rewrite the store; retry");
     jw_kbool(w, "purged", true);
     jw_kstr(w, "note", "removed from the live store and its journal; files in the worktree, git history, your backups and quarantined journal tails are not touched");
+    return 0;
+}
+
+/* F017: show a conversation as native chat or as the agent's own interactive terminal. The switch
+ * may happen while a turn streams: the stream is stopped and the terminal starts only after that
+ * process has exited, so exactly one process owns the session. An agent that cannot resume natively
+ * gets a labelled transcript handoff instead of a pretend switch. */
+CMD(c_session_surface) {
+    if (c && c->session_id) FAIL(E_DENIED, "people choose how they view a session");
+    const char *sid = sarg(a, "session_id"), *to = aj_str(a, "surface", "");
+    aj *s = sid ? visible_session(h, c, sid) : NULL; if (!s) FAIL(E_NOT_FOUND, "session not found");
+    if (strcmp(to, "chat") && strcmp(to, "terminal")) FAIL(E_INVALID, "surface is chat or terminal");
+    const aa_profile *p = aa_profile_find(aj_str(s, "agent", ""));
+    if (!p || !strcmp(aj_str(s, "kind", ""), "terminal") || !strcmp(aj_str(s, "kind", ""), "browser")) FAIL(E_INVALID, "only agent sessions have a chat and a terminal surface");
+    const char *cur = aj_str(s, "surface", p->proto == AP_PTY ? "terminal" : "chat");
+    jw_kstr(w, "agent", p->id); jw_kstr(w, "target", aj_str(s, "host", "local"));
+    if (!strcmp(cur, to)) { jw_kstr(w, "surface", cur); jw_kbool(w, "switched", false); return 0; }
+    if (p->proto == AP_PTY) FAIL(E_INVALID, "%s runs only as a terminal program; it has no native chat stream", p->name);
+    bool resumable = (p->caps & AC_RESUME) && *aj_str(s, "native_id", "");
+    if (!strcmp(to, "terminal") && !resumable) {
+        jw_kstr(w, "surface", cur); jw_kbool(w, "switched", false);
+        jw_key(w, "handoff"); jw_obj(w); jw_kstr(w, "command", "session.fork"); jw_kstr(w, "session_id", sid);
+        jw_kstr(w, "label", "Transcript handoff: a new session starts from a labelled summary of this one; the agent's own memory does not carry over");
+        jw_end_obj(w);
+        return 0;
+    }
+    aa_run *run = aa_host_find_run(h, sid);
+    aj *s2 = obj_copy(h, AC_COLL_SESSIONS, sid);
+    aj_set_str(s2, "surface", to); aj_set_bool(s2, "resume_native", true);
+    if (run && !strcmp(to, "terminal")) aj_set_bool(s2, "surface_pending", true);
+    aa_host_put(h, AC_COLL_SESSIONS, sid, s2);
+    { aj *ev = aj_new(AJ_OBJ); aj_set_str(ev, "k", "status"); aj_set_str(ev, "t", !strcmp(to, "terminal") ? "Opened in the agent's terminal (same conversation)" : "Back to chat (same conversation)"); aa_host_event(h, sid, ev); }
+    if (run) aa_host_stop_run(h, sid); /* the old process goes first */
+    else if (!strcmp(to, "terminal")) { if (aa_host_start_run(h, sid, "", err)) return E_CONFLICT; }
+    jw_kstr(w, "surface", to); jw_kbool(w, "switched", true); jw_kbool(w, "waiting_for_previous_process", run != NULL);
     return 0;
 }

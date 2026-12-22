@@ -17,11 +17,13 @@ MCP clients; event sources (HMAC-signed webhooks); scheduled and routed runs.
 | Reusable grants | token-boundary prefix, principal/host/project binding, never for destructive ops; fail-closed allowlist | decision.c, test_core |
 | Webhooks | HMAC over "<ts>.<body>", 5 minute window, delivery-id dedupe | cmd_more.c |
 
-- F103 shared sessions: membership narrows visibility (outsiders in the organization get not_found); observers are deny-by-default in cmd_visible (the check every session lookup goes through): only session.read and session.members resolve, and session.read gives them the record's outline and replaces key-looking events and results; children and forks inherit the nearest shared ancestor's members. Only the owner's own account shares, revokes or hands over.
+- F103 shared sessions: membership narrows visibility (outsiders in the organization get not_found); observers are deny-by-default in cmd_visible (the check every session lookup goes through): only session.read and session.members resolve, and session.read gives them the record's outline and replaces key-looking events and results; children, forks and browser panes carry an immutable acl_root stamped at creation (or when sharing starts); re-parenting never changes it and a deleted root fails closed (only the session's own principal keeps it). Dictation records go with drafts on redact and purge. Only the owner's own account shares, revokes or hands over.
 
-- F073 previews never run document code or fetch: HTML is reduced to text with active elements, handlers, javascript: URLs and forms removed; SVG with scripts, handlers or foreignObject is refused; PDF actions are flagged and pages go to the platform viewer; remote references are listed only. Paths use files.read's containment (no symlink escapes).
+- F073 previews never run document code or fetch: HTML is reduced to text with active elements, handlers, javascript: URLs and forms removed; SVG is refused on any sign of code or smuggling (no XML parser: entity and character references, DOCTYPE, animation, embeds and handlers with any separator are all refusals) and is drawn only as an image; PDF actions are flagged and pages go to the platform viewer; remote references are listed only. Paths use files.read's containment (no symlink escapes).
 
 - F026 dictation: recognition is local unless the person allows an external engine (the reply states where audio goes); the host stores text only, never audio; one microphone holder per draft.
+
+- F017 surface switch: the terminal form keeps F029's project-config trust gate and the resume-id validation; it starts only after the previous process exited, so two processes never write one conversation.
 
 ## Residual risks (accepted, documented)
 - F103: the key detector is pattern-based and can miss keys an observer then reads in session.read.

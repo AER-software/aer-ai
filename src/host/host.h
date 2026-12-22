@@ -28,6 +28,7 @@ typedef struct aa_run {
     char sid[48];
     aa_proc proc;
     const aa_profile *prof;
+    aa_profile term_prof;  /* F017: the agent's profile as a terminal (raw pty), when the session's surface is terminal */
     aa_buf line;          /* partial output line (never rendered as complete text) */
     int attempt;
     uint64_t gen;         /* fencing generation for this attempt */

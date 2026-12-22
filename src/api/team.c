@@ -16,6 +16,22 @@ static void audit(aa_host *h, const char *sid, const aa_caller *c, const char *w
     aj_set_str(ev, "t", t); aa_host_event(h, sid, ev);
 }
 
+/* sessions already made from this one (children, forks, their children) take it as their acl_root */
+static void stamp_descendants(aa_host *h, const char *root) {
+    for (int pass = 0, changed = 1; changed && pass < 32; pass++) {
+        changed = 0; aa_coll *ss = aa_host_coll(h, AC_COLL_SESSIONS);
+        for (size_t i = 0; i < ss->n; i++) {
+            const aj *x = ss->o[i].v; if (*aj_str(x, "acl_root", "") || aj_get(x, "members")) continue;
+            const char *up1 = aj_str(x, "parent", ""), *up2 = aj_str(aj_get(x, "forked_from"), "session_id", "");
+            bool under = !strcmp(up1, root) || !strcmp(up2, root);
+            if (!under) { const char *r1 = cmd_acl_root_of(h, up1), *r2 = cmd_acl_root_of(h, up2); under = (r1 && !strcmp(r1, root)) || (r2 && !strcmp(r2, root)); }
+            if (!under) continue;
+            char id[64]; snprintf(id, sizeof id, "%s", ss->o[i].id);
+            aj *y = aj_clone(x); aj_set_str(y, "acl_root", root); aa_host_put(h, AC_COLL_SESSIONS, id, y); changed = 1;
+            ss = aa_host_coll(h, AC_COLL_SESSIONS);
+        }
+    }
+}
 CMD(c_session_share) {
     const char *sid = sarg(a, "session_id"), *p = sarg(a, "principal"), *role = aj_str(a, "role", "observer");
     if (!principal_ok(p)) FAIL(E_INVALID, "principal: the person's account name");
@@ -25,7 +41,9 @@ CMD(c_session_share) {
     aj *m = aj_get(s, "members"); if (!m) { aj_set(s, "members", aj_new(AJ_OBJ)); m = aj_get(s, "members"); }
     if (m->len >= 50) { aj_free(s); FAIL(E_CONFLICT, "a session has at most 50 members"); }
     aj *x = aj_new(AJ_OBJ); aj_set_str(x, "role", role); aj_set_num(x, "since", (double)aa_host_now(h)); aj_set(m, p, x);
+    bool first = !aj_get(obj_get(h, AC_COLL_SESSIONS, sid), "members");
     aa_host_put(h, AC_COLL_SESSIONS, sid, s); audit(h, sid, c, "added", p, role);
+    if (first) stamp_descendants(h, sid);
     jw_kstr(w, "principal", p); jw_kstr(w, "role", role);
     return 0;
 }

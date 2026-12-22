@@ -747,6 +747,9 @@ char q2[600];
             CHECK(aj_get(r, "remote_blocked")->len == 3); aj_free(r);
             r = PV("bad.svg"); CHECK(aj_bool(r, "active_content", false) && *aj_str(r, "refused", "")); aj_free(r);
             r = PV("ok.svg"); CHECK(!aj_bool(r, "active_content", true) && !aj_get(r, "refused")); aj_free(r);
+            { const char *sneaky[3] = { "<svg/onload=x()>", "<svg><a xlink:href=\"jav&#x61;script:x\">t</a></svg>", "<svg><set attributeName=\"href\" to=\"x\"/></svg>" };
+              for (int k = 0; k < 3; k++) { snprintf(pp, sizeof pp, "%s/s%d.svg", fd7, k); pf = fopen(pp, "wb"); fputs(sneaky[k], pf); fclose(pf);
+                char rel[16]; snprintf(rel, sizeof rel, "s%d.svg", k); r = call(&CLI, "files.preview", FQ("{\"session_id\":\"%s\",\"path\":\"%s\"}", FS, rel)); CHECK(aj_bool(r, "active_content", false)); aj_free(r); } }
             r = PV("a.pdf"); CHECK_STR(aj_str(r, "kind", ""), "pdf"); CHECK(aj_num(r, "pages", 0) == 2 && aj_bool(r, "active_content", false) && strstr(aj_str(r, "needs", ""), "PDFKit")); aj_free(r);
             r = PV("plan.md"); CHECK_STR(aj_str(r, "kind", ""), "markdown"); CHECK(strstr(aj_str(r, "needs", ""), "Mermaid") && aj_get(r, "remote_blocked")->len == 1);
             { bool tab = false, mer = false; for (const aj *x = aj_get(r, "blocks")->child; x; x = x->next) { if (!strcmp(aj_str(x, "type", ""), "table")) tab = true; if (!strcmp(aj_str(x, "renderer", ""), "source")) mer = true; } CHECK(tab && mer); }
@@ -1453,7 +1456,10 @@ char q2[600];
           snprintf(q3, sizeof q3, "{\"session_id\":\"%s\"}", FK);
           r = call(&dee, "session.read", q3); CHECK_STR(errcode(r), "not_found"); aj_free(r); /* a fork of a shared session stays shared */
           r = call(&ana, "session.read", q3); CHECK(ok(r)); aj_free(r);
-          r = call(&ana, "session.send", "{}"); aj_free(r); }
+          snprintf(q3, sizeof q3, "{\"session_id\":\"%s\",\"parent_session_id\":\"\"}", FK); r = call(&bo, "session.set_parent", q3); CHECK(ok(r)); aj_free(r);
+          snprintf(q3, sizeof q3, "{\"session_id\":\"%s\"}", FK); r = call(&bo, "session.read", q3); CHECK(ok(r) && !*aj_str(aj_get(r, "session"), "parent", "")); aj_free(r);
+          snprintf(q3, sizeof q3, "{\"session_id\":\"%s\"}", FK); r = call(&dee, "session.read", q3); CHECK_STR(errcode(r), "not_found"); aj_free(r); /* moves never unshare */
+        }
         snprintf(q3, sizeof q3, "{\"session_id\":\"%s\",\"principal\":\"dee\",\"role\":\"editor\"}", TS3); r = call(&bo, "session.share", q3); CHECK_STR(errcode(r), "permission_denied"); aj_free(r); /* editors do not manage people */
         /* approvals: the observer cannot; of two editors at once, exactly one decides */
         snprintf(q3, sizeof q3, "{\"decision_id\":\"%s\",\"allow\":true}", D3); r = call(&ana, "decision.resolve", q3); CHECK_STR(errcode(r), "not_found"); aj_free(r);
@@ -1487,6 +1493,38 @@ char q2[600];
         { aa_caller ag = { "agent", "x", "s-1", "local-user", "" }; r = call(&ag, "dictation.begin", "{\"scope\":\"new\"}"); CHECK_STR(errcode(r), "permission_denied"); aj_free(r); }
         r = call(&CLI, "draft.set", "{\"scope\":\"new\",\"text\":\"\"}"); aj_free(r);
     }
+#ifdef AA_HAVE_AER_VT
+    { /* F017 chat and terminal for one conversation: switch while streaming, one process at a time, handoff when not resumable */
+        char q7[900], S7[48]; aj *r;
+        snprintf(q7, sizeof q7, "{\"cwd\":\"%s\",\"agent\":\"fixture\",\"title\":\"surf\",\"worktree\":false}", proj); open_sess(q7, S7);
+        snprintf(q7, sizeof q7, "{\"session_id\":\"%s\",\"surface\":\"terminal\"}", S7);
+        r = call(&CLI, "session.surface", q7); CHECK(ok(r) && !aj_bool(r, "switched", true)); CHECK_STR(aj_str(aj_get(r, "handoff"), "command", ""), "session.fork"); CHECK(strstr(aj_str(aj_get(r, "handoff"), "label", ""), "Transcript handoff")); aj_free(r);
+        aj *ss = aj_clone(aa_coll_get(aa_host_coll(H, AC_COLL_SESSIONS), S7)->v); aj_set_str(ss, "fixture_scenario", "hang"); aa_host_put(H, AC_COLL_SESSIONS, S7, ss);
+        snprintf(q7, sizeof q7, "{\"session_id\":\"%s\",\"prompt\":\"work\"}", S7); r = call(&CLI, "session.send", q7); CHECK(ok(r)); aj_free(r);
+        CHECK(pump_until(S7, "running"));
+        for (int i = 0; i < 50 && !*aj_str(aa_coll_get(aa_host_coll(H, AC_COLL_SESSIONS), S7)->v, "native_id", ""); i++) aa_host_step(H, 20);
+        char nat[64]; snprintf(nat, sizeof nat, "%s", aj_str(aa_coll_get(aa_host_coll(H, AC_COLL_SESSIONS), S7)->v, "native_id", "")); CHECK(nat[0]);
+        snprintf(q7, sizeof q7, "{\"session_id\":\"%s\",\"surface\":\"terminal\"}", S7);
+        r = call(&CLI, "session.surface", q7); CHECK(ok(r) && aj_bool(r, "switched", false) && aj_bool(r, "waiting_for_previous_process", false)); CHECK_STR(aj_str(r, "target", ""), "local"); aj_free(r);
+        { bool up = false; for (int i = 0; i < 400 && !up; i++) { aa_host_step(H, 20); aa_run *rn = aa_host_find_run(H, S7); up = rn && !rn->done && rn->prof->proto == AP_PTY; } CHECK(up); }
+        /* event order: the stream exited before the terminal spawned, which resumed the same native conversation */
+        { aa_transcript *t = aa_host_transcript(H, S7); int spawns = 0; bool exit_between = false, resumed = false;
+          for (size_t i = 0; t && i < t->n; i++) { const char *j = t->e[i].json;
+            if (strstr(j, "\"k\":\"spawn\"")) { spawns++; if (spawns == 2) { char want[120]; snprintf(want, sizeof want, "--scenario terminal --resume %s", nat); resumed = strstr(j, want) != NULL; } }
+            if (strstr(j, "\"k\":\"exit\"") && spawns == 1) exit_between = true; }
+          CHECK(spawns == 2 && exit_between && resumed); }
+        snprintf(q7, sizeof q7, "{\"session_id\":\"%s\",\"text\":\"hello\\r\",\"confirm_multiline\":true}", S7); r = call(&CLI, "terminal.paste", q7); CHECK(ok(r)); aj_free(r);
+        { bool seen = false; for (int i = 0; i < 200 && !seen; i++) { aa_host_step(H, 20); snprintf(q7, sizeof q7, "{\"session_id\":\"%s\"}", S7); r = call(&CLI, "terminal.screen", q7); char *dd = aj_dump(r); seen = strstr(dd, "got: hello") != NULL; free(dd); aj_free(r); } CHECK(seen); }
+        snprintf(q7, sizeof q7, "{\"session_id\":\"%s\",\"surface\":\"chat\"}", S7); r = call(&CLI, "session.surface", q7); CHECK(ok(r) && aj_bool(r, "switched", false)); aj_free(r);
+        { bool gone = false; for (int i = 0; i < 400 && !gone; i++) { aa_host_step(H, 20); aa_run *rn = aa_host_find_run(H, S7); gone = !rn || rn->done; } CHECK(gone); }
+        ss = aj_clone(aa_coll_get(aa_host_coll(H, AC_COLL_SESSIONS), S7)->v); aj_set_str(ss, "fixture_scenario", "echo"); aa_host_put(H, AC_COLL_SESSIONS, S7, ss);
+        { bool idle = false; for (int i = 0; i < 400 && !idle; i++) { aa_host_step(H, 20); char st7[32]; state_of(S7, st7, sizeof st7); idle = !aa_host_find_run(H, S7) && (!strcmp(st7, "succeeded") || !strcmp(st7, "cancelled") || !strcmp(st7, "failed")); } CHECK(idle); }
+        snprintf(q7, sizeof q7, "{\"session_id\":\"%s\",\"prompt\":\"again\"}", S7); r = call(&CLI, "session.send", q7); CHECK(ok(r)); aj_free(r);
+        CHECK(pump_until(S7, "succeeded")); CHECK(transcript_has(S7, "You asked: again"));
+        { aa_transcript *t = aa_host_transcript(H, S7); const char *last = NULL; for (size_t i = 0; t && i < t->n; i++) if (strstr(t->e[i].json, "\"k\":\"spawn\"")) last = t->e[i].json;
+          char want[100]; snprintf(want, sizeof want, "--resume %s", nat); CHECK(last && strstr(last, want) && strstr(last, "--scenario echo")); }
+    }
+#endif
     { /* F070 an eight-column table: edit, reorder rows and columns, move a block selection, undo, Markdown round trip */
         aj *r = call(&CLI, "notes.create", "{\"title\":\"grid\",\"markdown\":\"# Plan\\n\\n| a | b | c | d | e | f | g | h |\\n|---|---|---|---|---|---|---|---|\\n| 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 |\\n| x | y |\\n\\nafter\\n\\n- [ ] task\"}");
         CHECK(ok(r)); char N[48], T[48], P[48], A[48], K[48]; const aj *bl = aj_get(aj_get(r, "note"), "blocks");

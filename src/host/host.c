@@ -666,8 +666,7 @@ int aa_host_start_run(aa_host *h, const char *sid, const char *prompt, aa_buf *e
     aj_set_str(s, "pending_prompt", prompt ? prompt : "");
     aj_set_num(s, "limit_until", 0); aj_set_bool(s, "sign_in_needed", false); aj_set_num(s, "limit_hit", 0);
     sess_save(h, sid, s);
-    aj *ev = aj_new(AJ_OBJ); aj_set_str(ev, "k", "user"); aj_set_str(ev, "t", prompt ? prompt : "");
-    aa_host_event(h, sid, ev);
+    if (prompt && *prompt) { aj *ev = aj_new(AJ_OBJ); aj_set_str(ev, "k", "user"); aj_set_str(ev, "t", prompt); aa_host_event(h, sid, ev); }
     if (add_job(h, sid) < 0) { aa_buf_puts(err, "scheduler full"); return -1; }
     return 0;
 }
@@ -807,7 +806,9 @@ static int spawn_agent(aa_host *h, const char *sid, int job, aj *s, const aa_pro
         aa_buf_free(&pe);
     }
     aa_strv argv = {0}; const char *why;
-    if (aa_build_argv(p, pr.path, &stt, &argv, &why)) { aa_strv_free(&penv);
+    bool term = !strcmp(aj_str(s, "surface", "chat"), "terminal") && p->proto != AP_PTY;
+    if (term) stt.resume_id = aj_str(s, "native_id", NULL);
+    if ((term ? aa_build_terminal_argv : aa_build_argv)(p, pr.path, &stt, &argv, &why)) { aa_strv_free(&penv);
         aj *ev = aj_new(AJ_OBJ); aj_set_str(ev, "k", "refused"); aj_set_str(ev, "t", why);
         aa_host_event(h, sid, ev);
         aa_host_transition(h, sid, AA_EV_SPAWN_FAILED);
@@ -817,7 +818,7 @@ static int spawn_agent(aa_host *h, const char *sid, int job, aj *s, const aa_pro
     aa_run *r = calloc(1, sizeof *r);
     if (!r || h->nruns == MAX_RUNS) { free(r); aa_strv_free(&argv); aa_strv_free(&penv); aj_free(s); aa_host_transition(h, sid, AA_EV_SPAWN_FAILED); aa_sched_finish(h->sched, job, false); return -1; }
     snprintf(r->sid, sizeof r->sid, "%s", sid);
-    r->prof = p; r->attempt = AJ_INT(int, s, "attempt", 1); r->gen = AJ_INT(uint64_t, s, "gen", 1); r->sched_job = job;
+    r->prof = p; if (term) { r->term_prof = *p; r->term_prof.proto = AP_PTY; r->prof = &r->term_prof; } r->attempt = AJ_INT(int, s, "attempt", 1); r->gen = AJ_INT(uint64_t, s, "gen", 1); r->sched_job = job;
     /* environment: inherited, minus aer's own secrets; plus the session identity for MCP tools */
     char e1[96]; snprintf(e1, sizeof e1, "AER_AI_SESSION=%s", sid);
     char e2[PATH_MAX + 16]; snprintf(e2, sizeof e2, "AER_AI_STATE=%s", h->dir);
@@ -832,13 +833,13 @@ static int spawn_agent(aa_host *h, const char *sid, int job, aj *s, const aa_pro
     for (char **x = environ; *x; x++) if (strncmp(*x, "AER_AI_", 7) && !(*aj_str(s, "provider", "") && provider_var(*x)) && !replaced_var(*x, &penv)) env[k++] = *x; /* a provider's own variables replace inherited ones */
     for (size_t i = 0; i < penv.n; i++) env[k++] = penv.v[i];
     env[k++] = e1; env[k++] = e2; env[k++] = e3; env[k] = NULL;
-    aa_spawn_opts so = { .argv = (const char *const *)argv.v, .env = env, .cwd = cwd, .pty = p->proto == AP_PTY, .rows = 40, .cols = 120 };
+    aa_spawn_opts so = { .argv = (const char *const *)argv.v, .env = env, .cwd = cwd, .pty = r->prof->proto == AP_PTY, .rows = 40, .cols = 120 };
     int rr = aa_proc_spawn(&r->proc, &so);
     free(env); aa_strv_free(&penv);
     aj *ev = aj_new(AJ_OBJ); aj_set_str(ev, "k", "spawn");
     aa_buf cmd = {0}; for (size_t i = 0; i < argv.n; i++) { if (i) aa_buf_putc(&cmd, ' '); aa_buf_puts(&cmd, argv.v[i]); }
     aj_set_str(ev, "endpoint", endp[0] ? endp : "the agent's own sign-in");
-    aj_set_str(ev, "argv", aa_buf_cstr(&cmd)); aj_set_str(ev, "version", pr.version); aj_set_str(ev, "protocol", aa_proto_name(p->proto));
+    aj_set_str(ev, "argv", aa_buf_cstr(&cmd)); aj_set_str(ev, "version", pr.version); aj_set_str(ev, "protocol", aa_proto_name(r->prof->proto)); if (term) aj_set_str(ev, "surface", "terminal");
     if (rr) aj_set_str(ev, "error", strerror(-rr));
     aa_buf_free(&cmd); aa_strv_free(&argv);
     aa_host_event(h, sid, ev);
@@ -851,7 +852,7 @@ static int spawn_agent(aa_host *h, const char *sid, int job, aj *s, const aa_pro
     aj_set_str(s, "state", "starting");
     sess_save(h, sid, s);
     aa_host_transition(h, sid, AA_EV_SPAWNED);
-    if (p->proto == AP_CLAUDE_STREAM) aa_host_send_input(h, sid, "user", NULL, false, prompt);
+    if (r->prof->proto == AP_CLAUDE_STREAM) aa_host_send_input(h, sid, "user", NULL, false, prompt);
     return 0;
 }
 
@@ -952,7 +953,14 @@ static void finish_tail(aa_host *h, const bgjob *j) {
             aa_host_start_run(h, sid, txt, &err); aa_buf_free(&err); free(txt);
         } else {
             if (j->cancelled && q && q->len) aj_set_bool(s2, "queue_paused", true);
+            bool sw = aj_bool(s2, "surface_pending", false);
+            if (sw) { aj_set_bool(s2, "surface_pending", false); aj_set_bool(s2, "resume_native", true); }
             sess_save(h, sid, s2);
+            if (sw) { /* F017: the stream's process has exited; only now does the terminal start (one process per session) */
+                aa_buf err = {0};
+                if (aa_host_start_run(h, sid, "", &err)) { aj *ev2 = aj_new(AJ_OBJ); aj_set_str(ev2, "k", "refused"); aj_set_str(ev2, "t", aa_buf_cstr(&err)); aa_host_event(h, sid, ev2); }
+                aa_buf_free(&err);
+            }
         }
     }
 }

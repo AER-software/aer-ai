@@ -142,13 +142,32 @@ void aa_strv_push(aa_strv *s, const char *x) {
 }
 void aa_strv_free(aa_strv *s) { for (size_t i = 0; i < s->n; i++) free(s->v[i]); free(s->v); *s = (aa_strv){0}; }
 
+static bool resume_id_ok(const char *r) { /* a native id may come from another tool's files: never let it read as a flag */
+    bool okid = r && *r && *r != '-' && strlen(r) <= 128;
+    for (; okid && *r; r++) if (!(((*r | 32) >= 'a' && (*r | 32) <= 'z') || (*r >= '0' && *r <= '9') || *r == '-' || *r == '_' || *r == '.')) okid = false;
+    return okid;
+}
+/* F017: the same conversation in the agent's own interactive terminal, resumed by its native id */
+int aa_build_terminal_argv(const aa_profile *p, const char *exe, const aa_start *st, aa_strv *a, const char **why) {
+    *why = NULL;
+    if (p->proto == AP_PTY) return aa_build_argv(p, exe, st, a, why); /* already a terminal agent */
+    if (!(p->caps & AC_RESUME) || !st->resume_id) { *why = "this agent cannot reopen its conversation in a terminal; use a transcript handoff"; return -1; }
+    if (!resume_id_ok(st->resume_id)) { *why = "the session id to resume is not a valid id"; return -1; }
+    aa_strv_push(a, exe);
+    switch (p->proto) {
+    case AP_FIXTURE: aa_strv_push(a, "--scenario"); aa_strv_push(a, "terminal"); aa_strv_push(a, "--resume"); aa_strv_push(a, st->resume_id); return 0;
+    case AP_CLAUDE_STREAM:
+        aa_strv_push(a, "--resume"); aa_strv_push(a, st->resume_id);
+        if (st->model) { aa_strv_push(a, "--model"); aa_strv_push(a, st->model); }
+        if (!st->project_config) { aa_strv_push(a, "--setting-sources"); aa_strv_push(a, "user"); aa_strv_push(a, "--strict-mcp-config"); } /* F029 holds here too */
+        return 0;
+    case AP_CODEX_JSONL: aa_strv_push(a, "resume"); aa_strv_push(a, st->resume_id); return 0;
+    default: *why = "no terminal form is known for this agent; use a transcript handoff"; return -1;
+    }
+}
 int aa_build_argv(const aa_profile *p, const char *exe, const aa_start *st, aa_strv *a, const char **why) {
     *why = NULL;
-    if (st->resume_id) { /* a native id may come from another tool's files: never let it read as a flag */
-        const char *r = st->resume_id; bool okid = *r && *r != '-' && strlen(r) <= 128;
-        for (; okid && *r; r++) if (!(((*r | 32) >= 'a' && (*r | 32) <= 'z') || (*r >= '0' && *r <= '9') || *r == '-' || *r == '_' || *r == '.')) okid = false;
-        if (!okid) { *why = "the session id to resume is not a valid id"; return -1; }
-    }
+    if (st->resume_id && !resume_id_ok(st->resume_id)) { *why = "the session id to resume is not a valid id"; return -1; }
     aa_strv_push(a, exe);
     switch (p->proto) {
     case AP_FIXTURE:
