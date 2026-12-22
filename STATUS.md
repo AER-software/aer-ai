@@ -1,6 +1,6 @@
 # STATUS
 
-Revision: 129d8f8 · Platform: Apple M2 Pro, macOS 26.6.2, Apple clang 21 + gcc-14, Xcode iOS 26.5 SDK
+Revision: 5a2d832 · Platform: Apple M2 Pro, macOS 26.6.2, Apple clang 21 + gcc-14, Xcode iOS 26.5 SDK
 
 ## Next command
 ```
@@ -8,7 +8,7 @@ make sanitize && make verify && packaging/ios/build.sh
 ```
 Linux: `colima start` then build in the `aer-linux` image (see docs/architecture.md).
 Then, in order: measure the remote model on a real Tailscale link (docs/models/remote-protocol.md) → models for other subsystems → pending features in
-docs/parity.csv (46 pending, 56 partial, 0 fully verified) → Android (blocked: NDK not installed;
+docs/parity.csv (42 pending, 60 partial, 3 blocked, 0 fully verified) → Android (blocked: NDK not installed;
 installing needs the user's approval).
 
 ## Done (verified on this machine)
@@ -28,6 +28,13 @@ installing needs the user's approval).
   labelled summarized replay (palette Retry/Fork) · F054 root test mode (exclusive lease, stash,
   recovery after restart, no overwrite of ignored files) · F024 @agent mentions (tagged children,
   owner only with @owner, Stop cancels all; composer routing).
+  Since 129d8f8: F029 instruction sources and project agent-config trust (Claude starts with
+  --setting-sources user --strict-mcp-config until a person trusts a hash of hooks/MCP/skills, which
+  fails closed on links/caps and is rechecked at each start; per-session deny_tools inherited by
+  children) · F018 models (aliases, enabled list, last used, per-project default; removing a model
+  mid-run keeps the run, the next request needs a replacement) · F009 opt-in Claude Code/Codex session
+  discovery and text import (sources untouched, busy = read-only, local person only) · F055 port
+  claims with conflict explanations and job port blocks; aa_proc_stop never signals a reaped pid.
 - Portable C UI core (src/ui): sessions, transcript, approvals (exact argv, sanitized, never silently
   cut, id+revision bound, keyboard grace), questions, new session, compact phone layout, pairing screen
 - macOS app in C (src/platform/apple/app_mac.c): AppKit via objc runtime; runs; headless PNG snapshots
