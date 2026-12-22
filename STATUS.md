@@ -1,6 +1,6 @@
 # STATUS
 
-Revision: 33961fe · Platform: Apple M2 Pro, macOS 26.6.2, Apple clang 21 + gcc-14, Xcode iOS 26.5 SDK
+Revision: c382f9e · Platform: Apple M2 Pro, macOS 26.6.2, Apple clang 21 + gcc-14, Xcode iOS 26.5 SDK
 
 ## Next command
 ```
@@ -8,7 +8,7 @@ make sanitize && make verify && packaging/ios/build.sh
 ```
 Linux: `colima start` then build in the `aer-linux` image with openssh-client installed (F092 test; see docs/architecture.md).
 Then, in order: measure the remote model on a real Tailscale link (docs/models/remote-protocol.md) → models for other subsystems → pending features in
-docs/parity.csv (30 pending, 72 partial, 3 blocked, 0 fully verified) → Android (blocked: NDK not installed;
+docs/parity.csv (24 pending, 78 partial, 3 blocked, 0 fully verified) → Android (blocked: NDK not installed;
 installing needs the user's approval).
 
 ## Done (verified on this machine)
@@ -46,6 +46,12 @@ installing needs the user's approval).
   endpoint per session, inherited provider vars replaced) · F061 review drafts with unambiguous
   re-anchoring, sent only to the agent · F041 coordinator with evidence-based acceptance and one
   final summary · F092 host picker with pinned host keys (changed key blocks).
+  Since 33961fe: F088 skill catalogs (commit-pinned, tree-read, unsafe entries refused, every
+  permission accepted explicitly, rollback, revoke on remove) · F030 accounts as separate agent
+  config folders + diagnostics.export without account data · F097 Wake-on-LAN on request, confirmed
+  shutdown · F072 session files (containment, line-aligned parts, byte-exact non-UTF-8 edits,
+  version-checked writes with merge offer, restorable trash, search/quick open) · F059 diff view
+  with content anchors (current/moved/stale).
 - Portable C UI core (src/ui): sessions, transcript, approvals (exact argv, sanitized, never silently
   cut, id+revision bound, keyboard grace), questions, new session, compact phone layout, pairing screen
 - macOS app in C (src/platform/apple/app_mac.c): AppKit via objc runtime; runs; headless PNG snapshots
