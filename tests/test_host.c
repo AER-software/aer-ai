@@ -1194,7 +1194,7 @@ char q2[600];
         char wd[700], c3[2400], q47[1200], bdir[700], W1[48];
         snprintf(wd, sizeof wd, "%s/w47", root); mkdir(wd, 0700);
         snprintf(bdir, sizeof bdir, "%s", getenv("AA_FAKE_AGENT") ? getenv("AA_FAKE_AGENT") : ""); { char *sl = strrchr(bdir, '/'); if (sl) *sl = 0; }
-        snprintf(c3, sizeof c3, "mkdir -p '%s/rproj' '%s/other' && printf '#!/bin/sh\\nD=%s\\nfor a; do p=\"$l\"; l=\"$a\"; done\\n[ -f \"$D/down-$p\" ] && exit 255\\necho \"$p $l\" >> \"$D/ssh.log\"\\nPATH=%s:\"$PATH\" AER_AI_STATE=\"$D/r-$p\" exec /bin/sh -c \"$l\"\\n' > '%s/ssh' && chmod +x '%s/ssh'", wd, wd, wd, bdir, wd, wd);
+        snprintf(c3, sizeof c3, "mkdir -p '%s/rproj' '%s/other' && printf '#!/bin/sh\\nD=%s\\nfor a; do p=\"$l\"; l=\"$a\"; done\\n[ -f \"$D/down-$p\" ] && exit 255\\necho \"$p $l\" >> \"$D/ssh.log\"\\nmkdir -p \"$D/home-$p\" && cd \"$D/home-$p\" && export HOME=\"$D/home-$p\"\\nif [ -f \"$D/trunc-$p\" ]; then head -c 1000 | /bin/sh -c \"$l\"; exit $?; fi\\nPATH=%s:\"$PATH\" AER_AI_STATE=\"$D/r-$p\" exec /bin/sh -c \"$l\"\\n' > '%s/ssh' && chmod +x '%s/ssh'", wd, wd, wd, bdir, wd, wd);
         CHECK(system(c3) == 0);
         snprintf(c3, sizeof c3, "%s/ssh", wd); setenv("AER_AI_SSH", c3, 1);
         const char *hosts[2] = { "w47a.example", "w47b.example" };
@@ -1229,6 +1229,30 @@ char q2[600];
         r = call(&CLI, "workers.replace", q47); CHECK(ok(r)); CHECK_STR(aj_str(r, "because", ""), "reconciled"); CHECK(aj_num(aj_get(r, "worker"), "epoch", 0) == 3); aj_free(r);
         r = call(&CLI, "workers.stop", q47); aj_free(r);
         for (int i = 0; i < 2; i++) { snprintf(c3, sizeof c3, "AER_AI_STATE='%s/r-%s' '%s/aer-ai' host stop >/dev/null 2>&1", wd, hosts[i], bdir); if (system(c3)) {} }
+        { /* F093 the per-user helper on a host: verified upload, negotiation, atomic switch, rollback, uninstall */
+          char art[800], q93[1200], hp[900]; struct stat hs;
+          snprintf(q93, sizeof q93, "{\"host_id\":\"hst_w47b\",\"artifact\":\"%s/aer-ai\",\"version\":\"0.1.0\"}", bdir);
+          { aa_caller mob = { "mobile", "phone", NULL, "local-user", "" }; r = call(&mob, "hosts.install_helper", q93); CHECK_STR(errcode(r), "permission_denied"); aj_free(r); }
+          r = call(&CLI, "hosts.install_helper", q93); CHECK(ok(r)); CHECK_STR(aj_str(r, "path", ""), ".local/share/aer-ai/bin/aer-ai"); CHECK(aj_num(r, "api", 0) == 1); aj_free(r);
+          snprintf(hp, sizeof hp, "%s/home-w47b.example/.local/share/aer-ai/versions/0.1.0/aer-ai", wd); CHECK(stat(hp, &hs) == 0 && (hs.st_mode & 0777) == 0700);
+          /* a partial upload is caught and leaves the installed helper alone */
+          snprintf(c3, sizeof c3, "touch '%s/trunc-w47b.example'", wd); CHECK(system(c3) == 0);
+          r = call(&CLI, "hosts.install_helper", q93); CHECK_STR(errcode(r), "conflict"); CHECK(strstr(aj_str(aj_get(r, "error"), "message", ""), "did not match")); aj_free(r);
+          snprintf(c3, sizeof c3, "rm '%s/trunc-w47b.example' && [ -z \"$(ls '%s/home-w47b.example/.local/share/aer-ai/incoming')\" ] && '%s/home-w47b.example/.local/share/aer-ai/bin/aer-ai' --json version | grep -q 0.1.0", wd, wd, wd); CHECK(system(c3) == 0);
+          /* an incompatible binary is refused before the switch */
+          snprintf(art, sizeof art, "%s/new-api.sh", wd);
+          { FILE *x = fopen(art, "w"); if (x) { fputs("#!/bin/sh\necho '{\"version\":\"0.2.0\",\"api\":2}'\n", x); fclose(x); } chmod(art, 0755); }
+          snprintf(q93, sizeof q93, "{\"host_id\":\"hst_w47b\",\"artifact\":\"%s\",\"version\":\"0.2.0\"}", art);
+          r = call(&CLI, "hosts.install_helper", q93); CHECK_STR(errcode(r), "conflict"); CHECK(strstr(aj_str(aj_get(r, "error"), "message", ""), "api 2")); aj_free(r);
+          /* a compatible newer one installs; rollback returns to the previous */
+          snprintf(art, sizeof art, "%s/next.sh", wd);
+          { FILE *x = fopen(art, "w"); if (x) { fputs("#!/bin/sh\necho '{\"version\":\"0.1.1\",\"api\":1}'\n", x); fclose(x); } chmod(art, 0755); }
+          snprintf(q93, sizeof q93, "{\"host_id\":\"hst_w47b\",\"artifact\":\"%s\",\"version\":\"0.1.1\"}", art);
+          r = call(&CLI, "hosts.install_helper", q93); CHECK(ok(r)); CHECK_STR(aj_str(r, "previous", ""), "0.1.0"); aj_free(r);
+          r = call(&CLI, "hosts.helper_rollback", "{\"host_id\":\"hst_w47b\"}"); CHECK(ok(r)); CHECK_STR(aj_str(r, "version", ""), "0.1.0"); aj_free(r);
+          r = call(&CLI, "hosts.helper_uninstall", "{\"host_id\":\"hst_w47b\",\"confirm_name\":\"w47a.example\"}"); CHECK_STR(errcode(r), "conflict"); aj_free(r);
+          r = call(&CLI, "hosts.helper_uninstall", "{\"host_id\":\"hst_w47b\",\"confirm_name\":\"w47b.example\"}"); CHECK(ok(r)); aj_free(r);
+          snprintf(hp, sizeof hp, "%s/home-w47b.example/.local/share/aer-ai", wd); CHECK(stat(hp, &hs) != 0); }
         unsetenv("AER_AI_SSH");
         /* the remote side: a worker whose lease is not renewed stops itself */
         snprintf(c3, sizeof c3, "{\"cwd\":\"%s\",\"agent\":\"fixture\",\"prompt\":\"x\",\"fixture_scenario\":\"hang\",\"lease_s\":30,\"worktree\":false}", proj);

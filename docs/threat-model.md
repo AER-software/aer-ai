@@ -143,3 +143,7 @@ MCP clients; event sources (HMAC-signed webhooks); scheduled and routed runs.
   workers, and only in the remote folders they listed. Runs hold leases their own host enforces, so a
   lost controller cannot leave a duplicate running past the lease; a replacement waits for a settled
   state or for the lease plus a margin. The remote command line is single-quoted JSON.
+- **Host helper install (F093).** Only by a person at this computer, onto a trusted host, with no
+  root. The upload is hash-checked on the host before anything runs. The binary runs once,
+  unlinked from the live path, to report its version and api, and only then is the link switched.
+  A failed health check rolls back. Uninstall needs the host's address typed again.
