@@ -644,6 +644,11 @@ CMD(c_source_connect) {
     if ((!strcmp(kind, "folder") || !strcmp(kind, "git")) && !sarg(a, "path")) FAIL(E_INVALID, "path is required for %s sources", kind);
     char real[PATH_MAX] = "";
     if (sarg(a, "path") && !realpath(sarg(a, "path"), real)) FAIL(E_INVALID, "path not found");
+    if (c && c->session_id && *real) { /* an agent may watch only inside its own session folder */
+        char own[PATH_MAX]; const aj *me = obj_get(h, AC_COLL_SESSIONS, c->session_id);
+        size_t ol = me && realpath(aj_str(me, "cwd", ""), own) ? strlen(own) : 0;
+        if (!ol || strncmp(real, own, ol) || (real[ol] != '/' && real[ol] != 0)) FAIL(E_DENIED, "an agent can watch only folders inside its own session folder");
+    }
     char id[48]; aa_host_new_id(h, "src", id);
     aj *s = aj_new(AJ_OBJ);
     aj_set_str(s, "kind", kind); aj_set_str(s, "path", real);
@@ -659,6 +664,7 @@ CMD(c_source_connect) {
         aj *av2 = aj_new(AJ_ARR); aj_push(av2, aj_new_str(exe));
         for (size_t k = 1; k < av->len; k++) { const aj *e = aj_at(av, k); if (!e || e->t != AJ_STR) { aj_free(av2); aj_free(s); FAIL(E_INVALID, "argv must be strings"); } aj_push(av2, aj_new_str(e->s)); }
         aj_set(s, "argv", av2);
+        aj_set_bool(s, "set_up_by_person", true); /* triggers.c runs only command sources carrying this */
     } else if (aj_get(a, "argv")) aj_set(s, "argv", aj_clone(aj_get(a, "argv")));
     if (aj_get(a, "ignore")) { const aj *ig = aj_get(a, "ignore"); if (ig->t != AJ_ARR || ig->len > 64) { aj_free(s); FAIL(E_INVALID, "ignore: at most 64 patterns"); } aj_set(s, "ignore", aj_clone(ig)); }
     aj_set_num(s, "cooldown_ms", aj_numr(a, "cooldown_ms", 0, 0, 86400000));

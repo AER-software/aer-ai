@@ -156,6 +156,26 @@ int main(void) {
         bool left = false; for (int i = 0; i < 300 && !left; i++) { left = strcmp(state_of(s4), "waiting_approval") != 0; usleep(20000); }
         CHECK(left);
     }
+    { /* F060/F063 in the app: Changes lists files, stages per file, and commits exactly the reviewed diff */
+        char s6[48]; open_sess(proj, "Git UI", "echo", "", s6); CHECK(wait_state(s6, "succeeded"));
+        snprintf(cmd, sizeof cmd, "cd '%s' && echo y > a && echo new > gitui.txt", proj); CHECK(system(cmd) == 0);
+        aa_ui_refresh(u); draw(u, 1100, 720); CHECK(click(u, "Git UI")); draw(u, 1100, 720);
+        CHECK(click(u, "Changes")); draw(u, 1100, 720);
+        CHECK(find("gitui.txt") != NULL && find("2 changed files") != NULL);
+        CHECK(find("Review commit") == NULL); /* nothing staged yet */
+        CHECK(click(u, "Stage")); draw(u, 1100, 720);
+        CHECK(find("Unstage") != NULL && find("Review commit") != NULL);
+        CHECK(click(u, "Review commit")); draw(u, 1100, 720);
+        CHECK(find("This commit will contain exactly:") != NULL);
+        CHECK(click(u, "Commit")); draw(u, 1100, 720);
+        CHECK(strstr(aa_ui_status(u), "commit message") != NULL); /* no message yet: nothing committed */
+        aa_ui_text(u, "ui commit");
+        CHECK(click(u, "Commit")); draw(u, 1100, 720);
+        CHECK(strstr(aa_ui_status(u), "Committed") != NULL);
+        snprintf(cmd, sizeof cmd, "cd '%s' && git log -1 --format=%%s | grep -qx 'ui commit' && test $(git show --name-only --format= HEAD | wc -l) -eq 1 && test -n \"$(git status --porcelain)\"", proj);
+        CHECK(system(cmd) == 0); /* one file committed, the other left alone */
+        CHECK(click(u, "Transcript")); draw(u, 1100, 720);
+    }
     { /* F068 direct links navigate only; unknown or unseen targets change nothing */
         char s5[48]; open_sess(proj, "Linked", "echo", "", s5);
         aa_ui_refresh(u);

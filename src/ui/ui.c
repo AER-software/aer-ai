@@ -35,7 +35,7 @@ typedef struct {
 } dec_t;
 
 enum { V_WORK, V_INBOX, V_NEW, V_PAIR };
-enum { H_WM = 100, H_TAB = 1, H_SESSION, H_ALLOW, H_DENY, H_CHOICE, H_NEW, H_SEND, H_PROJECT, H_AGENT, H_MODE, H_BACK, H_STOP, H_INPUT };
+enum { H_WM = 100, H_TAB = 1, H_SESSION, H_ALLOW, H_DENY, H_CHOICE, H_NEW, H_SEND, H_PROJECT, H_AGENT, H_MODE, H_BACK, H_STOP, H_INPUT, H_CHANGES, H_FSTAGE, H_FUNSTAGE, H_REVIEW, H_COMMIT };
 typedef struct { double x, y, w, h; int kind, idx; char ref[48]; int rev; } hit_t; /* ref/rev: the object drawn */
 
 #define MAXS 512
@@ -56,6 +56,8 @@ struct aa_ui {
     bool stale, shown_drawn, input_focus, wm; int wm_action;                     /* model changed since the last frame: no approval actions */
     char shown_dec[48]; int shown_rev; int64_t shown_since; /* approval panel drawn in the last frame */
     hit_t hits[400]; int nhits, hover, pressed;
+    bool changes; struct { char path[256]; bool staged, unstaged, untracked, conflict; } files[64]; int nfiles; bool files_more;
+    char pv_id[24]; char *pv_diff; bool pv_empty; /* commit preview: exactly what Commit will contain */
     double W, H;
 };
 
@@ -161,6 +163,20 @@ void aa_ui_refresh(aa_ui *u) {
         aa_buf_free(&a);
         if (r) { u->events = aj_clone(aj_get(r, "events")); u->truncated = aj_bool(r, "truncated", false); aj_free(r); }
     }
+    if (u->changes && u->sel[0]) {
+        aa_buf a = {0}; aa_buf_puts(&a, "{\"session_id\":"); jesc(&a, u->sel); aa_buf_putc(&a, '}');
+        aj *r = call(u, "git.status", a.p, false);
+        aa_buf_free(&a);
+        u->nfiles = 0; u->files_more = false;
+        for (aj *f = r && aj_get(r, "files") ? aj_get(r, "files")->child : NULL; f; f = f->next) {
+            if (u->nfiles >= 64) { u->files_more = true; break; }
+            cpy_shown(u->files[u->nfiles].path, sizeof u->files[0].path, aj_str(f, "path", ""));
+            u->files[u->nfiles].staged = aj_bool(f, "staged", false); u->files[u->nfiles].unstaged = aj_bool(f, "unstaged", false);
+            u->files[u->nfiles].untracked = aj_bool(f, "untracked", false); u->files[u->nfiles].conflict = aj_bool(f, "conflict", false);
+            u->nfiles++;
+        }
+        aj_free(r);
+    }
     if (u->view == V_NEW && !u->nproj) {
         aj *p = call(u, "projects.list", "{}", false);
         for (aj *x = p && aj_get(p, "projects") ? aj_get(p, "projects")->child : NULL; x && u->nproj < 32; x = x->next) cpy(u->projects[u->nproj++], 512, aj_str(x, "path", ""));
@@ -200,7 +216,7 @@ aa_ui *aa_ui_new(const char *state_dir, bool dark, bool compact, bool touch) {
     aa_ui_refresh(u);
     return u;
 }
-void aa_ui_free(aa_ui *u) { if (!u) return; aj_free(u->events); aer_ai_disconnect(u->cl); memset(u->token, 0, sizeof u->token); free(u); }
+void aa_ui_free(aa_ui *u) { if (!u) return; aj_free(u->events); free(u->pv_diff); aer_ai_disconnect(u->cl); memset(u->token, 0, sizeof u->token); free(u); }
 bool aa_ui_connected(const aa_ui *u) { return u->connected; }
 const char *aa_ui_status(const aa_ui *u) { return u->status; }
 void aa_ui_set_dark(aa_ui *u, bool dark) { u->dark = dark; aa_theme_init(&u->th, dark); }
@@ -418,6 +434,67 @@ static void composer(aa_ui *u, aa_canvas *cv, double x, double y, double w, doub
     hit(u, x, y, w, h, H_INPUT, 0);
 }
 
+/* F060/F063 in the app: per-file stage/unstage and a commit that contains exactly the reviewed diff */
+static void changes_panel(aa_ui *u, aa_canvas *cv, double x, double y, double w, double h) {
+    cv->clip(cv->ctx, x, y, w, h);
+    double yy = y, rh = u->touch ? 44 : 28;
+    if (u->pv_diff) { /* review step */
+        tx(cv, x, yy + cv->ascent, u->pv_empty ? "Nothing is staged." : "This commit will contain exactly:", AA_FONT_BOLD, u->th.text);
+        double bx = x + w - (u->touch ? 200 : 170);
+        if (!u->pv_empty) bx += button(u, cv, bx, yy - 4, "Commit", true, H_COMMIT, 0) + 8;
+        button(u, cv, bx, yy - 4, "Back", false, H_REVIEW, 1);
+        yy += rh + 4;
+        static char clean[65536]; cpy_clean(clean, sizeof clean, u->pv_diff, true);
+        wrap(cv, x, yy, w, clean, strlen(clean), AA_FONT_MONO, u->th.muted, true);
+        if (!u->pv_empty) { yy = y + h - cv->line - 4; tx_fit(cv, x, yy + cv->ascent, w, "The message is the text in the box below.", AA_FONT_UI, u->th.muted); }
+        cv->unclip(cv->ctx);
+        return;
+    }
+    char hd[96]; snprintf(hd, sizeof hd, "%d changed file%s%s", u->nfiles, u->nfiles == 1 ? "" : "s", u->files_more ? " (first 64)" : "");
+    tx(cv, x, yy + cv->ascent, u->nfiles ? hd : "No changes.", AA_FONT_UI, u->th.muted);
+    bool any_staged = false; for (int i = 0; i < u->nfiles; i++) any_staged |= u->files[i].staged;
+    if (any_staged) button(u, cv, x + w - (u->touch ? 160 : 130), yy - 4, "Review commit", true, H_REVIEW, 0);
+    yy += rh + 4;
+    for (int i = 0; i < u->nfiles && yy < y + h; i++) {
+        const char *mark = u->files[i].conflict ? "!" : u->files[i].untracked ? "?" : u->files[i].staged && u->files[i].unstaged ? "±" : u->files[i].staged ? "+" : "~";
+        tx(cv, x, yy + cv->ascent + 4, mark, AA_FONT_MONO, u->files[i].conflict ? u->th.red : u->files[i].staged ? u->th.green : u->th.muted);
+        tx_fit(cv, x + 20, yy + cv->ascent + 4, w - 20 - 200, u->files[i].path, AA_FONT_MONO, u->th.text);
+        double bx = x + w - (u->touch ? 190 : 160);
+        if (u->files[i].unstaged || u->files[i].untracked) bx += button(u, cv, bx, yy, "Stage", false, H_FSTAGE, i) + 6;
+        if (u->files[i].staged) button(u, cv, bx, yy, "Unstage", false, H_FUNSTAGE, i);
+        yy += rh + 4;
+    }
+    cv->unclip(cv->ctx);
+}
+static void git_file(aa_ui *u, const char *cmd, int i) {
+    if (i < 0 || i >= u->nfiles) return;
+    aa_buf a = {0}; aa_buf_puts(&a, "{\"session_id\":"); jesc(&a, u->sel); aa_buf_puts(&a, ",\"path\":"); jesc(&a, u->files[i].path); aa_buf_putc(&a, '}');
+    aj_free(call(u, cmd, a.p, true)); aa_buf_free(&a);
+    aa_ui_refresh(u);
+}
+static void review(aa_ui *u, bool open) {
+    free(u->pv_diff); u->pv_diff = NULL; u->pv_id[0] = 0;
+    if (!open) return;
+    aa_buf a = {0}; aa_buf_puts(&a, "{\"session_id\":"); jesc(&a, u->sel); aa_buf_putc(&a, '}');
+    aj *r = call(u, "git.commit_preview", a.p, true); aa_buf_free(&a);
+    if (r && aj_bool(r, "ok", false)) {
+        u->pv_diff = strdup(aj_str(r, "diff", "")); u->pv_empty = aj_bool(r, "empty", true);
+        cpy(u->pv_id, sizeof u->pv_id, aj_str(r, "preview_id", ""));
+    }
+    aj_free(r);
+}
+static void commit(aa_ui *u) {
+    if (!u->pv_id[0]) return;
+    if (!u->in_len) { snprintf(u->status, sizeof u->status, "Write a commit message in the box first."); return; }
+    aa_buf a = {0}; aa_buf_puts(&a, "{\"session_id\":"); jesc(&a, u->sel);
+    aa_buf_puts(&a, ",\"preview_id\":"); jesc(&a, u->pv_id);
+    aa_buf_puts(&a, ",\"message\":"); aa_json_escape(&a, u->input, u->in_len); aa_buf_putc(&a, '}');
+    aj *r = call(u, "git.commit", a.p, true); aa_buf_free(&a);
+    if (r && aj_bool(r, "ok", false)) { snprintf(u->status, sizeof u->status, "Committed %.12s.", aj_str(r, "commit", "")); u->in_len = u->caret = 0; u->input[0] = 0; review(u, false); }
+    else review(u, true); /* staged changes moved: show the new preview */
+    aj_free(r);
+    aa_ui_refresh(u);
+}
 static void transcript(aa_ui *u, aa_canvas *cv, double x, double y, double w, double h) {
     cv->clip(cv->ctx, x, y, w, h);
     double yb = y + h + u->tr_scroll; /* draw bottom-up; only visible events are measured */
@@ -465,6 +542,7 @@ static void workspace_main(aa_ui *u, aa_canvas *cv, double x, double y, double w
     tx_fit(cv, x + pad, yy + cv->ascent, w - 2 * pad - 90, s->title[0] ? s->title : s->id, AA_FONT_BOLD, u->th.text);
     bool stoppable = !strcmp(s->state, "running") || !strncmp(s->state, "waiting_", 8) || !strcmp(s->state, "queued") || !strcmp(s->state, "starting");
     if (stoppable) button(u, cv, x + w - pad - 64, yy - 6, "Stop", false, H_STOP, 0);
+    if (s->branch[0]) button(u, cv, x + w - pad - (stoppable ? 64 + 8 : 0) - 86, yy - 6, u->changes ? "Transcript" : "Changes", u->changes, H_CHANGES, 0);
     yy += cv->line + 2;
     char sub[700]; snprintf(sub, sizeof sub, "%s · %s · %s%s%s", s->agent, s->mode, state_label(s->state), s->cwd[0] ? " · " : "", s->cwd);
     tx_fit(cv, x + pad, yy + cv->ascent, w - 2 * pad, sub, AA_FONT_UI, u->th.muted);
@@ -480,7 +558,8 @@ static void workspace_main(aa_ui *u, aa_canvas *cv, double x, double y, double w
         if (strcmp(u->shown_dec, d->id) || u->shown_rev != d->rev) { cpy(u->shown_dec, sizeof u->shown_dec, d->id); u->shown_rev = d->rev; u->shown_since = now_ms(); }
         u->shown_drawn = true;
     }
-    transcript(u, cv, x + pad, yy + 8, w - 2 * pad, bottom - yy - 8);
+    if (u->changes && s->branch[0]) changes_panel(u, cv, x + pad, yy + 8, w - 2 * pad, bottom - yy - 8);
+    else transcript(u, cv, x + pad, yy + 8, w - 2 * pad, bottom - yy - 8);
 }
 
 static void inbox_view(aa_ui *u, aa_canvas *cv, double x, double y, double w, double h) {
@@ -648,7 +727,7 @@ static bool activate(aa_ui *u, const hit_t *t) {
     switch (t->kind) {
     case H_TAB: u->view = t->idx; u->detail = false; aa_ui_refresh(u); return true;
     case H_NEW: u->view = V_NEW; u->nproj = 0; aa_ui_refresh(u); return true;
-    case H_SESSION: cpy(u->sel, sizeof u->sel, t->ref); u->detail = true; u->tr_scroll = 0; aa_ui_refresh(u); return true;
+    case H_SESSION: cpy(u->sel, sizeof u->sel, t->ref); u->detail = true; u->tr_scroll = 0; review(u, false); aa_ui_refresh(u); return true;
     case H_ALLOW: { dec_t *d = dec_checked(u, t->ref, t->rev); if (d && !d->cut) resolve(u, d, true); return true; }
     case H_DENY: { dec_t *d = dec_checked(u, t->ref, t->rev); if (d) resolve(u, d, false); return true; }
     case H_CHOICE: { dec_t *d = dec_checked(u, t->ref, t->rev); if (d && t->idx < d->nchoices) answer(u, d, d->choices[t->idx]); return true; }
@@ -660,6 +739,11 @@ static bool activate(aa_ui *u, const hit_t *t) {
     case H_SEND: submit(u); return true;
     case H_INPUT: u->input_focus = true; return true;
     case H_WM: u->wm_action = t->idx; return true;
+    case H_CHANGES: u->changes = !u->changes; review(u, false); aa_ui_refresh(u); return true;
+    case H_FSTAGE: git_file(u, "git.stage", t->idx); return true;
+    case H_FUNSTAGE: git_file(u, "git.unstage", t->idx); return true;
+    case H_REVIEW: review(u, t->idx == 0); return true;
+    case H_COMMIT: commit(u); return true;
     default: return false;
     }
 }

@@ -25,6 +25,7 @@ typedef struct {
     aa_proc proc; bool running; int64_t run_started; aa_buf tail;
 } trig;
 static trig g_t[MAX_TRIG];
+static int g_budget; /* entries all folder scans may visit in one tick */
 static aa_host *g_for;
 
 static trig *slot(const char *id) {
@@ -40,18 +41,18 @@ static bool ignored(const char *rel, const aj *ign) {
 }
 /* fingerprint of names, sizes and mtimes; .git and the host's own state folder are skipped */
 static void scan(const char *root, const char *rel, const aj *ign, const char *skip, uint64_t *h, int *n, int depth) {
-    if (depth > 24 || *n >= SCAN_MAX) return;
+    if (depth > 24 || *n >= SCAN_MAX || g_budget <= 0) return;
     char full[PATH_MAX]; snprintf(full, sizeof full, "%s%s%s", root, *rel ? "/" : "", rel);
     if (skip && !strcmp(full, skip)) return;
     DIR *d = opendir(full); if (!d) return;
     struct dirent *e;
-    while ((e = readdir(d)) && *n < SCAN_MAX) {
+    while ((e = readdir(d)) && *n < SCAN_MAX && g_budget > 0) {
         if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..") || !strcmp(e->d_name, ".git")) continue;
         char r2[PATH_MAX]; snprintf(r2, sizeof r2, "%s%s%s", rel, *rel ? "/" : "", e->d_name);
         if (ignored(r2, ign)) continue;
         char f2[PATH_MAX]; snprintf(f2, sizeof f2, "%s/%s", root, r2);
         struct stat st; if (lstat(f2, &st)) continue;
-        (*n)++;
+        (*n)++; g_budget--;
         *h = mix(*h, r2, strlen(r2));
         long long v[2] = { (long long)st.st_size, (long long)st.st_mtime };
 #if defined(__APPLE__)
@@ -85,12 +86,13 @@ static void fire(aa_host *h, const char *src_id, const char *event, aj *payload)
 }
 
 static void tick_folder(aa_host *h, const char *id, const aj *s, trig *t, int64_t now) {
-    if (now < t->next_poll) return;
+    if (now < t->next_poll || g_budget <= 0) return;
     t->next_poll = now + 1000;
     const char *path = aj_str(s, "path", "");
     char skip[PATH_MAX]; if (!realpath(aa_host_dir(h), skip)) skip[0] = 0;
     uint64_t fp = 1469598103934665603ULL; int n = 0;
     scan(path, "", aj_get(s, "ignore"), skip[0] ? skip : NULL, &fp, &n, 0);
+    if (g_budget <= 0) return; /* incomplete scan: not a valid fingerprint; next tick resumes the rotation */
     if (!t->init) { t->init = true; t->fp = fp; return; }
     if (own_run_inside(h, path)) { t->fp = fp; t->pending_since = 0; return; }
     if (fp != t->fp) { t->fp = fp; t->last_change = now; if (!t->pending_since) t->pending_since = now; }
@@ -125,6 +127,7 @@ static void tick_git(aa_host *h, const char *id, const aj *s, trig *t, int64_t n
     fire(h, id, branch ? "branch" : "commit", p);
 }
 static void tick_command(aa_host *h, const char *id, const aj *s, trig *t, int64_t now) {
+    if (!aj_bool(s, "set_up_by_person", false)) return; /* never a command that did not come through the person-only gate */
     if (t->running) { /* drain output (keep a 2 KB tail) and collect the exit */
         char b[4096]; ssize_t k;
         while (t->proc.out >= 0 && (k = read(t->proc.out, b, sizeof b)) > 0) { aa_buf_put(&t->tail, b, (size_t)k); if (t->tail.n > 4096) { memmove(t->tail.p, t->tail.p + t->tail.n - 2048, 2048); t->tail.n = 2048; } }
@@ -165,8 +168,12 @@ void cmd_triggers_tick(aa_host *h, int64_t now) {
         for (int i = 0; i < MAX_TRIG; i++) { if (g_t[i].running) { aa_proc_stop(&g_t[i].proc, 100, 100); aa_proc_close_fds(&g_t[i].proc); } aa_buf_free(&g_t[i].tail); }
         memset(g_t, 0, sizeof g_t); g_for = h;
     }
+    g_budget = 40000;
+    static size_t rot; rot++; /* a different source goes first each tick: the budget cannot starve one */
     aa_coll *cs = aa_host_coll(h, AC_COLL_SOURCES);
-    for (size_t i = 0; i < cs->n; i++) {
+    size_t total = cs->n;
+    for (size_t j = 0; j < total && j < cs->n; j++) {
+        size_t i = (j + rot) % cs->n;
         const aj *s = cs->o[i].v; const char *k = aj_str(s, "kind", "");
         bool f = !strcmp(k, "folder"), g = !strcmp(k, "git"), c = !strcmp(k, "command");
         if (!(f || g || c) || !aj_bool(s, "on", true)) continue;

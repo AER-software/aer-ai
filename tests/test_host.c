@@ -446,6 +446,11 @@ int main(void) {
         r = call(&CLI, "sources.connect", "{\"kind\":\"command\",\"name\":\"trigC\",\"argv\":[\"sh\",\"-c\",\"echo boom; exit 3\"],\"interval_ms\":1000,\"cooldown_ms\":600000}"); CHECK(ok(r)); aj_free(r);
         { aa_caller ag7 = { "agent", "agent", "s_x", "local-user", "" }, mob = { "mobile", "dev1", NULL, "local-user", "" };
           r = call(&ag7, "sources.connect", "{\"kind\":\"command\",\"name\":\"evil\",\"argv\":[\"sh\",\"-c\",\"id\"]}"); CHECK_STR(errcode(r), "permission_denied"); aj_free(r);
+          snprintf(q, sizeof q, "{\"cwd\":\"%s\",\"agent\":\"fixture\",\"title\":\"watcher\"}", tf); char wsid[48]; open_sess(q, wsid);
+          aa_caller ag8 = { "agent", "agent", wsid, "local-user", "" };
+          r = call(&ag8, "sources.connect", "{\"kind\":\"folder\",\"path\":\"/\",\"name\":\"root\"}"); CHECK_STR(errcode(r), "permission_denied"); aj_free(r);
+          snprintf(q, sizeof q, "{\"kind\":\"folder\",\"path\":\"%s\",\"name\":\"own\"}", tf);
+          r = call(&ag8, "sources.connect", q); CHECK(ok(r)); aj_free(r);
           r = call(&mob, "sources.connect", "{\"kind\":\"command\",\"name\":\"evil\",\"argv\":[\"sh\",\"-c\",\"id\"]}"); CHECK_STR(errcode(r), "permission_denied"); aj_free(r); }
         r = call(&CLI, "sources.connect", "{\"kind\":\"command\",\"name\":\"trigX\",\"argv\":[\"no-such-tool-aa\"]}");
         CHECK(!ok(r) && strstr(aj_str(aj_get(r, "error"), "message", ""), "setup error")); aj_free(r);
