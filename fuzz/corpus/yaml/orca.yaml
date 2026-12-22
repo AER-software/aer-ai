@@ -1,0 +1,13 @@
+scripts:
+  setup: |
+    pnpm install
+  archive: |-
+    echo x
+setupAgentStartupPolicy: wait-for-setup
+defaultTabs:
+  - title: Agent
+  - title: "Git"
+    command: git status # c
+worktree:
+  sharedDirectories:
+    - .cache

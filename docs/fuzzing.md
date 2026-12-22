@@ -11,6 +11,7 @@ Reproduce: `cmake -S . -B f -G Ninja -DCMAKE_C_COMPILER=clang -DAA_FUZZ=ON && cm
 | fuzz_spec | schedule expressions in 4 time zones | – |
 | fuzz_shown | canonical approval text from agent-influenced inbox entries | text claimed whole never contains NUL |
 | fuzz_journal | any bytes as the on-disk journal, then replay + append | – |
+| fuzz_yaml | orca.yaml subset parser (repository-controlled file) | a result is an object that serializes to parseable JSON; a refusal always carries a message |
 | fuzz_cmd | 50 non-spawning commands with arbitrary arguments, as a person and as an agent | every reply has `ok`; an agent never gets ok on decision.resolve, grants.revoke or device.* |
 
 ## Findings, all fixed with regression inputs
@@ -34,3 +35,8 @@ Reproduce: `cmake -S . -B f -G Ninja -DCMAKE_C_COMPILER=clang -DAA_FUZZ=ON && cm
 Logs are in `evidence/28e72ac/*-fuzz.log`.
 
 These are bounded campaigns, not proofs. fuzz_journal's coverage is low (47 edges), because the record CRC rejects most mutations; a structure-aware mutator is the next step. fuzz_cmd runs slowly (about 330 executions/s) because each call persists to the journal.
+
+## fuzz_yaml first run (rev after 64d55ad, Linux aarch64 clang, 300 s, max_len 4096)
+| harness | executions | coverage (edges) | result |
+|---|---|---|---|
+| fuzz_yaml | 1843998 | 385 | no crash, leak or timeout |

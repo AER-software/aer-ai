@@ -71,5 +71,5 @@ MCP clients; event sources (HMAC-signed webhooks); scheduled and routed runs.
   anchors, aliases, tags, flow collections and duplicate keys). The config's cwd must resolve inside
   the workspace. Variable names from a config cannot set PATH, HOME, IFS, ENV, BASH_ENV, LD_*, DYLD_*,
   GIT_* or AER_*. Residual: a trusted script is arbitrary code running as the user, as in every
-  predecessor. Agents may start trusted scripts only in their own session's workspace. A paired phone
+  predecessor. A legacy `<key>.sh` beside the config is stored as text, so the trusted hash covers it. Commands that call other repository files (`./setup.sh` written inline, package scripts) run whatever those files hold at run time, as in every predecessor. Agents may start trusted scripts only for their own session's project, in its workspace, and only in auto or full mode. A paired phone
   (a person) may start them, but may not trust them.

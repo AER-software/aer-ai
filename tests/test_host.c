@@ -442,6 +442,7 @@ int main(void) {
         snprintf(c2, sizeof c2, "mkdir -p '%s/sub' '%s/.superset' && cd '%s' && git init -q -b main && "
                  "printf '%%s' '{\"scripts\":{\"setup\":\"echo setup-ran > made.txt; echo ws=$AER_WORKSPACE_NAME root=$CONDUCTOR_ROOT_PATH\",\"run\":\"sleep 30\",\"archive\":\"rm -f made.txt\"},\"runScriptMode\":\"concurrent\"}' > conductor.json && "
                  "printf '%%s' '{\"setup\":[\"echo s1\",\"pwd\",\"exit 4\"],\"teardown\":[\"echo td\"],\"cwd\":\"sub\",\"extra\":1}' > .superset/config.json && "
+                 "printf 'echo from-run-sh\\n' > .superset/run.sh && "
                  "printf 'scripts:\\n  setup: |\\n    echo orca\\ndefaultTabs:\\n  - title: Agent\\n  - title: Status\\n    command: git status\\nissueCommand: x\\n' > orca.yaml && "
                  "cksum conductor.json .superset/config.json orca.yaml > ../p52.sum", pd, pd, pd);
         CHECK(system(c2) == 0);
@@ -464,6 +465,7 @@ int main(void) {
         snprintf(qq, sizeof qq, "{\"project_id\":\"%s\",\"source\":\".superset/config.json\",\"dry_run\":false}", pid);
         r = call(&CLI, "project.import", qq); CHECK(ok(r));
         CHECK(aj_get(r, "unsupported")->len == 1 && !strcmp(aj_str(aj_get(r, "config"), "archive", ""), "echo td") && !strcmp(aj_str(aj_get(r, "config"), "cwd", ""), "sub"));
+        CHECK_STR(aj_str(aj_get(r, "config"), "run", ""), "echo from-run-sh"); /* the .sh text itself is stored and hashed */
         char hash[72]; snprintf(hash, sizeof hash, "%s", aj_str(r, "config_hash", "")); aj_free(r);
         snprintf(qq, sizeof qq, "{\"project_id\":\"%s\"}", pid);
         r = call(&CLI, "project.script", qq); CHECK_STR(errcode(r), "permission_denied"); aj_free(r); /* not trusted yet */
@@ -490,6 +492,20 @@ int main(void) {
         snprintf(qq, sizeof qq, "{\"action\":\"rollback\",\"job_id\":\"%s\"}", j2);
         r = call(&CLI, "project.script", qq); CHECK(ok(r) && !strcmp(aj_str(aj_get(r, "job"), "script", ""), "archive")); snprintf(j2, sizeof j2, "%s", aj_str(aj_get(r, "job"), "job_id", "")); aj_free(r);
         JOB_WAIT(j2, jst); CHECK_STR(jst, "succeeded");
+        { /* agents: own session's project only, and only in auto/full mode */
+          char as[48], af[48];
+          snprintf(qq, sizeof qq, "{\"cwd\":\"%s\",\"agent\":\"fixture\",\"title\":\"ask52\",\"mode\":\"ask\"}", pd); open_sess(qq, as);
+          snprintf(qq, sizeof qq, "{\"cwd\":\"%s\",\"agent\":\"fixture\",\"title\":\"full52\",\"mode\":\"full\"}", pd); open_sess(qq, af);
+          aa_caller ga = { "agent", "agent", as, "local-user", "" }, gf = { "agent", "agent", af, "local-user", "" };
+          r = call(&ga, "project.script", "{\"script\":\"archive\"}"); CHECK_STR(errcode(r), "permission_denied"); aj_free(r);
+          snprintf(c2, sizeof c2, "mkdir -p '%s/p52b'", root); CHECK(system(c2) == 0);
+          snprintf(qq, sizeof qq, "{\"path\":\"%s/p52b\"}", root); r = call(&CLI, "project.open", qq); char pb[48]; snprintf(pb, sizeof pb, "%s", aj_str(r, "project_id", "")); aj_free(r);
+          snprintf(qq, sizeof qq, "{\"script\":\"archive\",\"project_id\":\"%s\"}", pb);
+          r = call(&gf, "project.script", qq); CHECK(ok(r) && !strcmp(aj_str(aj_get(r, "job"), "project_id", ""), pid));
+          char ja[40]; snprintf(ja, sizeof ja, "%s", aj_str(aj_get(r, "job"), "job_id", "")); aj_free(r);
+          JOB_WAIT(ja, jst); CHECK_STR(jst, "succeeded");
+          snprintf(qq, sizeof qq, "{\"action\":\"log\",\"job_id\":\"%s\"}", jid);
+          r = call(&ga, "project.script", qq); CHECK_STR(errcode(r), "not_found"); aj_free(r); /* not its job */ }
         /* a new import is untrusted again */
         snprintf(qq, sizeof qq, "{\"project_id\":\"%s\",\"source\":\"conductor.json\",\"dry_run\":false}", pid);
         r = call(&CLI, "project.import", qq); CHECK(ok(r)); snprintf(hash, sizeof hash, "%s", aj_str(r, "config_hash", "")); aj_free(r);

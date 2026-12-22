@@ -6,6 +6,7 @@
  * its own process group with its own environment, a log file, retry and cancel. */
 #include "cmd_int.h"
 #include "core/yaml_min.h"
+#include "agents/agents.h"
 #include "platform/digest.h"
 #include "platform/proc.h"
 #include <errno.h>
@@ -97,7 +98,9 @@ static int import_one(const char *root, const char *file, aj *cfg, aj *un, aj *m
             const aj *x = aj_get(v, keys[i]);
             if (x) { put_script(cfg, to, x, keys[i], map); continue; }
             char sh[96]; snprintf(sh, sizeof sh, "%s/%s.sh", dir, keys[i]); /* "<key>.sh in the config folder, found by name" */
-            if (exists(root, sh)) { char cmd[112]; snprintf(cmd, sizeof cmd, "./%s", sh); aj *q = aj_new_str(cmd); put_script(cfg, to, q, sh, map); aj_free(q); }
+            size_t shn; char *body = exists(root, sh) ? slurp(root, sh, &shn) : NULL;
+            /* the file's text is stored, so the hash a person trusts covers what runs; a later edit needs a new import */
+            if (body) { aj *q = aj_new_str(body); put_script(cfg, to, q, sh, map); aj_free(q); free(body); }
         }
         if (sarg(v, "cwd")) aj_set_str(cfg, "cwd", sarg(v, "cwd"));
         static const char *const kt[] = { "setup", "run", "teardown", "cwd", NULL };
@@ -245,7 +248,9 @@ CMD(c_project_script) {
     aj *s = sid ? obj_get(h, AC_COLL_SESSIONS, sid) : NULL;
     if (sid && (!s || !cmd_visible(h, c, s))) FAIL(E_NOT_FOUND, "session not found");
     if (!person(c) && (!sid || !cmd_agent_controls(h, c, sid))) FAIL(E_DENIED, "an agent may run project scripts only in its own session");
-    const char *pq = *pidb ? pidb : sarg(a, "project_id") ? sarg(a, "project_id") : s ? aj_str(s, "project", NULL) : NULL;
+    if (!person(c) && cmd_caller_mode_cap(h, c) < AM_AUTO) FAIL(E_DENIED, "running project scripts needs auto or full mode");
+    /* an agent gets its own session's project only (never a project_id it names) */
+    const char *pq = *pidb ? pidb : person(c) && sarg(a, "project_id") ? sarg(a, "project_id") : s ? aj_str(s, "project", NULL) : NULL;
     aj *p = pq ? obj_get(h, AC_COLL_PROJECTS, pq) : NULL;
     if (!p && s) { aa_coll *ps = aa_host_coll(h, AC_COLL_PROJECTS); const char *sc = aj_str(s, "repo_root", aj_str(s, "cwd", "")); for (size_t i = 0; i < ps->n; i++) if (!strcmp(aj_str(ps->o[i].v, "path", ""), sc)) { p = ps->o[i].v; pq = ps->o[i].id; } }
     if (!p) FAIL(E_NOT_FOUND, "project not found");
