@@ -16,6 +16,8 @@ static const aa_cmd T[] = {
     { "agents.create", NULL, "agents.create", "Register a custom agent executable", "name:s*,command:s*,protocol:s=pty|acp|fixture-ndjson,args:a", true, c_agents_create },
     { "sessions.discover", NULL, NULL, "Opt-in (setting discovery.external): Claude Code and Codex sessions kept on this computer, with folder, title, last activity and whether in use", "limit:i", false, c_sessions_discover },
     { "sessions.import", NULL, NULL, "Import a discovered session (text copied, source untouched); it resumes the native session; in use elsewhere = read-only", "agent:s*,native_id:s*", true, c_sessions_import },
+    { "coord.start", NULL, NULL, "Coordinate a goal: steps (default implement, test, review) run by workers once their dependencies are accepted with evidence", "goal:s*,cwd:s*,agent:s,steps:a", true, c_coord_start },
+    { "coord.status", NULL, NULL, "Advance a coordinator; steps, escalated decisions and, once settled, one final summary with evidence and unresolved items", "coordinator_id:s*", true, c_coord_status },
     { "review.comment", NULL, NULL, "Draft a review comment on a session file: line or range, optional suggestion (kept locally; never posted to a forge)", "session_id:s*,path:s*,line:i*,end_line:i,body:s*,suggestion:s", true, c_review_comment },
     { "review.list", NULL, NULL, "Draft comments with where each points now: current, moved or outdated", "session_id:s*,include_sent:b", false, c_review_list },
     { "review.send", NULL, NULL, "Send draft comments (all or chosen) to the session's agent with file, revision, lines and quoted code", "session_id:s*,comment_ids:a,prompt:s,send_outdated:b", true, c_review_send },

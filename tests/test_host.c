@@ -60,6 +60,22 @@ static void open_sess(const char *json, char sid[48]) {
     snprintf(sid, 48, "%s", aj_str(aj_get(v, "session"), "id", ""));
     aj_free(v);
 }
+/* F041: polls a coordinator, approving what it escalates, until it has a final summary */
+static aj *coord_run(const char *cid, int *escalated) {
+    char q[200]; snprintf(q, sizeof q, "{\"coordinator_id\":\"%s\"}", cid);
+    int64_t end = aa_mono_ms() + 30000;
+    while (aa_mono_ms() < end) {
+        aa_host_step(H, 20);
+        aj *r = call(&CLI, "coord.status", q);
+        if (aj_get(r, "summary")) return r;
+        for (const aj *e = aj_get(r, "escalations") ? aj_get(r, "escalations")->child : NULL; e; e = e->next) {
+            char rq[200]; snprintf(rq, sizeof rq, "{\"decision_id\":\"%s\",\"allow\":true}", aj_str(e, "decision_id", ""));
+            aj *x = call(&CLI, "decision.resolve", rq); aj_free(x); (*escalated)++;
+        }
+        aj_free(r);
+    }
+    return NULL;
+}
 static void pending_decision(const char *sid, char id[48], int *rev) {
     aj *v = call(&CLI, "inbox", "{}");
     id[0] = 0;
@@ -500,6 +516,46 @@ int main(void) {
         snprintf(c2, sizeof c2, "cksum '%s' '%s' '%s' | cmp -s - '%s/sum'", f1, f2, f3, fh); CHECK(system(c2) == 0); /* sources untouched */
         r = call(&CLI, "settings.revert", "{\"layer\":\"user\",\"key\":\"discovery.external\"}"); aj_free(r);
         unsetenv("CLAUDE_CONFIG_DIR"); unsetenv("CODEX_HOME");
+    }
+    { /* F041 coordinator: implement, test, review with evidence; escalations; an untested result is rejected */
+        char cd[700], c2[900], qq[3000];
+        snprintf(cd, sizeof cd, "%s/co41", root);
+        snprintf(c2, sizeof c2, "mkdir -p '%s' && cd '%s' && git init -q -b main && echo a > base.txt && git add . && git -c user.email=t@t -c user.name=t commit -qm a", cd, cd); CHECK(system(c2) == 0);
+        snprintf(qq, sizeof qq, "{\"goal\":\"add co.txt\",\"cwd\":\"%s\",\"agent\":\"fixture\",\"steps\":["
+            "{\"name\":\"impl\",\"role\":\"implement\",\"prompt\":\"write it\",\"fixture_scenario\":\"edit\",\"fixture_args\":[\"--file\",\"co.txt\",\"--content\",\"hi\\n\"]},"
+            "{\"name\":\"tests\",\"role\":\"test\",\"prompt\":\"test it\",\"after\":[\"impl\"],\"fixture_scenario\":\"exec\",\"fixture_args\":[\"--exec\",\"test\",\"-f\",\"co.txt\",\"--\"]},"
+            "{\"name\":\"review\",\"role\":\"review\",\"prompt\":\"review it\",\"after\":[\"tests\"]}]}", cd);
+        aj *r = call(&CLI, "coord.start", qq); CHECK(ok(r)); char C1[48]; snprintf(C1, sizeof C1, "%s", aj_str(r, "coordinator_id", ""));
+        CHECK(!strcmp(aj_str(aj_at(aj_get(r, "steps"), 0), "state", ""), "running") && !strcmp(aj_str(aj_at(aj_get(r, "steps"), 1), "state", ""), "pending")); aj_free(r);
+        int esc = 0; r = coord_run(C1, &esc); CHECK(r != NULL);
+        if (r) {
+            const aj *sm = aj_get(r, "summary");
+            CHECK(aj_bool(sm, "complete", false) && aj_get(sm, "evidence")->len == 3 && aj_get(sm, "unresolved")->len == 0 && esc >= 2);
+            CHECK(strstr(aj_at(aj_get(sm, "evidence"), 0)->s, "impl (implement") && strstr(aj_at(aj_get(sm, "evidence"), 0)->s, "1 file edit,") && strstr(aj_at(aj_get(sm, "evidence"), 1)->s, "1 command passed"));
+            CHECK_STR(aj_str(r, "state", ""), "complete");
+            const char *tsid = aj_str(aj_at(aj_get(r, "steps"), 1), "session", "");
+            CHECK(transcript_has(tsid, "Step impl (implement) finished: edited")); /* a worker sees what the earlier step did */
+            aj_free(r);
+        }
+        /* the summary is fixed: asking again changes nothing */
+        snprintf(qq, sizeof qq, "{\"coordinator_id\":\"%s\"}", C1); r = call(&CLI, "coord.status", qq); CHECK(ok(r) && aj_bool(aj_get(r, "summary"), "complete", false)); aj_free(r);
+        /* a test step that ran nothing is rejected; review never starts; the change is unresolved */
+        snprintf(qq, sizeof qq, "{\"goal\":\"add co2.txt\",\"cwd\":\"%s\",\"agent\":\"fixture\",\"steps\":["
+            "{\"name\":\"impl\",\"role\":\"implement\",\"prompt\":\"write it\",\"fixture_scenario\":\"edit\",\"fixture_args\":[\"--file\",\"co2.txt\",\"--content\",\"hi\\n\"]},"
+            "{\"name\":\"tests\",\"role\":\"test\",\"prompt\":\"say it is tested\",\"after\":[\"impl\"]},"
+            "{\"name\":\"review\",\"role\":\"review\",\"prompt\":\"review it\",\"after\":[\"tests\"]}]}", cd);
+        r = call(&CLI, "coord.start", qq); CHECK(ok(r)); char C2[48]; snprintf(C2, sizeof C2, "%s", aj_str(r, "coordinator_id", "")); aj_free(r);
+        esc = 0; r = coord_run(C2, &esc); CHECK(r != NULL);
+        if (r) {
+            const aj *sm = aj_get(r, "summary"), *sts = aj_get(r, "steps");
+            CHECK(!aj_bool(sm, "complete", true) && !strcmp(aj_str(r, "state", ""), "incomplete"));
+            CHECK(!strcmp(aj_str(aj_at(sts, 1), "state", ""), "rejected") && strstr(aj_str(aj_at(sts, 1), "why", ""), "untested") && !strcmp(aj_str(aj_at(sts, 2), "state", ""), "blocked") && !*aj_str(aj_at(sts, 2), "session", ""));
+            aa_buf u = {0}; for (const aj *x = aj_get(sm, "unresolved")->child; x; x = x->next) aa_buf_printf(&u, "%s|", x->s);
+            CHECK(strstr(aa_buf_cstr(&u), "tests: rejected") && strstr(aa_buf_cstr(&u), "review: blocked") && strstr(aa_buf_cstr(&u), "impl: changes were made but no accepted test covers them")); aa_buf_free(&u);
+            aj_free(r);
+        }
+        r = call(&CLI, "coord.start", "{\"goal\":\"x\",\"cwd\":\"/tmp\",\"steps\":[{\"name\":\"a\",\"prompt\":\"p\",\"after\":[\"b\"]}]}"); CHECK_STR(errcode(r), "invalid_argument"); aj_free(r);
+        { aa_caller other = { "cli", "cli", NULL, "someone-else", "other-org" }; snprintf(qq, sizeof qq, "{\"coordinator_id\":\"%s\"}", C1); r = call(&other, "coord.status", qq); CHECK_STR(errcode(r), "not_found"); aj_free(r); }
     }
     { /* F061 review comments: drafts re-anchor only when unambiguous, outdated otherwise; sent to the agent, never a forge */
         char rd[700], c2[1600], qq[1600], RS[48], A[48], B[48], C[48], D[48];

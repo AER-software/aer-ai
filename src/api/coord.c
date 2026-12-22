@@ -1,0 +1,185 @@
+/* F041 coordinator: a goal split into steps (implement, test, review by default), each run by a
+ * worker session once the steps it depends on are accepted. A step is accepted only with evidence:
+ * an implementation must have changed files, a test step must have run a command that passed,
+ * and an implementation counts as done only after its tests passed. Workers' pending decisions
+ * are escalated in the status. When every step is settled, one final summary with evidence and
+ * unresolved items is fixed and posted. */
+#include "cmd_int.h"
+
+#define MAX_STEPS 12
+
+static aj *coord_raw(aa_host *h, const char *id) { char k[80]; snprintf(k, sizeof k, "coord:%s", id ? id : ""); return obj_get(h, AC_COLL_SETTINGS, k); }
+static aj *coord_get(aa_host *h, const aa_caller *c, const char *id) {
+    aj *r = coord_raw(h, id); if (!r) return NULL;
+    const char *corg = c && c->org ? c->org : "";
+    return strcmp(aj_str(r, "org", ""), corg) ? NULL : r;
+}
+static const aj *step_named(const aj *steps, const char *n) { for (const aj *x = steps->child; x; x = x->next) if (!strcmp(aj_str(x, "name", ""), n)) return x; return NULL; }
+
+/* what a worker's transcript shows: tool events by kind and outcome */
+typedef struct { int edits_ok, exec_ok, exec_fail; } evid;
+static evid evidence(aa_host *h, const char *sid) {
+    evid e = {0}; aa_transcript *t = aa_host_transcript(h, sid);
+    for (size_t i = 0; t && i < t->n; i++) {
+        const char *j = t->e[i].json;
+        if (!strstr(j, "\"k\":\"tool\"")) continue;
+        bool ok = strstr(j, "\"ok\":true") != NULL;
+        if (strstr(j, "\"op\":\"exec\"")) { if (ok) e.exec_ok++; else e.exec_fail++; }
+        else if (ok && (strstr(j, "\"op\":\"edit\"") || strstr(j, "\"op\":\"write\""))) e.edits_ok++;
+    }
+    return e;
+}
+
+static void set_step(aj *st, const char *state, const char *why) { aj_set_str(st, "state", state); if (why) aj_set_str(st, "why", why); }
+
+/* moves the plan forward; returns true when the record changed */
+static bool advance(aa_host *h, const aa_caller *c, aj *rec) {
+    aj *steps = aj_get(rec, "steps"); bool changed = false;
+    for (int pass = 0; pass < MAX_STEPS; pass++) {
+        bool again = false;
+        for (aj *st = steps->child; st; st = st->next) {
+            const char *state = aj_str(st, "state", "pending"), *role = aj_str(st, "role", "other");
+            if (!strcmp(state, "running")) {
+                aj *s = obj_get(h, AC_COLL_SESSIONS, aj_str(st, "session", ""));
+                const char *ss = s ? aj_str(s, "state", "") : "gone";
+                if (!strcmp(ss, "succeeded")) {
+                    evid e = evidence(h, aj_str(st, "session", ""));
+                    aj_set_num(st, "edits", e.edits_ok); aj_set_num(st, "commands_passed", e.exec_ok); aj_set_num(st, "commands_failed", e.exec_fail);
+                    if (!strcmp(role, "implement") && !e.edits_ok) set_step(st, "rejected", "the worker reported success but changed no files");
+                    else if (!strcmp(role, "test") && !e.exec_ok) set_step(st, "rejected", "no test command ran; an untested result is not accepted");
+                    else if (!strcmp(role, "test") && e.exec_fail) set_step(st, "rejected", "a test command failed");
+                    else set_step(st, "accepted", NULL);
+                    aj_set_str(st, "result", s ? aj_str(s, "last_result", "") : "");
+                    changed = again = true;
+                } else if (!strcmp(ss, "failed") || !strcmp(ss, "stopped") || !strcmp(ss, "gone") || !strcmp(ss, "spawn_failed")) {
+                    set_step(st, "failed", s ? aj_str(s, "last_result", ss) : "the worker session is gone"); changed = again = true;
+                }
+                continue;
+            }
+            if (strcmp(state, "pending")) continue;
+            bool ready = true, blocked = false; const char *bwhy = NULL;
+            for (const aj *d = aj_get(st, "after") ? aj_get(st, "after")->child : NULL; d; d = d->next) {
+                const aj *dep = step_named(steps, d->s); const char *ds = aj_str(dep, "state", "");
+                if (!strcmp(ds, "accepted")) continue;
+                ready = false;
+                if (!strcmp(ds, "failed") || !strcmp(ds, "rejected") || !strcmp(ds, "blocked")) { blocked = true; bwhy = aj_str(dep, "name", ""); }
+            }
+            if (blocked) { char why[160]; snprintf(why, sizeof why, "waits on %s, which was not accepted", bwhy); set_step(st, "blocked", why); changed = again = true; continue; }
+            if (!ready) continue;
+            aa_buf p = {0}; aa_buf_printf(&p, "%s\n\nGoal: %s", aj_str(st, "prompt", ""), aj_str(rec, "goal", ""));
+            for (const aj *d = aj_get(st, "after") ? aj_get(st, "after")->child : NULL; d; d = d->next) {
+                const aj *dep = step_named(steps, d->s);
+                aa_buf_printf(&p, "\n\nStep %s (%s) finished: %s", aj_str(dep, "name", ""), aj_str(dep, "role", ""), aj_str(dep, "result", ""));
+            }
+            aj *oa = aj_new(AJ_OBJ);
+            aj_set_str(oa, "cwd", aj_str(rec, "cwd", "")); aj_set_str(oa, "prompt", aa_buf_cstr(&p)); aj_set_bool(oa, "worktree", false); aa_buf_free(&p);
+            char t[160]; snprintf(t, sizeof t, "%s: %s", aj_str(rec, "goal", ""), aj_str(st, "name", "")); aj_set_str(oa, "title", t);
+            static const char *const PASS[] = { "agent", "model_id", "mode", "fixture_scenario", NULL };
+            for (int i = 0; PASS[i]; i++) if (sarg(st, PASS[i])) aj_set_str(oa, PASS[i], aj_str(st, PASS[i], ""));
+            if (aj_get(st, "fixture_args")) aj_set(oa, "fixture_args", aj_clone(aj_get(st, "fixture_args")));
+            if (!sarg(st, "agent") && sarg(rec, "agent")) aj_set_str(oa, "agent", aj_str(rec, "agent", ""));
+            char sid[48]; aa_buf e2 = {0};
+            int r = cmd_open_session(h, c, oa, sid, &e2); aj_free(oa);
+            if (r) set_step(st, "failed", aa_buf_cstr(&e2)); else { aj_set_str(st, "session", sid); set_step(st, "running", NULL); }
+            aa_buf_free(&e2); changed = true;
+        }
+        if (!again) break;
+    }
+    return changed;
+}
+
+static bool settled(const char *s) { return !strcmp(s, "accepted") || !strcmp(s, "rejected") || !strcmp(s, "failed") || !strcmp(s, "blocked"); }
+
+/* the final summary, fixed once every step is settled */
+static void finalize(aa_host *h, aj *rec) {
+    aj *steps = aj_get(rec, "steps");
+    for (const aj *st = steps->child; st; st = st->next) if (!settled(aj_str(st, "state", ""))) return;
+    aj *sum = aj_new(AJ_OBJ), *ev = aj_new(AJ_ARR), *un = aj_new(AJ_ARR);
+    bool all = true;
+    for (const aj *st = steps->child; st; st = st->next) {
+        const char *name = aj_str(st, "name", ""), *state = aj_str(st, "state", ""); char line[600];
+        if (!strcmp(state, "accepted")) {
+            snprintf(line, sizeof line, "%s (%s, session %s): %d file edit%s, %d command%s passed. %s", name, aj_str(st, "role", ""), aj_str(st, "session", ""),
+                     (int)aj_num(st, "edits", 0), aj_num(st, "edits", 0) == 1 ? "" : "s", (int)aj_num(st, "commands_passed", 0), aj_num(st, "commands_passed", 0) == 1 ? "" : "s", aj_str(st, "result", ""));
+            aj_push(ev, aj_new_str(line));
+        } else { all = false; snprintf(line, sizeof line, "%s: %s (%s)", name, state, aj_str(st, "why", "")); aj_push(un, aj_new_str(line)); }
+    }
+    /* an implementation is done only when a test step that follows it was accepted */
+    for (const aj *st = steps->child; st; st = st->next) {
+        if (strcmp(aj_str(st, "role", ""), "implement") || strcmp(aj_str(st, "state", ""), "accepted")) continue;
+        bool tested = false;
+        for (const aj *t = steps->child; t; t = t->next) if (!strcmp(aj_str(t, "role", ""), "test") && !strcmp(aj_str(t, "state", ""), "accepted"))
+            for (const aj *d = aj_get(t, "after") ? aj_get(t, "after")->child : NULL; d; d = d->next) if (!strcmp(d->s, aj_str(st, "name", ""))) tested = true;
+        if (!tested) { all = false; char line[300]; snprintf(line, sizeof line, "%s: changes were made but no accepted test covers them", aj_str(st, "name", "")); aj_push(un, aj_new_str(line)); }
+    }
+    aj_set_bool(sum, "complete", all); aj_set(sum, "evidence", ev); aj_set(sum, "unresolved", un);
+    aj_set(rec, "summary", sum); aj_set_str(rec, "state", all ? "complete" : "incomplete");
+    (void)h;
+}
+
+CMD(c_coord_start) {
+    const char *goal = sarg(a, "goal"), *cwd = sarg(a, "cwd");
+    if (!goal || !*goal || !cwd) FAIL(E_INVALID, "goal and cwd are required");
+    if (c && c->session_id) FAIL(E_DENIED, "a person starts a coordinator");
+    const aj *in = aj_get(a, "steps");
+    aj *steps = aj_new(AJ_ARR);
+    if (!in) { /* the default split */
+        static const char *const D[][4] = { { "implement", "implement", "Implement this. Change only what it needs.", "" },
+                                            { "test", "test", "Write or run the tests for the change and report exactly which commands ran and their results.", "implement" },
+                                            { "review", "review", "Review the change and its tests; list problems or say it is ready.", "test" } };
+        for (int i = 0; i < 3; i++) { aj *st = aj_new(AJ_OBJ); aj_set_str(st, "name", D[i][0]); aj_set_str(st, "role", D[i][1]); aj_set_str(st, "prompt", D[i][2]);
+            aj *af = aj_new(AJ_ARR); if (*D[i][3]) aj_push(af, aj_new_str(D[i][3])); aj_set(st, "after", af); aj_push(steps, st); }
+    } else {
+        if (in->t != AJ_ARR || !in->len || in->len > MAX_STEPS) { aj_free(steps); FAIL(E_INVALID, "steps: 1 to %d entries", MAX_STEPS); }
+        for (const aj *x = in->child; x; x = x->next) {
+            const char *n = sarg(x, "name"), *role = sarg(x, "role") ? sarg(x, "role") : "other";
+            if (x->t != AJ_OBJ || !n || !*n || strlen(n) > 40 || !sarg(x, "prompt") || step_named(steps, n)) { aj_free(steps); FAIL(E_INVALID, "each step needs a unique name and a prompt"); }
+            if (strcmp(role, "implement") && strcmp(role, "test") && strcmp(role, "review") && strcmp(role, "other")) { aj_free(steps); FAIL(E_INVALID, "role is implement, test, review or other"); }
+            for (const aj *d = aj_get(x, "after") ? aj_get(x, "after")->child : NULL; d; d = d->next)
+                if (!d->s || !step_named(steps, d->s)) { aj_free(steps); FAIL(E_INVALID, "step %s waits on %s, which is not an earlier step", n, d->s ? d->s : "?"); }
+            aj *st = aj_clone(x); aj_set_str(st, "role", role); if (!aj_get(st, "after")) aj_set(st, "after", aj_new(AJ_ARR)); aj_push(steps, st);
+        }
+    }
+    for (aj *st = steps->child; st; st = st->next) aj_set_str(st, "state", "pending");
+    char id[48]; aa_host_new_id(h, "co", id);
+    aj *rec = aj_new(AJ_OBJ); aj_set_str(rec, "goal", goal); aj_set_str(rec, "cwd", cwd); aj_set_str(rec, "org", c && c->org ? c->org : "");
+    if (sarg(a, "agent")) aj_set_str(rec, "agent", sarg(a, "agent"));
+    aj_set_str(rec, "state", "running"); aj_set(rec, "steps", steps);
+    advance(h, c, rec);
+    char k[80]; snprintf(k, sizeof k, "coord:%s", id); aa_host_put(h, AC_COLL_SETTINGS, k, rec);
+    jw_kstr(w, "coordinator_id", id); jw_key(w, "steps"); jw_value(w, aj_get(coord_raw(h, id), "steps"));
+    return 0;
+}
+
+/* advances the plan, then reports steps, escalations and (once settled) the final summary.
+ * shortcut: advances when asked (the UI and CLI poll status); move into the host tick if
+ * coordinators must progress with no client open */
+CMD(c_coord_status) {
+    const char *id = sarg(a, "coordinator_id"); aj *r0 = coord_get(h, c, id);
+    if (!r0) FAIL(E_NOT_FOUND, "no coordinator %s", id ? id : "");
+    aj *rec = aj_clone(r0);
+    bool fin_before = aj_get(rec, "summary") != NULL;
+    if (!fin_before) {
+        bool ch = advance(h, c, rec); finalize(h, rec);
+        if (ch || aj_get(rec, "summary")) { char k[80]; snprintf(k, sizeof k, "coord:%s", id); aa_host_put(h, AC_COLL_SETTINGS, k, aj_clone(rec)); }
+        if (!fin_before && aj_get(rec, "summary")) { /* posted once, on the first worker's session */
+            const aj *st0 = aj_get(rec, "steps")->child; const char *sid = st0 ? aj_str(st0, "session", "") : "";
+            if (*sid) { aj *ev = aj_new(AJ_OBJ); aj_set_str(ev, "k", "status"); char t[200]; snprintf(t, sizeof t, "Coordinator %s finished: %s", id, aj_str(rec, "state", "")); aj_set_str(ev, "t", t); aa_host_event(h, sid, ev); }
+        }
+    }
+    jw_kstr(w, "coordinator_id", id); jw_kstr(w, "goal", aj_str(rec, "goal", "")); jw_kstr(w, "state", aj_str(rec, "state", ""));
+    jw_key(w, "steps"); jw_value(w, aj_get(rec, "steps"));
+    jw_key(w, "escalations"); jw_arr(w); /* workers waiting for a person */
+    aa_coll *ds = aa_host_coll(h, AC_COLL_DECISIONS);
+    for (const aj *st = aj_get(rec, "steps")->child; st; st = st->next) {
+        if (strcmp(aj_str(st, "state", ""), "running")) continue;
+        for (size_t i = 0; i < ds->n; i++) if (!strcmp(aj_str(ds->o[i].v, "session", ""), aj_str(st, "session", "")) && !strcmp(aj_str(ds->o[i].v, "state", ""), "pending")) {
+            jw_obj(w); jw_kstr(w, "step", aj_str(st, "name", "")); jw_kstr(w, "decision_id", ds->o[i].id); jw_kstr(w, "kind", aj_str(ds->o[i].v, "kind", ""));
+            jw_kstr(w, "text", aj_str(ds->o[i].v, "text", aj_str(ds->o[i].v, "detail", ""))); jw_end_obj(w);
+        }
+    }
+    jw_end_arr(w);
+    if (aj_get(rec, "summary")) { jw_key(w, "summary"); jw_value(w, aj_get(rec, "summary")); }
+    aj_free(rec);
+    return 0;
+}
