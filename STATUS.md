@@ -7,8 +7,8 @@ Revision: 43f37dc+ · Platform: Apple M2 Pro, macOS 26.6.2, Apple clang 21 + gcc
 make sanitize && make verify && packaging/ios/build.sh
 ```
 Linux: `colima start` then build in the `aer-linux` image with openssh-client installed (F092 test) and ~/Aer-terminal mounted read-only as AA_AER_TERMINAL_DIR (F035; see docs/architecture.md).
-Then, in order: measure the remote model on a real Tailscale link (docs/models/remote-protocol.md) → models for other subsystems → pending features in
-docs/parity.csv (0 pending, 102 partial, 3 blocked, 1 untested-integration, 0 fully verified) → Android (blocked: NDK not installed;
+Then, in order: measure the remote model on a real Tailscale link (docs/models/remote-protocol.md) → models for other subsystems → move partial rows to verified (each row's "missing" note in
+docs/parity.csv names what is left: native-client drawing, live providers, real agents) (0 pending, 102 partial, 3 blocked, 1 untested-integration, 0 fully verified) → Android (blocked: NDK not installed;
 installing needs the user's approval).
 
 ## Done (verified on this machine)
