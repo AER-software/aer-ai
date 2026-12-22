@@ -501,6 +501,31 @@ int main(void) {
         r = call(&CLI, "settings.revert", "{\"layer\":\"user\",\"key\":\"discovery.external\"}"); aj_free(r);
         unsetenv("CLAUDE_CONFIG_DIR"); unsetenv("CODEX_HOME");
     }
+    { /* F022 steps: page through a long turn; jump from the summary to the failing step and its patch */
+        char qq[1200], ST[48];
+        snprintf(qq, sizeof qq, "{\"cwd\":\"%s\",\"agent\":\"fixture\",\"title\":\"steps\",\"worktree\":false,\"prompt\":\"edit then test\",\"fixture_scenario\":\"edit\",\"fixture_args\":[\"--file\",\"st22.txt\",\"--content\",\"v2\\n\"]}", proj); open_sess(qq, ST);
+        CHECK(pump_until(ST, "waiting_approval"));
+        { char dd[48]; int rv = 1; pending_decision(ST, dd, &rv); snprintf(qq, sizeof qq, "{\"decision_id\":\"%s\",\"allow\":true,\"revision\":%d}", dd, rv); aj *r = call(&CLI, "decision.resolve", qq); CHECK(ok(r)); aj_free(r); }
+        CHECK(pump_until(ST, "succeeded"));
+        /* a long turn: 300 more steps of the same attempt, one failing test at 250 */
+        int att = (int)aj_num(obj_get_s(H, ST), "attempt", 1);
+        for (int i = 0; i < 300; i++) { aj *ev = aj_new(AJ_OBJ); aj_set_num(ev, "attempt", att); aj_set_str(ev, "k", "tool"); aj_set_str(ev, "op", "exec"); aj_set_bool(ev, "ok", i != 250); char d[64]; snprintf(d, sizeof d, i == 250 ? "make test (case %d)" : "step %d", i); aj_set_str(ev, "detail", d); aa_host_event(H, ST, ev);
+          if (i == 250) { aj *oe = aj_new(AJ_OBJ); aj_set_num(oe, "attempt", att); aj_set_str(oe, "k", "stderr"); aj_set_str(oe, "t", "FAIL: test_login expected 200 got 500"); aa_host_event(H, ST, oe); } }
+        snprintf(qq, sizeof qq, "{\"session_id\":\"%s\",\"page\":12,\"page_size\":20}", ST);
+        aj *r = call(&CLI, "session.steps", qq);
+        CHECK(ok(r) && aj_num(r, "total_steps", 0) == 301 && aj_num(r, "pages", 0) == 16 && aj_get(r, "steps")->len == 20 && aj_num(aj_at(aj_get(r, "steps"), 0), "index", 0) == 240);
+        const aj *fs = aj_get(aj_get(r, "summary"), "failed_steps"); CHECK(fs && fs->len == 1 && aj_at(fs, 0)->num == 251);
+        CHECK_STR(aj_str(aj_get(r, "summary"), "final_answer", ""), "edited"); aj_free(r);
+        snprintf(qq, sizeof qq, "{\"session_id\":\"%s\",\"index\":251}", ST);
+        r = call(&CLI, "session.step", qq);
+        CHECK(ok(r) && !aj_bool(aj_get(r, "step"), "ok", true) && strstr(aj_str(aj_get(r, "step"), "detail", ""), "make test"));
+        CHECK(aj_get(r, "output")->len == 1 && strstr(aj_str(aj_at(aj_get(r, "output"), 0), "t", ""), "expected 200") && strstr(aj_str(r, "related_patch", ""), "+v2") && !strcmp(aj_str(r, "patch_scope", ""), "whole turn")); aj_free(r);
+        snprintf(qq, sizeof qq, "{\"session_id\":\"%s\",\"index\":0}", ST);
+        r = call(&CLI, "session.step", qq); CHECK(ok(r) && !strcmp(aj_str(aj_get(r, "step"), "op", ""), "edit")); aj_free(r);
+        snprintf(qq, sizeof qq, "{\"session_id\":\"%s\",\"index\":999}", ST); r = call(&CLI, "session.step", qq); CHECK_STR(errcode(r), "not_found"); aj_free(r);
+        { aa_caller other = { "cli", "cli", NULL, "someone-else", "other-org" }; snprintf(qq, sizeof qq, "{\"session_id\":\"%s\"}", ST); r = call(&other, "session.steps", qq); CHECK_STR(errcode(r), "not_found"); aj_free(r); }
+        char cf[800]; snprintf(cf, sizeof cf, "%s/st22.txt", proj); unlink(cf);
+    }
     { /* F025 attachments: eight files and a quote, line ranges, images by path; oversize, traversal and uploads refused */
         char ad[700], c2[1800], qq[4000], AS[48];
         snprintf(ad, sizeof ad, "%s/att25", root);
@@ -519,7 +544,7 @@ int main(void) {
         CHECK(transcript_has(AS, "File f8.txt:") && transcript_has(AS, "content 8") && transcript_has(AS, "Quoted from README:\\n> selected text\\n> line two"));
         CHECK(transcript_has(AS, "File five.txt, lines 2-3:\\n```\\nl2\\nl3\\n```") && transcript_has(AS, "Attached image (read it from this path)") && transcript_has(AS, "````\\na\\n```\\nb\\n````"));
         static const char *const badl[][2] = { { "{\"path\":\"big.txt\"}", "invalid_argument" }, { "{\"path\":\"sub/link\"}", "permission_denied" }, { "{\"path\":\"../att25/../\"}", "permission_denied" },
-            { "{\"path\":\"nope.txt\"}", "not_found" }, { "{\"data\":\"aGk=\",\"name\":\"x.txt\"}", "invalid_argument" }, { "{\"path\":\"five.txt\",\"lines\":\"9-12\"}", "invalid_argument" } };
+            { "{\"path\":\"nope.txt\"}", "permission_denied" }, { "{\"data\":\"aGk=\",\"name\":\"x.txt\"}", "invalid_argument" }, { "{\"path\":\"five.txt\",\"lines\":\"9-12\"}", "invalid_argument" } };
         for (size_t i = 0; i < sizeof badl / sizeof *badl; i++) {
             snprintf(qq, sizeof qq, "{\"session_id\":\"%s\",\"prompt\":\"x\",\"attachments\":[%s]}", AS, badl[i][0]);
             r = call(&CLI, "session.send", qq); if (strcmp(errcode(r), badl[i][1])) fprintf(stderr, "  attachment case %zu: %s\n", i, aj_str(aj_get(r, "error"), "message", "ok")); CHECK_STR(errcode(r), badl[i][1]); aj_free(r);

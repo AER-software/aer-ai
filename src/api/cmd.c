@@ -16,6 +16,8 @@ static const aa_cmd T[] = {
     { "agents.create", NULL, "agents.create", "Register a custom agent executable", "name:s*,command:s*,protocol:s=pty|acp|fixture-ndjson,args:a", true, c_agents_create },
     { "sessions.discover", NULL, NULL, "Opt-in (setting discovery.external): Claude Code and Codex sessions kept on this computer, with folder, title, last activity and whether in use", "limit:i", false, c_sessions_discover },
     { "sessions.import", NULL, NULL, "Import a discovered session (text copied, source untouched); it resumes the native session; in use elsewhere = read-only", "agent:s*,native_id:s*", true, c_sessions_import },
+    { "session.steps", NULL, NULL, "A turn's steps one page at a time, with a summary: failing steps and the final answer", "session_id:s*,attempt:i,page:i,page_size:i", false, c_session_steps },
+    { "session.step", NULL, NULL, "One step: its output and the related patch (the files it edited, or the whole turn)", "session_id:s*,index:i*,attempt:i", false, c_session_step },
     { "bots.save", NULL, NULL, "Create or change a bot: agent, model, project, instructions, memory, connectors (tools), schedule; secrets are refused", "bot_id:s,name:s,agent:s,model_id:s,project:s,instructions:s,memory:s,tools:a,schedule:s", true, c_bots_save },
     { "bots.list", NULL, NULL, "Bots of this organization", "", false, c_bots_list },
     { "bots.memory_propose", NULL, NULL, "Propose a bot's full new memory; returns a line diff (the bot's own sessions or people)", "bot_id:s*,memory:s*", true, c_bots_memory_propose },

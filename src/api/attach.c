@@ -4,7 +4,9 @@
  * uploads of raw data are refused (paste and drop arrive as files on the host). */
 #include "cmd_int.h"
 #include <limits.h>
+#include <fcntl.h>
 #include <sys/stat.h>
+#include <unistd.h>
 
 #define MAX_ATT 16
 #define TEXT_MAX (256u << 10)    /* one text file, inlined */
@@ -21,6 +23,25 @@ static bool is_image(const char *p) {
     return false;
 }
 static bool inside(const char *p, const char *root) { size_t L = strlen(root); return !strncmp(p, root, L) && (p[L] == '/' || !p[L]); }
+/* where an open descriptor really points (after any race on the path) */
+static bool fd_path(int fd, char out[PATH_MAX]) {
+#ifdef F_GETPATH
+    return fcntl(fd, F_GETPATH, out) == 0;
+#else
+    char l[64]; snprintf(l, sizeof l, "/proc/self/fd/%d", fd);
+    ssize_t k = readlink(l, out, PATH_MAX - 1); if (k <= 0) return false; out[k] = 0; return true;
+#endif
+}
+/* open a regular file and prove the opened file is inside root; -1 on any doubt (same answer for
+ * "missing" and "outside", so it tells nothing about files elsewhere) */
+static int open_inside(const char *root, const char *want, struct stat *st, char real[PATH_MAX]) {
+    if (!realpath(want, real) || !inside(real, root)) return -1;
+    int fd = open(real, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK);
+    if (fd < 0) return -1;
+    char at[PATH_MAX];
+    if (fstat(fd, st) || !S_ISREG(st->st_mode) || !fd_path(fd, at) || !inside(at, root)) { close(fd); return -1; }
+    return fd;
+}
 
 /* builds the text to append to the prompt; with pv set, writes a preview array instead of failing late */
 int cmd_attachments(aa_host *h, const aa_caller *c, const aj *sess, const aj *list, aa_buf *out, aa_jw *pv, aa_buf *err) {
@@ -46,11 +67,11 @@ int cmd_attachments(aa_host *h, const aa_caller *c, const aj *sess, const aj *li
         if (!rel || !*rel) { aa_buf_printf(err, "attachments[%d]: path or quote is required", i); return E_INVALID; }
         char want[PATH_MAX], real[PATH_MAX];
         if (rel[0] == '/') snprintf(want, sizeof want, "%s", rel); else snprintf(want, sizeof want, "%s/%s", root, rel);
-        if (!realpath(want, real)) { aa_buf_printf(err, "attachments[%d]: %s does not exist", i, rel); return E_NOT_FOUND; }
-        if (!inside(real, root)) { aa_buf_printf(err, "attachments[%d]: %s is outside the session's folder", i, rel); return E_DENIED; }
-        struct stat st; if (stat(real, &st) || !S_ISREG(st.st_mode)) { aa_buf_printf(err, "attachments[%d]: %s is not a regular file", i, rel); return E_INVALID; }
+        struct stat st; int fd = open_inside(root, want, &st, real);
+        if (fd < 0) { aa_buf_printf(err, "attachments[%d]: %s is not a file inside the session's folder", i, rel); return E_DENIED; }
         const char *shown = real + strlen(root) + (real[strlen(root)] == '/');
         if (is_image(real)) {
+            close(fd);
             if ((uint64_t)st.st_size > IMAGE_MAX) { aa_buf_printf(err, "attachments[%d]: %s is %lld bytes, over the %u-byte image limit", i, rel, (long long)st.st_size, IMAGE_MAX); return E_INVALID; }
             aa_buf_printf(out, "\n\nAttached image (read it from this path): %s\n", real);
             if (pv) { jw_obj(pv); jw_kstr(pv, "kind", "image"); jw_kstr(pv, "path", shown); jw_kint(pv, "bytes", (long long)st.st_size); jw_kstr(pv, "destination", "path given to the agent, which reads it on this computer"); jw_end_obj(pv); }
@@ -59,16 +80,19 @@ int cmd_attachments(aa_host *h, const aa_caller *c, const aj *sess, const aj *li
         long a1 = 0, a2 = 0; const char *lines = sarg(x, "lines");
         if (lines) { char *e; a1 = strtol(lines, &e, 10); a2 = *e == '-' ? strtol(e + 1, NULL, 10) : a1; if (a1 < 1 || a2 < a1) { aa_buf_printf(err, "attachments[%d]: lines is N or N-M", i); return E_INVALID; } }
         uint64_t cap = lines ? SCAN_MAX : TEXT_MAX;
-        if ((uint64_t)st.st_size > cap) { aa_buf_printf(err, "attachments[%d]: %s is %lld bytes, over %llu%s; nothing was loaded", i, rel, (long long)st.st_size, (unsigned long long)cap, lines ? "" : " (attach a line range instead)"); return E_INVALID; }
-        FILE *f = fopen(real, "rb"); if (!f) { aa_buf_printf(err, "attachments[%d]: cannot read %s", i, rel); return E_DENIED; }
+        if ((uint64_t)st.st_size > cap) { close(fd); aa_buf_printf(err, "attachments[%d]: %s is %lld bytes, over %llu%s; nothing was loaded", i, rel, (long long)st.st_size, (unsigned long long)cap, lines ? "" : " (attach a line range instead)"); return E_INVALID; }
+        FILE *f = fdopen(fd, "rb"); if (!f) { close(fd); aa_buf_printf(err, "attachments[%d]: cannot read %s", i, rel); return E_DENIED; }
         aa_buf body = {0}; char buf[8192]; size_t k; long ln = 1; bool binary = false;
+        size_t got = 0; bool grew = false;
         while ((k = fread(buf, 1, sizeof buf, f)) > 0) {
+            got += k; if (got > cap) { grew = true; break; } /* the file grew after it was checked */
             if (memchr(buf, 0, k)) { binary = true; break; }
             if (!lines) { aa_buf_put(&body, buf, k); continue; }
             for (size_t j = 0; j < k; j++) { if (ln >= a1 && ln <= a2) aa_buf_putc(&body, buf[j]); if (buf[j] == '\n') ln++; }
             if (ln > a2) break;
         }
         fclose(f);
+        if (grew) { aa_buf_free(&body); aa_buf_printf(err, "attachments[%d]: %s grew past the limit while being read; nothing was attached", i, rel); return E_INVALID; }
         if (binary) { aa_buf_free(&body); aa_buf_printf(err, "attachments[%d]: %s is a binary file; only text and images can be attached", i, rel); return E_INVALID; }
         if (lines && ln < a1) { aa_buf_free(&body); aa_buf_printf(err, "attachments[%d]: %s has fewer than %ld lines", i, rel, a1); return E_INVALID; }
         if (body.n > TEXT_MAX) { aa_buf_free(&body); aa_buf_printf(err, "attachments[%d]: the selected lines are over %u bytes; choose fewer", i, TEXT_MAX); return E_INVALID; }
