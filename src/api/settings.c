@@ -108,12 +108,23 @@ static void load_all(aa_host *h, const char *root, layer_t L[5]) {
     if (*rp) load(&L[3], rp); else memset(&L[3], 0, sizeof L[3]);
     if (*lc) load(&L[4], lc); else memset(&L[4], 0, sizeof L[4]);
 }
+/* the repository a folder belongs to: git's top level only if it really contains the folder
+ * (repository config such as core.worktree can point git elsewhere), else the folder itself */
+static bool repo_root_for(const char *path, char *out, size_t n) {
+    char real[PATH_MAX], top[PATH_MAX];
+    if (!realpath(path, real)) return false;
+    aa_repo r; aa_git_inspect(real, &r);
+    size_t L;
+    if (r.is_git && realpath(r.root, top) && (L = strlen(top), !strncmp(real, top, L) && (real[L] == 0 || real[L] == '/' || L == 1))) snprintf(out, n, "%s", top);
+    else snprintf(out, n, "%s", real);
+    return true;
+}
 /* for other commands: the effective value now (no restart); root may be NULL */
 const char *cmd_setting(aa_host *h, const char *root, const char *key, char *out, size_t n) {
     const setting_t *s = reg_find(key); if (!s) return NULL;
     layer_t *L = calloc(5, sizeof *L); if (!L) { snprintf(out, n, "%s", s->def); return out; }
     char rr[PATH_MAX] = "";
-    if (root && *root) { aa_repo r; aa_git_inspect(root, &r); snprintf(rr, sizeof rr, "%s", r.is_git ? r.root : root); } /* a subfolder reads its repository's files */
+    if (root && *root && !repo_root_for(root, rr, sizeof rr)) rr[0] = 0; /* a subfolder reads its repository's files */
     load_all(h, rr, L);
     eff_t e = resolve(h, s, L); snprintf(out, n, "%s", e.value); free(L);
     return out;
@@ -121,8 +132,8 @@ const char *cmd_setting(aa_host *h, const char *root, const char *key, char *out
 
 static const char *root_of(aa_host *h, const aj *a, char *buf, size_t n) {
     const char *pid = sarg(a, "project_id"), *cwd = sarg(a, "cwd");
-    if (pid) { aj *p = obj_get(h, AC_COLL_PROJECTS, pid); if (!p) return NULL; snprintf(buf, n, "%s", aj_str(p, "path", "")); return buf; }
-    if (cwd) { aa_repo r; char real[PATH_MAX]; if (!realpath(cwd, real)) return NULL; aa_git_inspect(real, &r); snprintf(buf, n, "%s", r.is_git ? r.root : real); return buf; }
+    if (pid) { aj *p = obj_get(h, AC_COLL_PROJECTS, pid); if (!p) return NULL; return repo_root_for(aj_str(p, "path", ""), buf, n) ? buf : NULL; }
+    if (cwd) return repo_root_for(cwd, buf, n) ? buf : NULL;
     buf[0] = 0; return buf;
 }
 static bool ci_has(const char *hay, const char *q) {

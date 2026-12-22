@@ -25,7 +25,7 @@ F023,02 Real agent sessions,partial,macOS arm64; Linux aarch64 (container),,,,se
 F024,02 Real agent sessions,pending,,,,,not implemented yet
 F025,02 Real agent sessions,pending,,,,,not implemented yet
 F026,02 Real agent sessions,pending,,,,,not implemented yet
-F027,02 Real agent sessions,pending,,,,,not implemented yet
+F027,02 Real agent sessions,partial,"macOS arm64 (clang ASan+UBSan, gcc-14); Linux aarch64 gcc ASan",test_host#F027,tests/test_host.c,(this commit),"session.fork (up to before_seq; other agent = hand-off), session.edit (fork before a person message with new text), session.retry (same session, native continuation). Files untouched and original transcript unchanged (tested). The fork gets a bounded (24 KB, newest kept) summarized replay, labelled as not the original conversation, shown as its own transcript entry; the person message stays as typed. Missing: UI actions (edit/fork/quote on a turn), quoting partial replies, native provider fork (e.g. --fork-session)"
 F028,02 Real agent sessions,partial,macOS arm64; Linux aarch64 (container),test_host#7,tests/ ; docs/screens,cfa315d,file revert to checkpoint with conflict guard and force for people only; conversation revert missing
 F029,02 Real agent sessions,pending,,,,,not implemented yet
 F030,02 Real agent sessions,pending,,,,,not implemented yet

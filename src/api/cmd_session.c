@@ -292,7 +292,7 @@ CMD(c_session_list) {
 }
 
 static bool is_step(const char *k) {
-    static const char *const shown[] = { "user", "text", "result", "question", "approval", "decision", "answer", "status", "refused", "error", "child_result", "revert" };
+    static const char *const shown[] = { "user", "text", "result", "question", "approval", "decision", "answer", "status", "refused", "error", "child_result", "revert", "replay" };
     for (size_t i = 0; i < sizeof shown / sizeof *shown; i++) if (!strcmp(k, shown[i])) return false;
     return true;
 }

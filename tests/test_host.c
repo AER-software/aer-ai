@@ -441,6 +441,50 @@ int main(void) {
         snprintf(q, sizeof q, "{\"session_id\":\"%s\",\"path\":\"ed.txt\",\"reveal\":true,\"dry_run\":true}", es);
         r = call(&ag6, "open.editor", q); CHECK_STR(errcode(r), "permission_denied"); aj_free(r);
     }
+    { /* F027 fork / edit / retry: files untouched, original transcript kept, replay labelled */
+        char fd[600], qq[1400], c2[1400], A[48];
+        snprintf(fd, sizeof fd, "%s/f27", root);
+        snprintf(c2, sizeof c2, "mkdir -p '%s' && cd '%s' && git init -q -b main", fd, fd); CHECK(system(c2) == 0);
+        snprintf(qq, sizeof qq, "{\"cwd\":\"%s\",\"agent\":\"fixture\",\"fixture_scenario\":\"echo\",\"title\":\"f27\",\"worktree\":false,\"prompt\":\"first question\"}", fd); open_sess(qq, A);
+        CHECK(pump_until(A, "succeeded"));
+        snprintf(qq, sizeof qq, "{\"session_id\":\"%s\",\"prompt\":\"second question\"}", A);
+        aj *r = call(&CLI, "session.send", qq); CHECK(ok(r)); aj_free(r); CHECK(pump_until(A, "succeeded"));
+        aa_transcript *t = aa_host_transcript(H, A); size_t nA = t ? t->n : 0; int64_t seq2 = 0, nonuser = 0;
+        for (size_t k = 0; t && k < t->n; k++) { const char *e; aj *ev = aj_parse(t->e[k].json, strlen(t->e[k].json), &e);
+            if (!strcmp(aj_str(ev, "k", ""), "user") && !strcmp(aj_str(ev, "t", ""), "second question")) seq2 = t->e[k].seq;
+            else if (strcmp(aj_str(ev, "k", ""), "user") && !nonuser) nonuser = t->e[k].seq;
+            aj_free(ev); }
+        CHECK(seq2 > 0);
+        snprintf(c2, sizeof c2, "printf dirty > '%s/work.txt'", fd); CHECK(system(c2) == 0);
+        /* fork with the whole history */
+        snprintf(qq, sizeof qq, "{\"session_id\":\"%s\",\"prompt\":\"continue please\"}", A);
+        r = call(&CLI, "session.fork", qq); CHECK(ok(r) && aj_num(r, "replayed_messages", 0) == 2 && !strcmp(aj_str(r, "continuation", ""), "summarized_replay"));
+        char B[48]; snprintf(B, sizeof B, "%s", aj_str(aj_get(r, "session"), "id", "")); aj_free(r);
+        CHECK(pump_until(B, "succeeded"));
+        CHECK(transcript_has(B, "Summarized replay of 2 messages from another session") && transcript_has(B, "Person: first question") && transcript_has(B, "Person: second question"));
+        { aa_transcript *tb = aa_host_transcript(H, B); bool plain = false; /* the person's own message is shown as typed */
+          for (size_t k = 0; tb && k < tb->n; k++) { const char *e; aj *ev = aj_parse(tb->e[k].json, strlen(tb->e[k].json), &e); if (!strcmp(aj_str(ev, "k", ""), "user") && !strcmp(aj_str(ev, "t", ""), "continue please")) plain = true; aj_free(ev); }
+          CHECK(plain); }
+        CHECK(*aj_str(obj_get_s(H, B), "replay_prefix", "") == 0); /* used once */
+        /* edit the second message: fork before it with new text */
+        snprintf(qq, sizeof qq, "{\"session_id\":\"%s\",\"turn_seq\":%lld,\"text\":\"second, edited\"}", A, (long long)seq2);
+        r = call(&CLI, "session.edit", qq); CHECK(ok(r) && aj_num(r, "replayed_messages", 0) == 1);
+        char C[48]; snprintf(C, sizeof C, "%s", aj_str(aj_get(r, "session"), "id", "")); aj_free(r);
+        CHECK(pump_until(C, "succeeded"));
+        CHECK(transcript_has(C, "Person: first question") && !transcript_has(C, "Person: second question") && transcript_has(C, "second, edited"));
+        snprintf(qq, sizeof qq, "{\"session_id\":\"%s\",\"turn_seq\":%lld,\"text\":\"x\"}", A, (long long)nonuser);
+        r = call(&CLI, "session.edit", qq); CHECK_STR(errcode(r), "invalid_argument"); aj_free(r);
+        { aa_caller ag = { "agent", "agent", C, "local-user", "" };
+          snprintf(qq, sizeof qq, "{\"session_id\":\"%s\",\"prompt\":\"x\"}", A);
+          r = call(&ag, "session.fork", qq); CHECK(!ok(r)); aj_free(r); }
+        t = aa_host_transcript(H, A); CHECK(t && t->n == nA); /* forks and edits leave the original alone */
+        /* retry: same session, the agent's own continuation */
+        snprintf(qq, sizeof qq, "{\"session_id\":\"%s\"}", A);
+        r = call(&CLI, "session.retry", qq); CHECK(ok(r) && !strcmp(aj_str(r, "continuation", ""), "native") && aj_num(r, "retried_seq", 0) == (double)seq2); aj_free(r);
+        CHECK(pump_until(A, "succeeded"));
+        t = aa_host_transcript(H, A); CHECK(t && t->n > nA);
+        snprintf(c2, sizeof c2, "test \"$(cat '%s/work.txt')\" = dirty", fd); CHECK(system(c2) == 0); /* files untouched */
+    }
     { /* F014 settings layers: locked policy wins, comments kept, malformed file rejected, live revert */
         char sd[600], qq[1200], c2[1600];
         snprintf(sd, sizeof sd, "%s/set14", root);
@@ -476,7 +520,8 @@ int main(void) {
         CHECK_STR(aj_str(obj_get_s(H, s2), "mode", ""), "ask");
         /* malformed local file: rejected whole, shown, never overwritten */
         char lpath[700] = ""; { snprintf(qq, sizeof qq, "{\"cwd\":\"%s\"}", sd); r = call(&CLI, "settings.get", qq);
-          for (const aj *fl = aj_get(r, "files")->child; fl; fl = fl->next) if (!strcmp(aj_str(fl, "layer", ""), "local")) snprintf(lpath, sizeof lpath, "%s", aj_str(fl, "path", "")); aj_free(r); }
+          for (const aj *fl = aj_get(r, "files")->child; fl; fl = fl->next) { if (!strcmp(aj_str(fl, "layer", ""), "local")) snprintf(lpath, sizeof lpath, "%s", aj_str(fl, "path", "")); }
+          aj_free(r); }
         CHECK(strstr(lpath, "/repos/") && !strstr(lpath, sd)); /* the local layer is outside the repository tree */
         snprintf(c2, sizeof c2, "printf 'session.mode = full\\n' > '%s/.aer/settings.local.conf'", sd); CHECK(system(c2) == 0);
         snprintf(qq, sizeof qq, "{\"key\":\"session.mode\",\"cwd\":\"%s\"}", sd);
@@ -498,6 +543,12 @@ int main(void) {
           snprintf(qq, sizeof qq, "{\"layer\":\"repository\",\"key\":\"editor.preferred\",\"value\":\"zed\",\"cwd\":\"%s\"}", ld);
           r = call(&CLI, "settings.set", qq); CHECK_STR(errcode(r), "permission_denied"); aj_free(r);
           snprintf(c2, sizeof c2, "test ! -e '%s/elsewhere/settings.conf'", ld); CHECK(system(c2) == 0); }
+        { /* core.worktree pointing at another repository does not borrow that repository's local layer */
+          char vd[700]; snprintf(vd, sizeof vd, "%s/set14v", root);
+          snprintf(c2, sizeof c2, "mkdir -p '%s' && cd '%s' && git init -q -b main && git config core.worktree '%s'", vd, vd, sd); CHECK(system(c2) == 0);
+          snprintf(qq, sizeof qq, "{\"cwd\":\"%s\"}", vd); r = call(&CLI, "settings.get", qq); bool other = false;
+          for (const aj *fl = aj_get(r, "files")->child; fl; fl = fl->next) if (!strcmp(aj_str(fl, "path", ""), lpath)) other = true;
+          CHECK(!other); aj_free(r); }
         r = call(&CLI, "settings.revert", "{\"layer\":\"organization\",\"key\":\"session.mode\"}"); CHECK(ok(r)); aj_free(r);
         r = call(&CLI, "settings.revert", "{\"layer\":\"user\",\"key\":\"session.mode\"}"); CHECK(ok(r)); aj_free(r);
         CHECK_STR(sget(sd, "session.mode", "source"), "default");

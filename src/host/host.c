@@ -608,6 +608,8 @@ static int spawn_agent(aa_host *h, const char *sid, int job, aj *s, const aa_pro
     const aa_profile *p = aa_profile_find(aj_str(s, "agent", "fixture"));
     const char *cwd = aj_str(s, "cwd", NULL);
     const char *prompt = aj_str(s, "pending_prompt", "");
+    static aa_buf withreplay; /* F027: a fork's summarized replay goes before its first prompt, once */
+    if (*aj_str(s, "replay_prefix", "")) { withreplay.n = 0; aa_buf_printf(&withreplay, "%s\n\n%s", aj_str(s, "replay_prefix", ""), prompt); prompt = aa_buf_cstr(&withreplay); }
     aa_start stt = { .task = prompt, .model = aj_str(s, "model", NULL), .effort = aj_str(s, "effort", NULL),
                      .mode = (aa_mode)(aa_mode_parse(aj_str(s, "mode", "ask")) < 0 ? AM_ASK : aa_mode_parse(aj_str(s, "mode", "ask"))),
                      .resume_id = aj_bool(s, "resume_native", false) ? aj_str(s, "native_id", NULL) : NULL,
@@ -669,6 +671,7 @@ static int spawn_agent(aa_host *h, const char *sid, int job, aj *s, const aa_pro
     h->runs[h->nruns++] = r;
     aj_set_num(s, "pid", r->proc.pid);
     aj_set_str(s, "token_digest", tokdg);
+    if (aj_get(s, "replay_prefix")) aj_set_str(s, "replay_prefix", "");
     aj_set_str(s, "state", "starting");
     sess_save(h, sid, s);
     aa_host_transition(h, sid, AA_EV_SPAWNED);
