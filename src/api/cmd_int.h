@@ -40,6 +40,7 @@ int cmd_wt_carry(const char *root, const char *dest, aa_buf *err);
 void cmd_triggers_tick(aa_host *h, int64_t now);
 bool cmd_triggers_active(aa_host *h);
 CMD(c_sessions_discover); CMD(c_sessions_import);
+CMD(c_bots_save); CMD(c_bots_list); CMD(c_bots_memory_propose); CMD(c_bots_memory_apply); CMD(c_bots_run); CMD(c_bots_export); CMD(c_bots_import); CMD(c_sources_disconnect);
 CMD(c_notes_resolve_block); CMD(c_terminal_search); CMD(c_terminal_history);
 CMD(c_task_open); CMD(c_task_status); CMD(c_task_commit);
 CMD(c_race_start); CMD(c_race_compare); CMD(c_race_take); CMD(c_race_combine);

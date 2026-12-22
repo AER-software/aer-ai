@@ -1075,6 +1075,7 @@ CMD(c_session_redact) {
     aj *s2 = aj_clone(s); int m = redact_value(s2, needle); n += m;
     if (m) aa_host_put(h, AC_COLL_SESSIONS, sid, s2); else aj_free(s2);
     n += drop_drafts(h, sid); /* unsent text may hold what is being redacted */
+    { int tn = aa_host_term_redact(h, sid, needle, "[redacted]"); if (tn < 0) FAIL(E_INTERNAL, "could not rewrite the terminal history; nothing there was changed, retry"); n += tn; } /* F037 term log */
     if (n && aa_host_checkpoint(h)) FAIL(E_INTERNAL, "redacted in memory but could not rewrite the store; retry");
     jw_kint(w, "replaced", n);
     jw_kstr(w, "note", "the journal is rewritten; earlier backups or quarantined files (journal.aaj.corrupt.*) are not changed");

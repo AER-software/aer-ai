@@ -106,3 +106,8 @@ MCP clients; event sources (HMAC-signed webhooks); scheduled and routed runs.
   accounts on its own, and bounds unknown-reset checks to six, then stops. A resume continues the
   agent's own session with a fixed continuation prompt, so nothing aer sent is replayed; agents that
   cannot resume are not retried. Expired sign-in is never retried.
+- **Terminal history (F037).** Terminal output is also written to `<state>/term/<sid>.log` (0600,
+  O_NOFOLLOW). Redaction rewrites it in place via a temp file and rename; purge deletes it. Chunks
+  evicted from memory are not in later journal checkpoints, so the term log is their only copy.
+- **Bots (F087).** Profiles refuse key-like values and secret-named fields; memory changes from a
+  bot's own session are proposals a person applies; runs list revoked connectors and leave them out.

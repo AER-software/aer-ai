@@ -86,6 +86,7 @@ static void coll_del(aa_host *h, aa_coll *c, const char *id) {
     }
 }
 void aa_host_transcript_drop(aa_host *h, const char *sid) {
+    aa_host_term_drop(h, sid); /* the persisted terminal history goes with the transcript */
     for (size_t i = 0; i < h->ntr; i++) if (!strcmp(h->tr[i].sid, sid)) {
         for (size_t k = 0; k < h->tr[i].n; k++) free(h->tr[i].e[k].json);
         free(h->tr[i].e);
@@ -229,6 +230,44 @@ static void term_append(aa_host *h, const char *sid, const char *p, size_t n) {
     }
     int fd = open(lp, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC | O_NOFOLLOW, 0600);
     if (fd >= 0) { ssize_t k = write(fd, p, n); (void)k; close(fd); }
+}
+void aa_host_term_drop(aa_host *h, const char *sid) {
+    if (!sid_safe(sid)) return;
+    for (int which = 0; which < 3; which++) { char p[PATH_MAX]; aa_host_term_path(h, sid, which, p, sizeof p); unlink(p); }
+}
+/* replace needle in the term log files, streaming (constant memory), via a temp file + rename */
+int aa_host_term_redact(aa_host *h, const char *sid, const char *needle, const char *with) {
+    if (!sid_safe(sid)) return 0;
+    size_t nl = strlen(needle), wl = strlen(with); int total = 0;
+    if (!nl || nl > 4096) return 0;
+    for (int which = 0; which < 2; which++) {
+        char lp[PATH_MAX], tp[PATH_MAX]; aa_host_term_path(h, sid, which, lp, sizeof lp); snprintf(tp, sizeof tp, "%s.redact", lp);
+        FILE *in = fopen(lp, "rb"); if (!in) continue;
+        int fd = open(tp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC | O_NOFOLLOW, 0600);
+        FILE *out = fd >= 0 ? fdopen(fd, "wb") : NULL;
+        if (!out) { if (fd >= 0) close(fd); fclose(in); return -1; }
+        enum { CH = 65536 }; char *buf = malloc(CH + 4096); size_t have = 0, k; int n = 0; bool bad = !buf;
+        while (!bad && (k = fread(buf + have, 1, CH, in)) > 0) {
+            have += k;
+            size_t i = 0, safe = have >= nl ? have - (nl - 1) : 0; /* bytes that cannot start a match spanning into the next read */
+            while (i < safe) {
+                const char *q = memchr(buf + i, needle[0], safe - i);
+                size_t j = q ? (size_t)(q - buf) : safe;
+                if (fwrite(buf + i, 1, j - i, out) != j - i) bad = true;
+                if (!q) { i = safe; break; }
+                if (j + nl <= have && !memcmp(buf + j, needle, nl)) { if (fwrite(with, 1, wl, out) != wl) bad = true; n++; i = j + nl; }
+                else { if (fputc(buf[j], out) == EOF) bad = true; i = j + 1; }
+            }
+            memmove(buf, buf + i, have - i); have -= i;
+        }
+        if (!bad && have && fwrite(buf, 1, have, out) != have) bad = true;
+        free(buf); fclose(in);
+        if (fflush(out) || fsync(fileno(out))) bad = true;
+        fclose(out);
+        if (bad || rename(tp, lp)) { unlink(tp); return -1; }
+        total += n;
+    }
+    return total;
 }
 int64_t aa_host_event(aa_host *h, const char *sid, aj *ev) {
     if (!aj_get(ev, "ts")) aj_set_num(ev, "ts", (double)aa_host_now(h));

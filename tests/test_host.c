@@ -501,6 +501,43 @@ int main(void) {
         r = call(&CLI, "settings.revert", "{\"layer\":\"user\",\"key\":\"discovery.external\"}"); aj_free(r);
         unsetenv("CLAUDE_CONFIG_DIR"); unsetenv("CODEX_HOME");
     }
+    { /* F087 bots: no keys stored, memory edits compared then applied, export/import, revoked connector left out */
+        char qq[2400], BT[48], SRC[48];
+        snprintf(qq, sizeof qq, "{\"kind\":\"folder\",\"path\":\"%s\",\"name\":\"docs87\"}", proj);
+        aj *r = call(&CLI, "sources.connect", qq); CHECK(ok(r)); snprintf(SRC, sizeof SRC, "%s", aj_str(r, "source_id", "")); aj_free(r);
+        r = call(&CLI, "bots.save", "{\"name\":\"triage\",\"agent\":\"fixture\",\"api_key\":\"x\"}"); CHECK_STR(errcode(r), "invalid_argument"); aj_free(r);
+        r = call(&CLI, "bots.save", "{\"name\":\"triage\",\"agent\":\"fixture\",\"instructions\":\"use sk-ant-api03-abcdefghijklmnop\"}"); CHECK_STR(errcode(r), "invalid_argument"); aj_free(r);
+        r = call(&CLI, "bots.save", "{\"name\":\"triage\",\"agent\":\"fixture\",\"instructions\":\"use ghp_0123456789abcdefghijABCDEFGHIJ0123456789\"}"); CHECK_STR(errcode(r), "invalid_argument"); aj_free(r);
+        snprintf(qq, sizeof qq, "{\"name\":\"triage\",\"agent\":\"fixture\",\"project\":\"%s\",\"instructions\":\"Sort new issues.\",\"memory\":\"likes small PRs\\nteam is EU\",\"tools\":[\"%s\"],\"schedule\":\"0 9 * * 1-5\"}", proj, SRC);
+        r = call(&CLI, "bots.save", qq); CHECK(ok(r)); snprintf(BT, sizeof BT, "%s", aj_str(r, "bot_id", "")); aj_free(r);
+        { aa_caller other = { "cli", "cli", NULL, "local-user", "other-org" }; r = call(&other, "bots.list", "{}"); CHECK(ok(r) && aj_get(r, "bots")->len == 0); aj_free(r); }
+        snprintf(qq, sizeof qq, "{\"bot_id\":\"%s\",\"prompt\":\"look at today\"}", BT);
+        r = call(&CLI, "bots.run", qq); CHECK(ok(r) && !strcmp(aj_str(r, "connectors", ""), SRC) && !aj_get(r, "revoked")); char RS[48]; snprintf(RS, sizeof RS, "%s", aj_str(r, "session_id", "")); aj_free(r);
+        CHECK(pump_until(RS, "succeeded") && transcript_has(RS, "Sort new issues.") && transcript_has(RS, "likes small PRs"));
+        /* the bot's own session proposes a memory edit; a person compares and applies */
+        aa_caller bs = { "agent", "agent", RS, "local-user", "" }, stranger = { "agent", "agent", "s_x", "local-user", "" };
+        snprintf(qq, sizeof qq, "{\"bot_id\":\"%s\",\"memory\":\"likes small PRs\\nteam is EU and US\"}", BT);
+        r = call(&stranger, "bots.memory_propose", qq); CHECK_STR(errcode(r), "permission_denied"); aj_free(r);
+        r = call(&bs, "bots.memory_propose", qq); CHECK(ok(r)); char PR[48]; snprintf(PR, sizeof PR, "%s", aj_str(r, "proposal_id", ""));
+        CHECK(strstr(aj_str(r, "diff", ""), "  likes small PRs\n") && strstr(aj_str(r, "diff", ""), "- team is EU\n") && strstr(aj_str(r, "diff", ""), "+ team is EU and US\n")); aj_free(r);
+        snprintf(qq, sizeof qq, "{\"bot_id\":\"%s\",\"proposal_id\":\"%s\"}", BT, PR);
+        r = call(&bs, "bots.memory_apply", qq); CHECK_STR(errcode(r), "permission_denied"); aj_free(r);
+        r = call(&CLI, "bots.memory_apply", qq); CHECK(ok(r) && aj_bool(r, "applied", false)); aj_free(r);
+        /* readable export, import as a copy */
+        snprintf(qq, sizeof qq, "{\"bot_id\":\"%s\"}", BT);
+        r = call(&CLI, "bots.export", qq); CHECK(ok(r)); char *txt = strdup(aj_str(r, "text", "")); aj_free(r);
+        CHECK(strstr(txt, "name: triage\n") && strstr(txt, "schedule: 0 9 * * 1-5\n") && strstr(txt, "# Memory\nlikes small PRs\nteam is EU and US"));
+        { aj *ia = aj_new(AJ_OBJ); aj_set_str(ia, "text", txt); char *iq = aj_dump(ia); aj_free(ia); r = call(&CLI, "bots.import", iq); free(iq); }
+        CHECK(ok(r) && strcmp(aj_str(r, "bot_id", ""), BT) && !strcmp(aj_str(aj_get(r, "bot"), "memory", ""), "likes small PRs\nteam is EU and US") && !strcmp(aj_str(aj_get(r, "bot"), "instructions", ""), "Sort new issues.")
+              && aj_get(aj_get(r, "bot"), "tools")->len == 1); aj_free(r); free(txt);
+        /* revoke the connector, run again: it is named and left out */
+        snprintf(qq, sizeof qq, "{\"source_id\":\"%s\"}", SRC);
+        { aa_caller mob = { "mobile", "phone", NULL, "local-user", "" }; r = call(&mob, "sources.disconnect", qq); CHECK_STR(errcode(r), "permission_denied"); aj_free(r); }
+        r = call(&CLI, "sources.disconnect", qq); CHECK(ok(r)); aj_free(r);
+        snprintf(qq, sizeof qq, "{\"bot_id\":\"%s\"}", BT);
+        r = call(&CLI, "bots.run", qq); CHECK(ok(r) && !strcmp(aj_str(r, "revoked", ""), SRC) && !*aj_str(r, "connectors", "x")); snprintf(RS, sizeof RS, "%s", aj_str(r, "session_id", "")); aj_free(r);
+        CHECK(pump_until(RS, "succeeded") && transcript_has(RS, "Revoked, not available") && transcript_has(RS, "team is EU and US"));
+    }
     { /* F037 a million lines of terminal output: bounded memory, oldest retained line still found */
         char qq[400], TS[48];
         snprintf(qq, sizeof qq, "{\"cwd\":\"%s\",\"agent\":\"fixture\",\"title\":\"term37\",\"worktree\":false}", proj); open_sess(qq, TS);
@@ -525,6 +562,16 @@ int main(void) {
         r = call(&CLI, "terminal.search", qq); CHECK(aj_num(aj_at(aj_get(r, "matches"), 0), "line", 0) == 19 && aj_num(aj_at(aj_get(r, "matches"), 1), "line", 0) == 18); aj_free(r);
         snprintf(qq, sizeof qq, "{\"session_id\":\"%s\"}", TS);
         r = call(&CLI, "terminal.history", qq); CHECK(ok(r) && aj_num(aj_get(r, "memory"), "bytes", 1e12) <= (4u << 20) && aj_num(aj_get(r, "disk"), "bytes", 0) > 20e6 && aj_num(aj_get(r, "memory"), "evicted_chunks", 0) > 0); aj_free(r);
+        /* redaction reaches the persisted terminal history too, and purge removes it */
+        snprintf(qq, sizeof qq, "{\"session_id\":\"%s\",\"text\":\"line 0000001\\u001b\"}", TS);
+        r = call(&CLI, "session.redact", qq); CHECK(ok(r) && aj_num(r, "replaced", 0) >= 1); aj_free(r);
+        snprintf(qq, sizeof qq, "{\"session_id\":\"%s\",\"query\":\"line 0000001\"}", TS);
+        r = call(&CLI, "terminal.search", qq); CHECK(aj_num(r, "total_matches", 1) == 0); aj_free(r);
+        snprintf(qq, sizeof qq, "{\"session_id\":\"%s\",\"query\":\"[redacted]\"}", TS);
+        r = call(&CLI, "terminal.search", qq); CHECK(aj_num(r, "total_matches", 0) == 1 && aj_num(r, "lines_scanned", 0) == 1000000); aj_free(r);
+        { char lp[1200]; aa_host_term_path(H, TS, 0, lp, sizeof lp); struct stat tst; CHECK(stat(lp, &tst) == 0);
+          snprintf(qq, sizeof qq, "{\"session_id\":\"%s\"}", TS); r = call(&CLI, "session.purge", qq); CHECK(ok(r)); aj_free(r);
+          CHECK(stat(lp, &tst) != 0); }
         { aa_caller other = { "cli", "cli", NULL, "someone-else", "other-org" }; r = call(&other, "terminal.search", "{\"session_id\":\"x\",\"query\":\"a\"}"); CHECK_STR(errcode(r), "not_found"); aj_free(r);
           snprintf(qq, sizeof qq, "{\"session_id\":\"%s\",\"query\":\"line\"}", TS); r = call(&other, "terminal.search", qq); CHECK_STR(errcode(r), "not_found"); aj_free(r); }
     }

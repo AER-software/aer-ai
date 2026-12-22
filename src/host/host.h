@@ -94,6 +94,8 @@ const char *aa_host_session_for_pgid(aa_host *h, pid_t pgid); /* frees values re
 int aa_host_del(aa_host *h, aa_coll_id c, const char *id);
 int64_t aa_host_event(aa_host *h, const char *sid, aj *ev); /* append transcript event; returns seq */
 void aa_host_term_path(aa_host *h, const char *sid, int which, char *out, size_t n); /* 0 log, 1 rotated, 2 dropped count */
+int aa_host_term_redact(aa_host *h, const char *sid, const char *needle, const char *with); /* replacements, or -1 */
+void aa_host_term_drop(aa_host *h, const char *sid);
 void aa_host_new_id(aa_host *h, const char *prefix, char out[48]);
 /* agent runtime */
 int aa_host_start_run(aa_host *h, const char *sid, const char *prompt, aa_buf *err);
