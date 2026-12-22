@@ -501,6 +501,40 @@ int main(void) {
         r = call(&CLI, "settings.revert", "{\"layer\":\"user\",\"key\":\"discovery.external\"}"); aj_free(r);
         unsetenv("CLAUDE_CONFIG_DIR"); unsetenv("CODEX_HOME");
     }
+    { /* F046 race: three candidates edit one line differently; take one, the others stay recoverable; conflicting combine -> review */
+        char rr[700], c2[2000], qq[3000], R[48];
+        snprintf(rr, sizeof rr, "%s/race46", root);
+        snprintf(c2, sizeof c2, "mkdir -p '%s' && cd '%s' && git init -q -b main && printf 'one\\ntwo\\n' > f.txt && git add . && git -c user.email=t@t -c user.name=t commit -qm init", rr, rr); CHECK(system(c2) == 0);
+        snprintf(qq, sizeof qq, "{\"cwd\":\"%s\",\"prompt\":\"change line one\",\"candidates\":["
+            "{\"agent\":\"fixture\",\"fixture_scenario\":\"edit\",\"fixture_args\":[\"--file\",\"f.txt\",\"--content\",\"ONE-a\\ntwo\\n\"]},"
+            "{\"agent\":\"fixture\",\"fixture_scenario\":\"edit\",\"fixture_args\":[\"--file\",\"f.txt\",\"--content\",\"ONE-b\\ntwo\\n\"]},"
+            "{\"agent\":\"fixture\",\"fixture_scenario\":\"edit\",\"fixture_args\":[\"--file\",\"f.txt\",\"--content\",\"ONE-c\\ntwo\\n\"]}]}", rr);
+        aj *r = call(&CLI, "race.start", qq); CHECK(ok(r) && aj_get(r, "sessions")->len == 3);
+        snprintf(R, sizeof R, "%s", aj_str(r, "race_id", "")); char S1[48], S2[48], S3[48];
+        snprintf(S1, 48, "%s", aj_at(aj_get(r, "sessions"), 0)->s); snprintf(S2, 48, "%s", aj_at(aj_get(r, "sessions"), 1)->s); snprintf(S3, 48, "%s", aj_at(aj_get(r, "sessions"), 2)->s); aj_free(r);
+        { const char *ss3[3] = { S1, S2, S3 }; /* a person approves each candidate's edit */
+          for (int i = 0; i < 3; i++) { CHECK(pump_until(ss3[i], "waiting_approval")); char dd[48]; int rv = 1; pending_decision(ss3[i], dd, &rv);
+            snprintf(qq, sizeof qq, "{\"decision_id\":\"%s\",\"allow\":true,\"revision\":%d}", dd, rv); r = call(&CLI, "decision.resolve", qq); CHECK(ok(r)); aj_free(r); } }
+        CHECK(pump_until(S1, "succeeded") && pump_until(S2, "succeeded") && pump_until(S3, "succeeded"));
+        CHECK(strcmp(aj_str(obj_get_s(H, S1), "worktree", ""), aj_str(obj_get_s(H, S2), "worktree", "x"))); /* isolated */
+        snprintf(qq, sizeof qq, "{\"race_id\":\"%s\"}", R);
+        r = call(&CLI, "race.compare", qq); CHECK(ok(r) && aj_get(r, "candidates")->len == 3);
+        { bool all = true; for (const aj *x = aj_get(r, "candidates")->child; x; x = x->next) if (!strstr(aj_str(x, "diff_stat", ""), "f.txt") || !aj_get(x, "files") || aj_get(x, "files")->len != 1 || !aj_bool(x, "result_ok", false)) all = false; CHECK(all); }
+        aj_free(r);
+        { aa_caller ag = { "agent", "agent", S1, "local-user", "" }; snprintf(qq, sizeof qq, "{\"race_id\":\"%s\",\"session_id\":\"%s\"}", R, S1); r = call(&ag, "race.take", qq); CHECK_STR(errcode(r), "permission_denied"); aj_free(r); }
+        snprintf(qq, sizeof qq, "{\"race_id\":\"%s\",\"session_id\":\"%s\"}", R, S2);
+        r = call(&CLI, "race.take", qq); CHECK(ok(r) && aj_bool(r, "staged", false) && aj_get(r, "kept")->len == 2); aj_free(r);
+        { char fp[800]; snprintf(fp, sizeof fp, "%s/f.txt", rr); FILE *rf = fopen(fp, "r"); char l1[32] = ""; if (rf) { if (!fgets(l1, sizeof l1, rf)) l1[0] = 0; fclose(rf); } CHECK(!strncmp(l1, "ONE-b", 5)); }
+        snprintf(c2, sizeof c2, "cd '%s' && git show refs/aer/race/%s/1:f.txt | grep -q ONE-a && git show refs/aer/race/%s/3:f.txt | grep -q ONE-c && git log -1 --format=%%s | grep -q init", rr, R, R); CHECK(system(c2) == 0); /* recoverable; nothing committed */
+        snprintf(qq, sizeof qq, "{\"race_id\":\"%s\",\"session_id\":\"%s\"}", R, S3);
+        r = call(&CLI, "race.take", qq); CHECK_STR(errcode(r), "conflict"); aj_free(r); /* root now has staged changes */
+        snprintf(qq, sizeof qq, "{\"race_id\":\"%s\",\"session_ids\":[\"%s\",\"%s\"]}", R, S1, S3);
+        r = call(&CLI, "race.combine", qq); CHECK(ok(r) && aj_bool(r, "conflicts", false) && aj_get(r, "conflicted_files")->len == 1);
+        char RV[48]; snprintf(RV, sizeof RV, "%s", aj_str(r, "review_session_id", "")); aj_free(r);
+        CHECK(aj_bool(obj_get_s(H, RV), "race_review", false) && transcript_has(RV, "conflicts need review"));
+        { char fp[800]; snprintf(fp, sizeof fp, "%s/f.txt", aj_str(obj_get_s(H, RV), "worktree", "")); FILE *rf = fopen(fp, "r"); char buf[400] = ""; size_t k = rf ? fread(buf, 1, sizeof buf - 1, rf) : 0; buf[k] = 0; if (rf) fclose(rf); CHECK(strstr(buf, "<<<<<<<") && strstr(buf, "ONE-a") && strstr(buf, "ONE-c")); }
+        snprintf(c2, sizeof c2, "cd '%s' && git diff --cached --name-only | grep -q f.txt", rr); CHECK(system(c2) == 0); /* the root keeps the taken change only */
+    }
     { /* F031 usage limits: known reset, "try again in", unknown reset (bounded backoff), expired sign-in */
         char qq[1400], L1[48], L2[48], L3[48], L4[48];
         int64_t t0 = aa_now_ms();
