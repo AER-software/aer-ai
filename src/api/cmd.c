@@ -3,7 +3,7 @@
  * The same spec validates input on every surface and is emitted as JSON Schema for MCP. */
 #include "cmd_int.h"
 
-#define SESS_OPEN "kind:s=chat|claude|codex|gemini|agy|pi|opencode|cursor|amp|terminal|shell|browser|note|workspace,url:s,note_id:s,model_id:s,model:s,effort:s,agent:s,mode:s=plan|ask|auto|full,cwd:s,project:s,group_idx:i,title:s,prompt:s,parent_session_id:s,worktree:b,isolate:b,branch:s,base:s,copy:a,include_untracked:b,include_secrets:b,include_deps:b,carry_changes:b,deny_tools:a,split:s=none|left|right|bottom,host:s,result_schema:o,fixture_scenario:s,fixture_args:a,exe:s"
+#define SESS_OPEN "kind:s=chat|claude|codex|gemini|agy|pi|opencode|cursor|amp|terminal|shell|browser|note|workspace,url:s,note_id:s,model_id:s,model:s,effort:s,agent:s,mode:s=plan|ask|auto|full,cwd:s,project:s,group_idx:i,title:s,prompt:s,parent_session_id:s,worktree:b,isolate:b,branch:s,base:s,copy:a,include_untracked:b,include_secrets:b,include_deps:b,carry_changes:b,deny_tools:a,split:s=none|left|right|bottom,host:s,result_schema:o,fixture_scenario:s,fixture_args:a,exe:s,provider_id:s"
 
 static const aa_cmd T[] = {
     { "version", NULL, NULL, "Version and API level", "", false, c_version },
@@ -16,6 +16,9 @@ static const aa_cmd T[] = {
     { "agents.create", NULL, "agents.create", "Register a custom agent executable", "name:s*,command:s*,protocol:s=pty|acp|fixture-ndjson,args:a", true, c_agents_create },
     { "sessions.discover", NULL, NULL, "Opt-in (setting discovery.external): Claude Code and Codex sessions kept on this computer, with folder, title, last activity and whether in use", "limit:i", false, c_sessions_discover },
     { "sessions.import", NULL, NULL, "Import a discovered session (text copied, source untouched); it resumes the native session; in use elsewhere = read-only", "agent:s*,native_id:s*", true, c_sessions_import },
+    { "providers.save", NULL, NULL, "Add or change a provider gateway (your own key by variable name, never stored): anthropic, openai, openrouter, vercel, bedrock, vertex, foundry, custom", "provider_id:s*,kind:s*,base_url:s,region:s,project_id:s,resource:s,profile:s,key_env:s,label:s,api_key:s,key:s", true, c_providers_save },
+    { "providers.list", NULL, NULL, "Provider gateways and the endpoint each sends data to", "", false, c_providers_list },
+    { "providers.remove", NULL, NULL, "Remove a provider gateway", "provider_id:s*", true, c_providers_remove },
     { "session.steps", NULL, NULL, "A turn's steps one page at a time, with a summary: failing steps and the final answer", "session_id:s*,attempt:i,page:i,page_size:i", false, c_session_steps },
     { "session.step", NULL, NULL, "One step: its output and the related patch (the files it edited, or the whole turn)", "session_id:s*,index:i*,attempt:i", false, c_session_step },
     { "bots.save", NULL, NULL, "Create or change a bot: agent, model, project, instructions, memory, connectors (tools), schedule; secrets are refused", "bot_id:s,name:s,agent:s,model_id:s,project:s,instructions:s,memory:s,tools:a,schedule:s", true, c_bots_save },

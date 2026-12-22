@@ -4,7 +4,6 @@
  * connectors that are still connected; revoked ones are named and left out. */
 #include "cmd_int.h"
 
-static bool local_person(const aa_caller *c) { return c && !c->session_id && c->kind && (!strcmp(c->kind, "cli") || !strcmp(c->kind, "ui") || !strcmp(c->kind, "sdk")); }
 static aj *bot_get(aa_host *h, const aa_caller *c, const char *id) {
     char k[96]; snprintf(k, sizeof k, "bot:%s", id ? id : "");
     aj *b = obj_get(h, AC_COLL_SETTINGS, k);

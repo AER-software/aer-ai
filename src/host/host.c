@@ -736,6 +736,12 @@ static int spawn_run(aa_host *h, const char *sid, int job) {
 }
 
 void cmd_agent_config_hash(const char *dir, char out[65]); /* api/cmd_instr.c */
+int cmd_provider_env(aa_host *h, const char *agent, const char *id, aa_strv *env, char *ep, size_t epn, aa_buf *err); /* api/providers.c */
+extern const char *const cmd_provider_vars[];
+static bool provider_var(const char *kv) {
+    for (int i = 0; cmd_provider_vars[i]; i++) { size_t L = strlen(cmd_provider_vars[i]); if (!strncmp(kv, cmd_provider_vars[i], L) && kv[L] == '=') return true; }
+    return false;
+}
 static int spawn_agent(aa_host *h, const char *sid, int job, aj *s, const aa_probe *prp) {
     aa_probe pr = *prp;
     const aa_profile *p = aa_profile_find(aj_str(s, "agent", "fixture"));
@@ -774,8 +780,18 @@ static int spawn_agent(aa_host *h, const char *sid, int job, aj *s, const aa_pro
             stt.mcp_config = mcp;
         }
     }
+    aa_strv penv = {0}; char endp[300] = ""; /* F033: provider gateway, chosen by the person */
+    if (*aj_str(s, "provider", "")) {
+        aa_buf pe = {0};
+        if (cmd_provider_env(h, p->id, aj_str(s, "provider", ""), &penv, endp, sizeof endp, &pe)) {
+            aj *ev = aj_new(AJ_OBJ); aj_set_str(ev, "k", "refused"); aj_set_str(ev, "t", aa_buf_cstr(&pe)); aa_buf_free(&pe);
+            aa_host_event(h, sid, ev); aa_host_transition(h, sid, AA_EV_SPAWN_FAILED); aa_sched_finish(h->sched, job, false);
+            aa_strv_free(&penv); aj_free(s); return -1;
+        }
+        aa_buf_free(&pe);
+    }
     aa_strv argv = {0}; const char *why;
-    if (aa_build_argv(p, pr.path, &stt, &argv, &why)) {
+    if (aa_build_argv(p, pr.path, &stt, &argv, &why)) { aa_strv_free(&penv);
         aj *ev = aj_new(AJ_OBJ); aj_set_str(ev, "k", "refused"); aj_set_str(ev, "t", why);
         aa_host_event(h, sid, ev);
         aa_host_transition(h, sid, AA_EV_SPAWN_FAILED);
@@ -783,7 +799,7 @@ static int spawn_agent(aa_host *h, const char *sid, int job, aj *s, const aa_pro
         aa_strv_free(&argv); aj_free(s); return -1;
     }
     aa_run *r = calloc(1, sizeof *r);
-    if (!r || h->nruns == MAX_RUNS) { free(r); aa_strv_free(&argv); aj_free(s); aa_host_transition(h, sid, AA_EV_SPAWN_FAILED); aa_sched_finish(h->sched, job, false); return -1; }
+    if (!r || h->nruns == MAX_RUNS) { free(r); aa_strv_free(&argv); aa_strv_free(&penv); aj_free(s); aa_host_transition(h, sid, AA_EV_SPAWN_FAILED); aa_sched_finish(h->sched, job, false); return -1; }
     snprintf(r->sid, sizeof r->sid, "%s", sid);
     r->prof = p; r->attempt = AJ_INT(int, s, "attempt", 1); r->gen = AJ_INT(uint64_t, s, "gen", 1); r->sched_job = job;
     /* environment: inherited, minus aer's own secrets; plus the session identity for MCP tools */
@@ -795,15 +811,17 @@ static int spawn_agent(aa_host *h, const char *sid, int job, aj *s, const aa_pro
     char tokdg[65]; aa_sha256_hex(tok, strlen(tok), tokdg); /* only the digest is persisted */
     extern char **environ;
     size_t ne2 = 0; for (char **x = environ; *x; x++) ne2++;
-    const char **env = calloc(ne2 + 5, sizeof *env);
+    const char **env = calloc(ne2 + penv.n + 5, sizeof *env);
     size_t k = 0;
-    for (char **x = environ; *x; x++) if (strncmp(*x, "AER_AI_", 7)) env[k++] = *x;
+    for (char **x = environ; *x; x++) if (strncmp(*x, "AER_AI_", 7) && !(penv.n && provider_var(*x))) env[k++] = *x; /* a provider's own variables replace inherited ones */
+    for (size_t i = 0; i < penv.n; i++) env[k++] = penv.v[i];
     env[k++] = e1; env[k++] = e2; env[k++] = e3; env[k] = NULL;
     aa_spawn_opts so = { .argv = (const char *const *)argv.v, .env = env, .cwd = cwd, .pty = p->proto == AP_PTY, .rows = 40, .cols = 120 };
     int rr = aa_proc_spawn(&r->proc, &so);
-    free(env);
+    free(env); aa_strv_free(&penv);
     aj *ev = aj_new(AJ_OBJ); aj_set_str(ev, "k", "spawn");
     aa_buf cmd = {0}; for (size_t i = 0; i < argv.n; i++) { if (i) aa_buf_putc(&cmd, ' '); aa_buf_puts(&cmd, argv.v[i]); }
+    aj_set_str(ev, "endpoint", endp[0] ? endp : "the agent's own sign-in");
     aj_set_str(ev, "argv", aa_buf_cstr(&cmd)); aj_set_str(ev, "version", pr.version); aj_set_str(ev, "protocol", aa_proto_name(p->proto));
     if (rr) aj_set_str(ev, "error", strerror(-rr));
     aa_buf_free(&cmd); aa_strv_free(&argv);

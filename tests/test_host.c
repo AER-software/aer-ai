@@ -501,6 +501,33 @@ int main(void) {
         r = call(&CLI, "settings.revert", "{\"layer\":\"user\",\"key\":\"discovery.external\"}"); aj_free(r);
         unsetenv("CLAUDE_CONFIG_DIR"); unsetenv("CODEX_HOME");
     }
+    { /* F033 provider gateways: two configs reach the agent; keys only by variable name; endpoint shown */
+        char qq[1200], S1[48], S2[48];
+        aj *r = call(&CLI, "providers.save", "{\"provider_id\":\"or\",\"kind\":\"openrouter\",\"api_key\":\"sk-or-v1-abc\"}"); CHECK_STR(errcode(r), "invalid_argument"); aj_free(r);
+        r = call(&CLI, "providers.save", "{\"provider_id\":\"or\",\"kind\":\"openrouter\",\"key_env\":\"sk-or-v1-abc\"}"); CHECK_STR(errcode(r), "invalid_argument"); aj_free(r);
+        r = call(&CLI, "providers.save", "{\"provider_id\":\"gw\",\"kind\":\"custom\",\"base_url\":\"http://evil.example\"}"); CHECK_STR(errcode(r), "invalid_argument"); aj_free(r);
+        { aa_caller mob = { "mobile", "phone", NULL, "local-user", "" }; r = call(&mob, "providers.save", "{\"provider_id\":\"or\",\"kind\":\"openrouter\",\"key_env\":\"AA_T_OR_KEY\"}"); CHECK_STR(errcode(r), "permission_denied"); aj_free(r); }
+        r = call(&CLI, "providers.save", "{\"provider_id\":\"or\",\"kind\":\"openrouter\",\"key_env\":\"AA_T_OR_KEY\"}");
+        CHECK(ok(r) && !strcmp(aj_str(aj_get(aj_get(r, "provider"), "endpoints"), "claude", ""), "https://openrouter.ai/api") && !aj_bool(aj_get(r, "provider"), "key_present", true)); aj_free(r);
+        r = call(&CLI, "providers.save", "{\"provider_id\":\"br\",\"kind\":\"bedrock\",\"region\":\"eu-west-1\",\"profile\":\"work\"}"); CHECK(ok(r) && !aj_get(aj_get(aj_get(r, "provider"), "endpoints"), "codex")); aj_free(r);
+        snprintf(qq, sizeof qq, "{\"cwd\":\"%s\",\"agent\":\"fixture\",\"worktree\":false,\"prompt\":\"x\",\"provider_id\":\"or\"}", proj);
+        r = call(&CLI, "session.open", qq); CHECK_STR(errcode(r), "unavailable"); CHECK(strstr(aj_str(aj_get(r, "error"), "message", ""), "AA_T_OR_KEY")); aj_free(r); /* the key is missing: refused before anything runs */
+        setenv("AA_T_OR_KEY", "sk-or-v1-0123456789", 1); setenv("ANTHROPIC_BASE_URL", "https://elsewhere.example", 1);
+        snprintf(qq, sizeof qq, "{\"cwd\":\"%s\",\"agent\":\"fixture\",\"worktree\":false,\"prompt\":\"x\",\"provider_id\":\"or\",\"fixture_scenario\":\"env\"}", proj); open_sess(qq, S1);
+        snprintf(qq, sizeof qq, "{\"cwd\":\"%s\",\"agent\":\"fixture\",\"worktree\":false,\"prompt\":\"x\",\"provider_id\":\"br\",\"fixture_scenario\":\"env\"}", proj); open_sess(qq, S2);
+        CHECK(pump_until(S1, "succeeded") && pump_until(S2, "succeeded"));
+        CHECK(transcript_has(S1, "ANTHROPIC_BASE_URL=https://openrouter.ai/api ANTHROPIC_AUTH_TOKEN=<19 chars> ANTHROPIC_API_KEY=<0 chars>") && !transcript_has(S1, "sk-or-v1-0123456789") && !transcript_has(S1, "elsewhere"));
+        CHECK(transcript_has(S2, "CLAUDE_CODE_USE_BEDROCK=1 AWS_REGION=eu-west-1 AWS_PROFILE=work") && !transcript_has(S2, "ANTHROPIC_BASE_URL"));
+        CHECK_STR(aj_str(obj_get_s(H, S1), "endpoint", ""), "https://openrouter.ai/api");
+        CHECK_STR(aj_str(obj_get_s(H, S2), "endpoint", ""), "https://bedrock-runtime.eu-west-1.amazonaws.com");
+        unsetenv("ANTHROPIC_BASE_URL");
+        r = call(&CLI, "providers.list", "{}"); CHECK(ok(r) && aj_get(r, "providers")->len == 2 && strstr(aj_str(r, "default", ""), "no account")); aj_free(r);
+        r = call(&CLI, "providers.remove", "{\"provider_id\":\"br\"}"); CHECK(ok(r)); aj_free(r);
+        snprintf(qq, sizeof qq, "{\"session_id\":\"%s\",\"prompt\":\"again\"}", S2); r = call(&CLI, "session.send", qq); aj_free(r);
+        CHECK(pump_until(S2, "failed") || pump_until(S2, "spawn_failed") || transcript_has(S2, "provider br was removed"));
+        CHECK(transcript_has(S2, "provider br was removed"));
+        unsetenv("AA_T_OR_KEY");
+    }
     { /* F022 steps: page through a long turn; jump from the summary to the failing step and its patch */
         char qq[1200], ST[48];
         snprintf(qq, sizeof qq, "{\"cwd\":\"%s\",\"agent\":\"fixture\",\"title\":\"steps\",\"worktree\":false,\"prompt\":\"edit then test\",\"fixture_scenario\":\"edit\",\"fixture_args\":[\"--file\",\"st22.txt\",\"--content\",\"v2\\n\"]}", proj); open_sess(qq, ST);

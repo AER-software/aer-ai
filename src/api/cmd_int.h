@@ -41,6 +41,11 @@ void cmd_triggers_tick(aa_host *h, int64_t now);
 bool cmd_triggers_active(aa_host *h);
 CMD(c_sessions_discover); CMD(c_sessions_import);
 int cmd_attachments(aa_host *h, const aa_caller *c, const aj *sess, const aj *list, aa_buf *out, aa_jw *pv, aa_buf *err);
+CMD(c_providers_save); CMD(c_providers_list); CMD(c_providers_remove);
+/* a person at this computer (not an agent session, not a paired device) */
+static inline bool local_person(const aa_caller *c) { return c && !c->session_id && c->kind && (!strcmp(c->kind, "cli") || !strcmp(c->kind, "ui") || !strcmp(c->kind, "sdk")); }
+int cmd_provider_env(aa_host *h, const char *agent, const char *id, aa_strv *env, char *ep, size_t epn, aa_buf *err);
+int cmd_provider_check(aa_host *h, const char *agent, const char *id, char *ep, size_t n, aa_buf *err);
 CMD(c_session_steps); CMD(c_session_step);
 CMD(c_bots_save); CMD(c_bots_list); CMD(c_bots_memory_propose); CMD(c_bots_memory_apply); CMD(c_bots_run); CMD(c_bots_export); CMD(c_bots_import); CMD(c_sources_disconnect);
 CMD(c_notes_resolve_block); CMD(c_terminal_search); CMD(c_terminal_history);

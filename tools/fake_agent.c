@@ -89,6 +89,13 @@ int main(int argc, char **argv) {
     emit(aa_buf_cstr(&b)); aa_buf_free(&b);
 
     if (!strcmp(scenario, "echo")) { aa_buf t = {0}; aa_buf_printf(&t, "You asked: %s", aa_buf_cstr(&task)); emit_text(aa_buf_cstr(&t)); aa_buf_free(&t); result(true, "done"); }
+    else if (!strcmp(scenario, "env")) { /* F033 tests: which endpoint settings arrived; secrets shown only as their length */
+        static const char *const V[] = { "ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY", "CLAUDE_CODE_USE_BEDROCK", "AWS_REGION", "AWS_PROFILE", "OPENAI_BASE_URL", NULL };
+        aa_buf t = {0};
+        for (int i = 0; V[i]; i++) { const char *v = getenv(V[i]); if (!v) continue;
+            if (strstr(V[i], "TOKEN") || strstr(V[i], "KEY")) aa_buf_printf(&t, "%s=<%zu chars> ", V[i], strlen(v)); else aa_buf_printf(&t, "%s=%s ", V[i], v); }
+        emit_text(aa_buf_cstr(&t)); aa_buf_free(&t); result(true, "done");
+    }
     else if (!strcmp(scenario, "edit")) {
         if (!file || !content) { result(false, "edit needs --file and --content"); return 2; }
         if (ask_permission("write", file, NULL)) {

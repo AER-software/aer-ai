@@ -7,7 +7,6 @@
 #include "git/git.h"
 #include <unistd.h>
 
-static bool local_person(const aa_caller *c) { return c && !c->session_id && c->kind && (!strcmp(c->kind, "cli") || !strcmp(c->kind, "ui") || !strcmp(c->kind, "sdk")); }
 static void trim(aa_buf *b) { while (b->n && (b->p[b->n - 1] == '\n' || b->p[b->n - 1] == ' ')) b->n--; if (b->p) b->p[b->n] = 0; }
 static aj *race_get_raw(aa_host *h, const char *id) { char k[80]; snprintf(k, sizeof k, "race:%s", id ? id : ""); return obj_get(h, AC_COLL_SETTINGS, k); }
 static bool vis(aa_host *h, const aa_caller *c, const char *sid) { aj *s = sid ? obj_get(h, AC_COLL_SESSIONS, sid) : NULL; return s && cmd_visible(h, c, s); }

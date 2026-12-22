@@ -14,7 +14,6 @@
 #define BUSY_MS 15000
 typedef struct { char path[PATH_MAX]; char agent[8]; char id[96]; char cwd[PATH_MAX]; char title[160]; int64_t mtime_ms; bool busy; } ext_t;
 
-static bool local_person(const aa_caller *c) { return c && !c->session_id && c->kind && (!strcmp(c->kind, "cli") || !strcmp(c->kind, "ui") || !strcmp(c->kind, "sdk")); }
 /* the id must look like an id and match the file it came from (Claude: <id>.jsonl; Codex: rollout-...-<id>.jsonl) */
 static bool id_ok(const ext_t *e) {
     const char *r = e->id; if (!*r || *r == '-' || strlen(r) > 96) return false;

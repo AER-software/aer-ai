@@ -111,3 +111,7 @@ MCP clients; event sources (HMAC-signed webhooks); scheduled and routed runs.
   evicted from memory are not in later journal checkpoints, so the term log is their only copy.
 - **Bots (F087).** Profiles refuse key-like values and secret-named fields; memory changes from a
   bot's own session are proposals a person applies; runs list revoked connectors and leave them out.
+- **Provider gateways (F033).** Only a person at this computer sets providers. Keys stay in the
+  person's environment (aer stores the variable's name); base URLs must be https or localhost
+  with no userinfo; a provider's variables replace inherited ones so a stray ANTHROPIC_BASE_URL
+  cannot redirect data; every session records its endpoint.
