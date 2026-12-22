@@ -475,13 +475,19 @@ int main(void) {
         char s2[48]; snprintf(qq, sizeof qq, "{\"cwd\":\"%s\",\"agent\":\"fixture\",\"title\":\"set14b\",\"worktree\":false}", sd); open_sess(qq, s2);
         CHECK_STR(aj_str(obj_get_s(H, s2), "mode", ""), "ask");
         /* malformed local file: rejected whole, shown, never overwritten */
-        snprintf(c2, sizeof c2, "printf 'oops line\\n' > '%s/.aer/settings.local.conf'", sd); CHECK(system(c2) == 0);
+        char lpath[700] = ""; { snprintf(qq, sizeof qq, "{\"cwd\":\"%s\"}", sd); r = call(&CLI, "settings.get", qq);
+          for (const aj *fl = aj_get(r, "files")->child; fl; fl = fl->next) if (!strcmp(aj_str(fl, "layer", ""), "local")) snprintf(lpath, sizeof lpath, "%s", aj_str(fl, "path", "")); aj_free(r); }
+        CHECK(strstr(lpath, "/repos/") && !strstr(lpath, sd)); /* the local layer is outside the repository tree */
+        snprintf(c2, sizeof c2, "printf 'session.mode = full\\n' > '%s/.aer/settings.local.conf'", sd); CHECK(system(c2) == 0);
+        snprintf(qq, sizeof qq, "{\"key\":\"session.mode\",\"cwd\":\"%s\"}", sd);
+        r = call(&CLI, "settings.get", qq); CHECK(aj_get(aj_at(aj_get(r, "settings"), 0), "layers")->len == 2); aj_free(r); /* a file planted in the tree is not a layer */
+        snprintf(c2, sizeof c2, "rm '%s/.aer/settings.local.conf' && printf 'oops line\\n' > '%s'", sd, lpath); CHECK(system(c2) == 0);
         CHECK_STR(sget(sd, "editor.preferred", "value"), "subl");
         snprintf(qq, sizeof qq, "{\"cwd\":\"%s\"}", sd);
         r = call(&CLI, "settings.get", qq); { bool seen = false; for (const aj *fl = aj_get(r, "files")->child; fl; fl = fl->next) if (strstr(aj_str(fl, "error", ""), "line 1")) seen = true; CHECK(seen); } aj_free(r);
         snprintf(qq, sizeof qq, "{\"layer\":\"local\",\"key\":\"editor.preferred\",\"value\":\"zed\",\"cwd\":\"%s\"}", sd);
         r = call(&CLI, "settings.set", qq); CHECK(!ok(r) && strstr(aj_str(aj_get(r, "error"), "message", ""), "malformed")); aj_free(r);
-        snprintf(c2, sizeof c2, "grep -qx 'oops line' '%s/.aer/settings.local.conf' && rm '%s/.aer/settings.local.conf'", sd, sd); CHECK(system(c2) == 0);
+        snprintf(c2, sizeof c2, "grep -qx 'oops line' '%s' && rm '%s'", lpath, lpath); CHECK(system(c2) == 0);
         /* revert: inherited value again, comments still there */
         snprintf(qq, sizeof qq, "{\"layer\":\"repository\",\"key\":\"editor.preferred\",\"cwd\":\"%s\"}", sd);
         r = call(&CLI, "settings.revert", qq); CHECK(ok(r)); aj_free(r);

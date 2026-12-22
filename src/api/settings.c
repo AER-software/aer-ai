@@ -5,6 +5,7 @@
  * Read on every lookup, so a change is live without restarting. */
 #include "cmd_int.h"
 #include "agents/agents.h"
+#include "platform/digest.h"
 #include <ctype.h>
 #include <fcntl.h>
 #include <limits.h>
@@ -15,7 +16,7 @@ enum { T_BOOL, T_INT, T_ENUM, T_STR };
 enum { L_ORG = 1, L_USER = 2, L_REPO = 4, L_LOCAL = 8, L_ALL = 15 };
 typedef struct { const char *key, *def, *desc; int type; long lo, hi; const char *choices; int layers; } setting_t;
 static const setting_t REG[] = {
-    { "session.mode", "ask", "Permission mode new sessions start in (plan, ask, auto, full). A repository cannot set it.", T_ENUM, 0, 0, "plan|ask|auto|full", L_ORG | L_USER | L_LOCAL },
+    { "session.mode", "ask", "Permission mode new sessions start in (plan, ask, auto, full). Not from the repository file (agents can write it).", T_ENUM, 0, 0, "plan|ask|auto|full", L_ORG | L_USER | L_LOCAL },
     { "session.worktree", "false", "Open new sessions in a separate Git worktree by default.", T_BOOL, 0, 0, NULL, L_ALL },
     { "editor.preferred", "code", "Editor that open.editor uses when none is named.", T_ENUM, 0, 0, "code|cursor|windsurf|zed|subl|idea|fleet|xed", L_ALL },
     { "history.retention_days", "0", "Days to keep archived transcripts (0 keeps them).", T_INT, 0, 3650, NULL, L_ORG | L_USER },
@@ -75,11 +76,16 @@ static void load(layer_t *l, const char *path) {
 }
 static const kv_t *lget(const layer_t *l, const char *k) { if (l->bad) return NULL; for (int i = 0; i < l->n; i++) if (!strcmp(l->kv[i].key, k)) return &l->kv[i]; return NULL; }
 
-/* where the files are: user in the state folder; repository/local in <root>/.aer/ */
+/* where the files are: user in the state folder; repository in <root>/.aer/settings.conf; local
+ * (this machine, this repository) in the state folder keyed by the repository's path, outside the
+ * tree agents write to, so it can hold values a repository may not (session.mode) */
 static void paths(aa_host *h, const char *root, char user[PATH_MAX], char repo[PATH_MAX], char local[PATH_MAX]) {
     snprintf(user, PATH_MAX, "%s/settings.conf", aa_host_dir(h));
-    if (root && *root) { snprintf(repo, PATH_MAX, "%s/.aer/settings.conf", root); snprintf(local, PATH_MAX, "%s/.aer/settings.local.conf", root); }
-    else { repo[0] = local[0] = 0; }
+    if (root && *root) {
+        char hx[65]; aa_sha256_hex(root, strlen(root), hx);
+        snprintf(repo, PATH_MAX, "%s/.aer/settings.conf", root);
+        snprintf(local, PATH_MAX, "%s/repos/%.16s/settings.local.conf", aa_host_dir(h), hx);
+    } else { repo[0] = local[0] = 0; }
 }
 static const aj *org_policy(aa_host *h) { return obj_get(h, AC_COLL_SETTINGS, "org_policy"); } /* {key: {value, locked}} */
 
@@ -181,7 +187,8 @@ static int edit_file(const char *path, const char *key, const char *val, bool un
     }
     if (!target && !unset) { if (nw.n && nw.p[nw.n - 1] != '\n') aa_buf_putc(&nw, '\n'); aa_buf_printf(&nw, "%s = %s\n", key, val); }
     aa_buf_free(&old);
-    char dir[PATH_MAX]; snprintf(dir, sizeof dir, "%s", path); char *sl = strrchr(dir, '/'); if (sl) { *sl = 0; mkdir(dir, 0755); }
+    char dir[PATH_MAX]; snprintf(dir, sizeof dir, "%s", path); char *sl = strrchr(dir, '/');
+    if (sl) { *sl = 0; char *up = strrchr(dir, '/'); if (up && !strcmp(up, "/.aer")) mkdir(dir, 0755); else { if (up) { *up = 0; mkdir(dir, 0700); *up = '/'; } mkdir(dir, 0700); } }
     char tmp[PATH_MAX + 8]; snprintf(tmp, sizeof tmp, "%s.tmp", path);
     int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, mode);
     if (fd < 0) { aa_buf_free(&nw); FAIL(E_UNAVAILABLE, "cannot write %s", path); }
@@ -211,7 +218,7 @@ static int set_or_unset(ARGS, bool unset) {
         if (!root) FAIL(E_NOT_FOUND, "project or folder not found");
         if (bit != L_USER && !*root) FAIL(E_INVALID, "repository and local settings need project_id or cwd");
         char u[PATH_MAX], rp[PATH_MAX], lc[PATH_MAX]; paths(h, root, u, rp, lc);
-        if (bit != L_USER) { /* a planted .aer symlink must not move the write outside the repository */
+        if (bit == L_REPO) { /* a planted .aer symlink must not move the write outside the repository */
             char d[PATH_MAX]; snprintf(d, sizeof d, "%s/.aer", root); struct stat st;
             if (!lstat(d, &st) && !S_ISDIR(st.st_mode)) FAIL(E_DENIED, "%s is not a plain folder; not writing through it", d);
         }
