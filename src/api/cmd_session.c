@@ -123,9 +123,22 @@ int cmd_open_session(aa_host *h, const aa_caller *c, const aj *a, char sid[48], 
         }
         if (bad) FAIL(E_INVALID, "deny_tools: up to 32 tool names (letters, digits, _ * ( ) : -)");
     }
+    if (ps && *aj_str(ps, "deny_tools", "")) { /* a child never gets tools its parent was denied */
+        char merged[2200]; snprintf(merged, sizeof merged, "%s", aj_str(ps, "deny_tools", ""));
+        for (char *tok = deny, *e; *tok; tok = *e ? e + 1 : e) {
+            e = strchr(tok, ','); if (!e) e = tok + strlen(tok);
+            char one[80]; snprintf(one, sizeof one, "%.*s", (int)(e - tok), tok);
+            char pad[2204]; snprintf(pad, sizeof pad, ",%s,", merged); char needle[84]; snprintf(needle, sizeof needle, ",%s,", one);
+            if (!strstr(pad, needle) && strlen(merged) + strlen(one) + 2 < sizeof merged) { strcat(merged, ","); strcat(merged, one); }
+        }
+        snprintf(deny, sizeof deny, "%s", merged);
+    }
+    aa_repo repo; aa_git_inspect(real, &repo);
+    char model[128] = ""; /* F018: alias -> id; removed/disabled refused; project default; "" = provider default */
+    if (!terminal) { const char *rq = sarg(a, "model_id") && sarg(a, "model_id")[0] != '@' ? sarg(a, "model_id") : sarg(a, "model");
+        int mr = cmd_model_resolve(h, p->id, rq, repo.is_git ? repo.root : real, model, sizeof model, err); if (mr) return mr; }
     aa_host_new_id(h, "s", sid);
     aj *s = aj_new(AJ_OBJ);
-    aa_repo repo; aa_git_inspect(real, &repo);
     char defwt[8]; cmd_setting(h, real, "session.worktree", defwt, sizeof defwt);
     bool want_wt = aj_bool(a, "worktree", !strcmp(defwt, "true") && repo.is_git && !terminal) || aj_bool(a, "isolate", false);
     char path[PATH_MAX]; snprintf(path, sizeof path, "%s", real);
@@ -155,7 +168,7 @@ int cmd_open_session(aa_host *h, const aa_caller *c, const aj *a, char sid[48], 
     aj_set_str(s, "kind", terminal ? "terminal" : kind);
     aj_set_str(s, "agent", terminal ? "shell" : p->id);
     if (deny[0]) aj_set_str(s, "deny_tools", deny);
-    if (sarg(a, "model_id") && sarg(a, "model_id")[0] != '@') aj_set_str(s, "model", sarg(a, "model_id"));
+    if (model[0]) { aj_set_str(s, "model", model); cmd_model_used(h, p->id, model); }
     if (sarg(a, "model")) aj_set_str(s, "model", sarg(a, "model"));
     if (sarg(a, "effort")) aj_set_str(s, "effort", sarg(a, "effort"));
     aj_set_str(s, "mode", aa_mode_name((aa_mode)mode));
@@ -372,7 +385,14 @@ CMD(c_session_send) {
     if (!prompt) FAIL(E_INVALID, "prompt is required");
     aa_run *r = aa_host_find_run(h, sid);
     aj *s = aj_clone(s0);
-    if (sarg(a, "model_id")) aj_set_str(s, "model", sarg(a, "model_id"));
+    if (sarg(a, "model_id")) { /* F018: a replacement, resolved like at open */
+        char m2[128]; int mr = cmd_model_resolve(h, aj_str(s, "agent", ""), sarg(a, "model_id"), NULL, m2, sizeof m2, err);
+        if (mr) { aj_free(s); return mr; }
+        aj_set_str(s, "model", m2); cmd_model_used(h, aj_str(s, "agent", ""), m2);
+    } else if (cmd_model_retired(h, aj_str(s, "agent", ""), aj_str(s, "model", NULL)) && !(r && aj_bool(a, "steer", false))) { /* steering stays inside the current run */
+        char m3[160]; snprintf(m3, sizeof m3, "%s", aj_str(s, "model", "")); aj_free(s);
+        FAIL(E_CONFLICT, "this session's model %s was removed; send again with model_id set to a replacement", m3);
+    }
     if (r) {
         if (aj_bool(a, "steer", false)) {
             const aa_profile *p = aa_profile_find(aj_str(s, "agent", ""));

@@ -168,6 +168,10 @@ CMD(c_session_ask) {
     if (unknown.n) { char m[300]; snprintf(m, sizeof m, "%s", aa_buf_cstr(&unknown)); aa_buf_free(&unknown); FAIL(E_INVALID, "unknown agent mention: %s (run `aer-ai agents`)", m); }
     aa_buf_free(&unknown);
     if (!nd && !owner) FAIL(E_INVALID, "no agent is tagged; send it as a normal message instead");
+    for (int i = 0; i < nd; i++) if (*d[i].model) { /* every model checked before any child starts: all or nothing */
+        char mid[128]; int mr = cmd_model_resolve(h, d[i].agent, d[i].model, NULL, mid, sizeof mid, err); if (mr) return mr;
+        snprintf(d[i].model, sizeof d[i].model, "%s", mid);
+    }
     aa_buf note = {0};
     aa_buf_printf(&note, "%s\n\n(You were tagged in the session \"%s\" by the person.", msg, aj_str(s, "title", ""));
     if (nf) { aa_buf_puts(&note, " Files mentioned:"); for (int i = 0; i < nf; i++) aa_buf_printf(&note, " %s", files[i]); }

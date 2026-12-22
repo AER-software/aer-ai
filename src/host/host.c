@@ -603,6 +603,7 @@ static int spawn_run(aa_host *h, const char *sid, int job) {
     return spawn_agent(h, sid, job, s, &pr);
 }
 
+void cmd_agent_config_hash(const char *dir, char out[65]); /* api/cmd_instr.c */
 static int spawn_agent(aa_host *h, const char *sid, int job, aj *s, const aa_probe *prp) {
     aa_probe pr = *prp;
     const aa_profile *p = aa_profile_find(aj_str(s, "agent", "fixture"));
@@ -616,7 +617,10 @@ static int spawn_agent(aa_host *h, const char *sid, int job, aj *s, const aa_pro
                      .fixture_scenario = aj_str(s, "fixture_scenario", "echo") };
     { /* F029: project agent config only when a person trusted that project */
         aa_coll *ps = aa_host_coll(h, AC_COLL_PROJECTS); const char *proot = aj_str(s, "repo_root", aj_str(s, "project", ""));
-        for (size_t i = 0; i < ps->n; i++) if (!strcmp(aj_str(ps->o[i].v, "path", ""), proot) && aj_bool(ps->o[i].v, "agent_config_trusted", false)) stt.project_config = true;
+        for (size_t i = 0; i < ps->n; i++) if (!strcmp(aj_str(ps->o[i].v, "path", ""), proot) && aj_bool(ps->o[i].v, "agent_config_trusted", false)) {
+            char hx[65]; cmd_agent_config_hash(cwd ? cwd : proot, hx); /* what is in the folder now must be what was trusted */
+            if (!strcmp(aj_str(ps->o[i].v, "agent_config_hash", ""), hx)) stt.project_config = true;
+        }
         stt.deny_tools = aj_str(s, "deny_tools", NULL);
     }
     const char *extra[32]; size_t ne = 0;

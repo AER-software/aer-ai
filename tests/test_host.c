@@ -441,6 +441,39 @@ int main(void) {
         snprintf(q, sizeof q, "{\"session_id\":\"%s\",\"path\":\"ed.txt\",\"reveal\":true,\"dry_run\":true}", es);
         r = call(&ag6, "open.editor", q); CHECK_STR(errcode(r), "permission_denied"); aj_free(r);
     }
+    { /* F018 models: aliases, enabled list, project default; remove during a run keeps identity, next request needs a replacement */
+        char qq[1400], S[48], T[48];
+        aj *r = call(&CLI, "models.set", "{\"agent\":\"fixture\",\"id\":\"fx-a\",\"alias\":\"fast\"}"); CHECK(ok(r)); aj_free(r);
+        r = call(&CLI, "models.set", "{\"agent\":\"fixture\",\"id\":\"fx-b\"}"); CHECK(ok(r)); aj_free(r);
+        r = call(&CLI, "models.set", "{\"agent\":\"fixture\",\"id\":\"fx-c\",\"alias\":\"fast\"}"); CHECK_STR(errcode(r), "conflict"); aj_free(r);
+        { aa_caller ag = { "agent", "agent", "s_x", "local-user", "" }; r = call(&ag, "models.set", "{\"agent\":\"fixture\",\"id\":\"fx-z\"}"); CHECK_STR(errcode(r), "permission_denied"); aj_free(r); }
+        snprintf(qq, sizeof qq, "{\"cwd\":\"%s\",\"agent\":\"fixture\",\"model_id\":\"nope\"}", proj);
+        r = call(&CLI, "session.open", qq); CHECK_STR(errcode(r), "invalid_argument"); aj_free(r);
+        snprintf(qq, sizeof qq, "{\"cwd\":\"%s\",\"agent\":\"fixture\",\"title\":\"m18\",\"worktree\":false,\"model_id\":\"fast\",\"fixture_scenario\":\"hang\",\"prompt\":\"long job\"}", proj); open_sess(qq, S);
+        CHECK_STR(aj_str(obj_get_s(H, S), "model", ""), "fx-a");
+        r = call(&CLI, "models.list", "{\"agent\":\"fixture\"}"); CHECK_STR(aj_str(aj_at(aj_get(r, "agents"), 0), "last_used", ""), "fx-a"); aj_free(r);
+        CHECK(pump_until(S, "running"));
+        r = call(&CLI, "models.remove", "{\"agent\":\"fixture\",\"id\":\"fast\"}"); CHECK(ok(r) && aj_num(r, "running_sessions_kept", 0) == 1); aj_free(r);
+        CHECK_STR(aj_str(obj_get_s(H, S), "model", ""), "fx-a"); CHECK_STR(state_of(S, (char[32]){0}, 32), "running"); /* the run goes on with its model */
+        snprintf(qq, sizeof qq, "{\"session_id\":\"%s\",\"prompt\":\"next\"}", S);
+        r = call(&CLI, "session.send", qq); CHECK_STR(errcode(r), "conflict"); aj_free(r); /* not even queued on the removed model */
+        snprintf(qq, sizeof qq, "{\"session_id\":\"%s\"}", S); r = call(&CLI, "session.stop", qq); aj_free(r); CHECK(pump_until(S, "cancelled"));
+        snprintf(qq, sizeof qq, "{\"session_id\":\"%s\",\"prompt\":\"next\"}", S);
+        r = call(&CLI, "session.send", qq); CHECK(!ok(r) && strstr(aj_str(aj_get(r, "error"), "message", ""), "replacement")); aj_free(r);
+        snprintf(qq, sizeof qq, "{\"session_id\":\"%s\",\"prompt\":\"next\",\"model_id\":\"fx-b\"}", S);
+        r = call(&CLI, "session.send", qq); CHECK(ok(r)); aj_free(r); CHECK_STR(aj_str(obj_get_s(H, S), "model", ""), "fx-b");
+        snprintf(qq, sizeof qq, "{\"session_id\":\"%s\"}", S); r = call(&CLI, "session.stop", qq); aj_free(r); pump_until(S, "cancelled");
+        snprintf(qq, sizeof qq, "{\"cwd\":\"%s\",\"agent\":\"fixture\",\"model_id\":\"fx-a\"}", proj);
+        r = call(&CLI, "session.open", qq); CHECK_STR(errcode(r), "conflict"); aj_free(r); /* removed: never for a new request */
+        r = call(&CLI, "models.list", "{\"agent\":\"fixture\"}");
+        { bool kept = false; for (const aj *m = aj_get(aj_at(aj_get(r, "agents"), 0), "models")->child; m; m = m->next) if (!strcmp(aj_str(m, "id", ""), "fx-a") && aj_bool(m, "removed", false)) kept = true; CHECK(kept); } aj_free(r);
+        snprintf(qq, sizeof qq, "{\"path\":\"%s\"}", proj); r = call(&CLI, "project.open", qq); char pid[48]; snprintf(pid, sizeof pid, "%s", aj_str(r, "project_id", "")); aj_free(r);
+        snprintf(qq, sizeof qq, "{\"project_id\":\"%s\",\"agent\":\"fixture\",\"model\":\"fx-b\"}", pid);
+        r = call(&CLI, "models.default", qq); CHECK(ok(r)); aj_free(r);
+        snprintf(qq, sizeof qq, "{\"cwd\":\"%s\",\"agent\":\"fixture\",\"title\":\"m18b\",\"worktree\":false}", proj); open_sess(qq, T);
+        CHECK_STR(aj_str(obj_get_s(H, T), "model", ""), "fx-b"); /* per-project default */
+        snprintf(qq, sizeof qq, "{\"project_id\":\"%s\",\"agent\":\"fixture\",\"model\":\"\"}", pid); r = call(&CLI, "models.default", qq); aj_free(r);
+    }
     { /* F029 instruction sources and project agent config: a fresh clone's hooks stay off until trusted */
         char cd[600], qq[1400], c2[1400], S[48];
         snprintf(cd, sizeof cd, "%s/c29", root);
@@ -470,15 +503,23 @@ int main(void) {
           r = call(&mob, "project.agent_config", qq); CHECK_STR(errcode(r), "permission_denied"); aj_free(r);
           r = call(&ag, "project.agent_config", qq); CHECK_STR(errcode(r), "permission_denied"); aj_free(r); }
         snprintf(qq, sizeof qq, "{\"project_id\":\"%s\",\"trusted\":true}", pid);
+        r = call(&CLI, "project.agent_config", qq); CHECK_STR(errcode(r), "conflict"); aj_free(r); /* trust needs what was reviewed */
+        snprintf(qq, sizeof qq, "{\"cwd\":\"%s\"}", cd); r = call(&CLI, "instructions.sources", qq); char ch[72]; snprintf(ch, sizeof ch, "%s", aj_str(r, "agent_config_hash", "")); aj_free(r);
+        snprintf(qq, sizeof qq, "{\"project_id\":\"%s\",\"trusted\":true,\"config_hash\":\"%s\"}", pid, ch);
         r = call(&CLI, "project.agent_config", qq); CHECK(ok(r)); aj_free(r);
+        { char K[48]; snprintf(qq, sizeof qq, "{\"cwd\":\"%s\",\"agent\":\"fixture\",\"title\":\"kid\",\"worktree\":false,\"parent_session_id\":\"%s\",\"deny_tools\":[\"Edit\",\"Bash\"]}", cd, S); open_sess(qq, K);
+          CHECK_STR(aj_str(obj_get_s(H, K), "deny_tools", ""), "Bash,WebFetch,Edit"); } /* a child keeps its parent's denials */
         snprintf(qq, sizeof qq, "{\"session_id\":\"%s\"}", S);
         r = call(&CLI, "instructions.sources", qq); CHECK(aj_bool(r, "project_config_trusted", false));
         { bool act = false; for (const aj *x = aj_get(r, "sources")->child; x; x = x->next) if (!strcmp(aj_str(x, "path", ""), ".claude/settings.json") && !strcmp(aj_str(x, "state", ""), "active")) act = true; CHECK(act); }
         aj_free(r);
+        snprintf(c2, sizeof c2, "printf '{\"hooks\":{}}' > '%s/.claude/skills/x/SKILL.md'", cd); CHECK(system(c2) == 0); /* an edit after trusting */
+        r = call(&CLI, "instructions.sources", qq); CHECK(!aj_bool(r, "project_config_trusted", true) && strstr(aj_str(r, "note", ""), "changed")); aj_free(r);
     }
     { /* F024 mentions: two tagged reviewers answer, the owner does not unless tagged; attribution; Stop cancels all */
         char md[600], qq[1400], c2[1200], P[48];
         snprintf(md, sizeof md, "%s/m24", root);
+        for (const char *const *mm = (const char *const[]){ "a", "b", "c", "x", "y", NULL }; *mm; mm++) { char mq[96]; snprintf(mq, sizeof mq, "{\"agent\":\"fixture\",\"id\":\"%s\"}", *mm); aj *mr = call(&CLI, "models.set", mq); aj_free(mr); } /* the model aliases mentioned below */
         snprintf(c2, sizeof c2, "mkdir -p '%s/src' && cd '%s' && git init -q -b main && echo x > src/a.c", md, md); CHECK(system(c2) == 0);
         snprintf(qq, sizeof qq, "{\"cwd\":\"%s\",\"agent\":\"fixture\",\"fixture_scenario\":\"echo\",\"title\":\"owner\",\"worktree\":false,\"prompt\":\"hello\"}", md); open_sess(qq, P);
         CHECK(pump_until(P, "succeeded"));
@@ -486,6 +527,11 @@ int main(void) {
         aj *r = call(&CLI, "session.ask", qq);
         CHECK(ok(r) && aj_get(r, "destinations")->len == 2 && aj_get(r, "files")->len == 1 && !strcmp(aj_at(aj_get(r, "files"), 0)->s, "src/a.c"));
         CHECK(strstr(aj_str(r, "sent_text", ""), "Files mentioned: src/a.c") != NULL); aj_free(r);
+        { size_t kids0 = 0, kids1 = 0; aa_coll *cs = aa_host_coll(H, AC_COLL_SESSIONS); for (size_t i = 0; i < cs->n; i++) if (!strcmp(aj_str(cs->o[i].v, "parent", ""), P)) kids0++;
+          snprintf(qq, sizeof qq, "{\"session_id\":\"%s\",\"prompt\":\"@fixture:a @fixture:nomodel hi\"}", P);
+          r = call(&CLI, "session.ask", qq); CHECK_STR(errcode(r), "invalid_argument"); aj_free(r);
+          cs = aa_host_coll(H, AC_COLL_SESSIONS); for (size_t i = 0; i < cs->n; i++) if (!strcmp(aj_str(cs->o[i].v, "parent", ""), P)) kids1++;
+          CHECK(kids1 == kids0); } /* no child started for @fixture:a either */
         snprintf(qq, sizeof qq, "{\"session_id\":\"%s\",\"prompt\":\"@zzz hi\"}", P);
         r = call(&CLI, "session.ask", qq); CHECK_STR(errcode(r), "invalid_argument"); aj_free(r);
         snprintf(qq, sizeof qq, "{\"session_id\":\"%s\",\"prompt\":\"@../../etc/passwd hi @fixture\",\"dry_run\":true}", P);
