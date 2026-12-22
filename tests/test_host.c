@@ -563,6 +563,27 @@ int main(void) {
         r = call(&CLI, "hosts.details", qq); CHECK_STR(errcode(r), "not_found"); aj_free(r);
         unsetenv("AER_AI_SSH_KEYSCAN");
     }
+    { /* F097 wake: nothing sent until asked; setup diagnostics; the packet is exact; shutdown needs the name */
+        aj *r = call(&CLI, "hosts.add", "{\"name\":\"nas\",\"address\":\"10.0.0.9\"}"); CHECK(ok(r)); char WH[48]; snprintf(WH, sizeof WH, "%s", aj_str(r, "host_id", "")); aj_free(r);
+        char qq[400]; snprintf(qq, sizeof qq, "{\"host_id\":\"%s\"}", WH);
+        r = call(&CLI, "hosts.wake", qq); CHECK_STR(errcode(r), "invalid_argument"); CHECK(strstr(aj_str(aj_get(r, "error"), "message", ""), "not set up")); aj_free(r);
+        int us = socket(AF_INET, SOCK_DGRAM, 0); struct sockaddr_in ua = {0}; ua.sin_family = AF_INET; ua.sin_addr.s_addr = htonl(INADDR_LOOPBACK); ua.sin_port = 0;
+        CHECK(us >= 0 && bind(us, (struct sockaddr *)&ua, sizeof ua) == 0); socklen_t ul = sizeof ua; getsockname(us, (struct sockaddr *)&ua, &ul);
+        snprintf(qq, sizeof qq, "{\"host_id\":\"%s\",\"mac\":\"zz:00\"}", WH); r = call(&CLI, "hosts.set_wake", qq); CHECK_STR(errcode(r), "invalid_argument"); aj_free(r);
+        snprintf(qq, sizeof qq, "{\"host_id\":\"%s\",\"mac\":\"00:11:22:aa:bb:cc\",\"broadcast\":\"127.0.0.1\",\"port\":%d}", WH, ntohs(ua.sin_port)); r = call(&CLI, "hosts.set_wake", qq); CHECK(ok(r)); aj_free(r);
+        { struct timeval tv = { 0, 100000 }; setsockopt(us, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv); unsigned char junk[200]; CHECK(recv(us, junk, sizeof junk, 0) < 0); } /* setting it up woke nothing */
+        { aa_caller mob = { "mobile", "phone", NULL, "local-user", "" }; snprintf(qq, sizeof qq, "{\"host_id\":\"%s\"}", WH); r = call(&mob, "hosts.wake", qq); CHECK_STR(errcode(r), "permission_denied"); aj_free(r); }
+        snprintf(qq, sizeof qq, "{\"host_id\":\"%s\"}", WH); r = call(&CLI, "hosts.wake", qq); CHECK(ok(r) && aj_bool(r, "sent", false)); aj_free(r);
+        { unsigned char pk[200]; struct timeval tv = { 2, 0 }; setsockopt(us, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv); ssize_t n = recv(us, pk, sizeof pk, 0);
+          bool good = n == 102; for (int i = 0; good && i < 6; i++) good = pk[i] == 0xff;
+          static const unsigned char mac[6] = { 0x00, 0x11, 0x22, 0xaa, 0xbb, 0xcc }; for (int i = 0; good && i < 16; i++) good = !memcmp(pk + 6 + 6 * i, mac, 6);
+          CHECK(good); }
+        close(us);
+        snprintf(qq, sizeof qq, "{\"host_id\":\"%s\",\"confirm_name\":\"NAS\"}", WH); r = call(&CLI, "hosts.shutdown", qq); CHECK_STR(errcode(r), "invalid_argument"); aj_free(r);
+        snprintf(qq, sizeof qq, "{\"host_id\":\"%s\",\"confirm_name\":\"nas\"}", WH); r = call(&CLI, "hosts.shutdown", qq); CHECK_STR(errcode(r), "conflict"); aj_free(r); /* not trusted: no ssh at all */
+        snprintf(qq, sizeof qq, "{\"host_id\":\"%s\"}", WH); r = call(&CLI, "hosts.forget", qq); CHECK(ok(r)); aj_free(r);
+        r = call(&CLI, "hosts.wake", qq); CHECK_STR(errcode(r), "not_found"); aj_free(r);
+    }
     { /* F030 accounts: two parallel sessions keep their own sign-in folders; switching needs a stop; diagnostics leak nothing */
         char qq[1200], S1[48], S2[48], wd[900], hd2[900];
         aj *r = call(&CLI, "accounts.add", "{\"agent\":\"gemini\",\"name\":\"work\"}"); CHECK_STR(errcode(r), "invalid_argument"); aj_free(r);
@@ -572,6 +593,13 @@ int main(void) {
         r = call(&CLI, "accounts.add", "{\"agent\":\"fixture\",\"name\":\"home\"}"); CHECK(ok(r)); snprintf(hd2, sizeof hd2, "%s", aj_str(aj_get(r, "login"), "folder", "")); aj_free(r);
         r = call(&CLI, "accounts.add", "{\"agent\":\"fixture\",\"name\":\"home\"}"); CHECK_STR(errcode(r), "conflict"); aj_free(r);
         snprintf(qq, sizeof qq, "{\"cwd\":\"%s\",\"agent\":\"fixture\",\"worktree\":false,\"prompt\":\"x\",\"account\":\"nope\"}", proj); r = call(&CLI, "session.open", qq); CHECK_STR(errcode(r), "not_found"); aj_free(r);
+        char PS[48]; snprintf(qq, sizeof qq, "{\"cwd\":\"%s\",\"agent\":\"fixture\",\"worktree\":false,\"prompt\":\"plain\"}", proj); open_sess(qq, PS); CHECK(pump_until(PS, "succeeded"));
+        { aa_caller ag = { "agent", "agent", PS, "local-user", "" }, mob = { "mobile", "phone", NULL, "local-user", "" };
+          snprintf(qq, sizeof qq, "{\"cwd\":\"%s\",\"agent\":\"fixture\",\"worktree\":false,\"prompt\":\"x\",\"account\":\"work\"}", proj);
+          r = call(&ag, "session.open", qq); CHECK_STR(errcode(r), "permission_denied"); aj_free(r);
+          r = call(&mob, "session.open", qq); CHECK_STR(errcode(r), "permission_denied"); aj_free(r);
+          snprintf(qq, sizeof qq, "{\"cwd\":\"%s\",\"agent\":\"fixture\",\"worktree\":false,\"prompt\":\"x\",\"provider_id\":\"or\"}", proj);
+          r = call(&ag, "session.open", qq); CHECK_STR(errcode(r), "permission_denied"); aj_free(r); }
         setenv("CLAUDE_CONFIG_DIR", "/elsewhere", 1);
         snprintf(qq, sizeof qq, "{\"cwd\":\"%s\",\"agent\":\"fixture\",\"worktree\":false,\"prompt\":\"x\",\"account\":\"work\",\"fixture_scenario\":\"env\"}", proj); open_sess(qq, S1);
         snprintf(qq, sizeof qq, "{\"session_id\":\"%s\",\"account\":\"home\"}", S1); r = call(&CLI, "session.set_account", qq); CHECK_STR(errcode(r), "conflict"); aj_free(r); /* running: needs a stop */

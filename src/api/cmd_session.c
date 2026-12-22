@@ -137,6 +137,12 @@ int cmd_open_session(aa_host *h, const aa_caller *c, const aj *a, char sid[48], 
     char model[128] = ""; /* F018: alias -> id; removed/disabled refused; project default; "" = provider default */
     if (!terminal) { const char *rq = sarg(a, "model_id") && sarg(a, "model_id")[0] != '@' ? sarg(a, "model_id") : sarg(a, "model");
         int mr = cmd_model_resolve(h, p->id, rq, repo.is_git ? repo.root : real, model, sizeof model, err); if (mr) return mr; }
+    { /* F030/F033: a person chooses accounts and providers; an agent may only keep its own */
+        const aj *own = c && c->session_id ? obj_get(h, AC_COLL_SESSIONS, c->session_id) : NULL;
+        static const char *const K[][2] = { { "account", "account" }, { "provider_id", "provider" } };
+        for (int i = 0; i < 2; i++) if (sarg(a, K[i][0]) && !local_person(c) && !(own && !strcmp(aj_str(own, K[i][1], ""), sarg(a, K[i][0]))))
+            FAIL(E_DENIED, "only a person at this computer chooses a session's %s", i ? "provider" : "account");
+    }
     if (sarg(a, "account")) { if (terminal) FAIL(E_INVALID, "a terminal has no agent account"); int ar = cmd_account_check(h, p->id, sarg(a, "account"), err); if (ar) return ar; } /* F030 */
     char endp[300] = ""; /* F033: the endpoint that will receive this session's data */
     if (sarg(a, "provider_id")) { if (terminal) FAIL(E_INVALID, "a terminal has no provider"); int pr = cmd_provider_check(h, p->id, sarg(a, "provider_id"), endp, sizeof endp, err); if (pr) return pr; }

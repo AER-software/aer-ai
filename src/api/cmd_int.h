@@ -53,6 +53,7 @@ CMD(c_skills_catalog_add); CMD(c_skills_install); CMD(c_skills_update); CMD(c_sk
 void cmd_skill_tools(aa_host *h, const char *project_scope, aj *out);
 CMD(c_accounts_add); CMD(c_accounts_login); CMD(c_accounts_list); CMD(c_accounts_remove); CMD(c_session_set_account); CMD(c_diagnostics_export);
 int cmd_account_check(aa_host *h, const char *agent, const char *name, aa_buf *err);
+CMD(c_hosts_set_wake); CMD(c_hosts_wake); CMD(c_hosts_shutdown);
 CMD(c_coord_start); CMD(c_coord_status);
 CMD(c_session_steps); CMD(c_session_step);
 CMD(c_bots_save); CMD(c_bots_list); CMD(c_bots_memory_propose); CMD(c_bots_memory_apply); CMD(c_bots_run); CMD(c_bots_export); CMD(c_bots_import); CMD(c_sources_disconnect);
