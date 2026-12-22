@@ -73,6 +73,11 @@ static bool transcript_has(const char *sid, const char *needle) {
     free(s); aj_free(v);
     return r;
 }
+static const char *sget(const char *cwd, const char *key, const char *fld) { /* one setting's field, for F014 checks */
+    static char v[256]; char q[900]; snprintf(q, sizeof q, "{\"key\":\"%s\",\"cwd\":\"%s\"}", key, cwd);
+    aj *r = call(&CLI, "settings.get", q); snprintf(v, sizeof v, "%s", aj_str(aj_at(aj_get(r, "settings"), 0), fld, "?")); aj_free(r);
+    return v;
+}
 static int sh(const char *cmd) { int r = system(cmd); return r; }
 
 int main(void) {
@@ -435,6 +440,61 @@ int main(void) {
         aa_caller ag6 = { "agent", "agent", es, "local-user", "" };
         snprintf(q, sizeof q, "{\"session_id\":\"%s\",\"path\":\"ed.txt\",\"reveal\":true,\"dry_run\":true}", es);
         r = call(&ag6, "open.editor", q); CHECK_STR(errcode(r), "permission_denied"); aj_free(r);
+    }
+    { /* F014 settings layers: locked policy wins, comments kept, malformed file rejected, live revert */
+        char sd[600], qq[1200], c2[1600];
+        snprintf(sd, sizeof sd, "%s/set14", root);
+        snprintf(c2, sizeof c2, "mkdir -p '%s/.aer' && cd '%s' && git init -q -b main && git -c user.email=t@t -c user.name=t commit -q --allow-empty -m a && "
+                 "printf '# team defaults\nsession.worktree = true\n# keep me\n' > .aer/settings.conf", sd, sd); CHECK(system(c2) == 0);
+        CHECK_STR(sget(sd, "session.mode", "value"), "ask"); CHECK_STR(sget(sd, "session.mode", "source"), "default");
+        CHECK_STR(sget(sd, "session.worktree", "value"), "true"); CHECK_STR(sget(sd, "session.worktree", "source"), "repository");
+        snprintf(qq, sizeof qq, "{\"layer\":\"repository\",\"key\":\"session.mode\",\"value\":\"full\",\"cwd\":\"%s\"}", sd);
+        aj *r = call(&CLI, "settings.set", qq); CHECK_STR(errcode(r), "permission_denied"); aj_free(r); /* a repository cannot widen agents */
+        snprintf(qq, sizeof qq, "{\"layer\":\"user\",\"key\":\"session.mode\",\"value\":\"banana\"}");
+        r = call(&CLI, "settings.set", qq); CHECK_STR(errcode(r), "invalid_argument"); aj_free(r);
+        snprintf(qq, sizeof qq, "{\"layer\":\"repository\",\"key\":\"editor.preferred\",\"value\":\"subl\",\"cwd\":\"%s\"}", sd);
+        r = call(&CLI, "settings.set", qq); CHECK(ok(r)); aj_free(r);
+        snprintf(qq, sizeof qq, "{\"layer\":\"local\",\"key\":\"editor.preferred\",\"value\":\"zed\",\"cwd\":\"%s\"}", sd);
+        r = call(&CLI, "settings.set", qq); CHECK(ok(r)); aj_free(r);
+        snprintf(c2, sizeof c2, "cd '%s/.aer' && grep -q '^# keep me$' settings.conf && grep -q '^# team defaults$' settings.conf && grep -q '^editor.preferred = subl$' settings.conf", sd); CHECK(system(c2) == 0);
+        CHECK_STR(sget(sd, "editor.preferred", "value"), "zed"); CHECK_STR(sget(sd, "editor.preferred", "source"), "local");
+        snprintf(qq, sizeof qq, "{\"query\":\"EDITOR\",\"cwd\":\"%s\"}", sd);
+        r = call(&CLI, "settings.get", qq); CHECK(aj_get(r, "settings")->len == 1 && aj_get(aj_at(aj_get(r, "settings"), 0), "layers")->len == 2); aj_free(r);
+        /* user default mode: live for the next session */
+        r = call(&CLI, "settings.set", "{\"layer\":\"user\",\"key\":\"session.mode\",\"value\":\"plan\"}"); CHECK(ok(r)); aj_free(r);
+        char s1[48]; snprintf(qq, sizeof qq, "{\"cwd\":\"%s\",\"agent\":\"fixture\",\"title\":\"set14\"}", sd); open_sess(qq, s1);
+        CHECK_STR(aj_str(obj_get_s(H, s1), "mode", ""), "plan"); CHECK(aj_str(obj_get_s(H, s1), "worktree", NULL) != NULL); /* repository default: worktree */
+        /* a locked organization value wins over user and local */
+        { aa_caller mob = { "mobile", "dev1", NULL, "local-user", "" }, ag = { "agent", "agent", s1, "local-user", "" };
+          r = call(&mob, "settings.set", "{\"layer\":\"organization\",\"key\":\"session.mode\",\"value\":\"auto\",\"locked\":true}"); CHECK_STR(errcode(r), "permission_denied"); aj_free(r);
+          r = call(&ag, "settings.set", "{\"layer\":\"user\",\"key\":\"session.mode\",\"value\":\"full\"}"); CHECK_STR(errcode(r), "permission_denied"); aj_free(r); }
+        r = call(&CLI, "settings.set", "{\"layer\":\"organization\",\"key\":\"session.mode\",\"value\":\"ask\",\"locked\":true}"); CHECK(ok(r)); aj_free(r);
+        CHECK_STR(sget(sd, "session.mode", "value"), "ask"); CHECK_STR(sget(sd, "session.mode", "source"), "organization");
+        snprintf(qq, sizeof qq, "{\"key\":\"session.mode\",\"cwd\":\"%s\"}", sd);
+        r = call(&CLI, "settings.get", qq); { const aj *ly = aj_get(aj_at(aj_get(r, "settings"), 0), "layers"); CHECK(ly && ly->len == 2 && strstr(aj_str(aj_at(ly, 1), "ignored", ""), "locked")); } aj_free(r);
+        char s2[48]; snprintf(qq, sizeof qq, "{\"cwd\":\"%s\",\"agent\":\"fixture\",\"title\":\"set14b\",\"worktree\":false}", sd); open_sess(qq, s2);
+        CHECK_STR(aj_str(obj_get_s(H, s2), "mode", ""), "ask");
+        /* malformed local file: rejected whole, shown, never overwritten */
+        snprintf(c2, sizeof c2, "printf 'oops line\\n' > '%s/.aer/settings.local.conf'", sd); CHECK(system(c2) == 0);
+        CHECK_STR(sget(sd, "editor.preferred", "value"), "subl");
+        snprintf(qq, sizeof qq, "{\"cwd\":\"%s\"}", sd);
+        r = call(&CLI, "settings.get", qq); { bool seen = false; for (const aj *fl = aj_get(r, "files")->child; fl; fl = fl->next) if (strstr(aj_str(fl, "error", ""), "line 1")) seen = true; CHECK(seen); } aj_free(r);
+        snprintf(qq, sizeof qq, "{\"layer\":\"local\",\"key\":\"editor.preferred\",\"value\":\"zed\",\"cwd\":\"%s\"}", sd);
+        r = call(&CLI, "settings.set", qq); CHECK(!ok(r) && strstr(aj_str(aj_get(r, "error"), "message", ""), "malformed")); aj_free(r);
+        snprintf(c2, sizeof c2, "grep -qx 'oops line' '%s/.aer/settings.local.conf' && rm '%s/.aer/settings.local.conf'", sd, sd); CHECK(system(c2) == 0);
+        /* revert: inherited value again, comments still there */
+        snprintf(qq, sizeof qq, "{\"layer\":\"repository\",\"key\":\"editor.preferred\",\"cwd\":\"%s\"}", sd);
+        r = call(&CLI, "settings.revert", qq); CHECK(ok(r)); aj_free(r);
+        CHECK_STR(sget(sd, "editor.preferred", "value"), "code"); CHECK_STR(sget(sd, "editor.preferred", "source"), "default");
+        snprintf(c2, sizeof c2, "cd '%s/.aer' && grep -q '^# keep me$' settings.conf && ! grep -q editor settings.conf", sd); CHECK(system(c2) == 0);
+        { char ld[700]; snprintf(ld, sizeof ld, "%s/set14l", root);
+          snprintf(c2, sizeof c2, "mkdir -p '%s/elsewhere' && cd '%s' && git init -q -b main && ln -s '%s/elsewhere' .aer", ld, ld, ld); CHECK(system(c2) == 0);
+          snprintf(qq, sizeof qq, "{\"layer\":\"repository\",\"key\":\"editor.preferred\",\"value\":\"zed\",\"cwd\":\"%s\"}", ld);
+          r = call(&CLI, "settings.set", qq); CHECK_STR(errcode(r), "permission_denied"); aj_free(r);
+          snprintf(c2, sizeof c2, "test ! -e '%s/elsewhere/settings.conf'", ld); CHECK(system(c2) == 0); }
+        r = call(&CLI, "settings.revert", "{\"layer\":\"organization\",\"key\":\"session.mode\"}"); CHECK(ok(r)); aj_free(r);
+        r = call(&CLI, "settings.revert", "{\"layer\":\"user\",\"key\":\"session.mode\"}"); CHECK(ok(r)); aj_free(r);
+        CHECK_STR(sget(sd, "session.mode", "source"), "default");
     }
     { /* F052 project setup import: preserve sources, unsupported keys, trust gate, jobs with log/retry/rollback/cancel */
         char pd[600], qq[1200], c2[1600], jid[40];

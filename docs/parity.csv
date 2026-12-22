@@ -12,7 +12,7 @@ F010,01 First session and native shell,partial,macOS arm64; Linux aarch64 (conta
 F011,01 First session and native shell,pending,,,,,not implemented yet
 F012,01 First session and native shell,pending,,,,,not implemented yet
 F013,01 First session and native shell,partial,macOS arm64; Linux aarch64 (container),test_ui:contrast,tests/ ; docs/screens,cfa315d,light/dark aer themes; iOS follows system; macOS/Linux via AER_AI_THEME; no font scale/focus mode
-F014,01 First session and native shell,pending,,,,,not implemented yet
+F014,01 First session and native shell,partial,"macOS arm64 (clang ASan+UBSan, gcc-14); Linux aarch64 gcc ASan",test_host#F014,tests/test_host.c,(this commit),"settings.get/set/revert: default < organization < user (<state>/settings.conf) < repository (.aer/settings.conf) < local (.aer/settings.local.conf); locked organization value wins (tested); each value explains its source and every layer that set it (and why one was ignored); search by key/description; edits rewrite one line (comments kept); malformed file rejected whole and never overwritten; revert live; repository cannot set session.mode; live consumers: session.mode, session.worktree, editor.preferred. Missing: account layer, settings UI, more keys, local file not auto-added to .gitignore"
 F015,01 First session and native shell,pending,,,,,not implemented yet
 F016,02 Real agent sessions,partial,macOS arm64; Linux aarch64 (container),test_host; test_cli,tests/ ; docs/screens,cfa315d,"registry, custom profiles (agents.create), version probes; capability matrix by host missing"
 F017,02 Real agent sessions,pending,,,,,not implemented yet

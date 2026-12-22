@@ -39,6 +39,8 @@ int cmd_wt_carry(const char *root, const char *dest, aa_buf *err);
  CMD(c_open_editor); CMD(c_draft_set); CMD(c_draft_get);
 void cmd_triggers_tick(aa_host *h, int64_t now);
 bool cmd_triggers_active(aa_host *h);
+CMD(c_settings_get); CMD(c_settings_set); CMD(c_settings_revert);
+const char *cmd_setting(aa_host *h, const char *root, const char *key, char *out, size_t n);
 CMD(c_project_import); CMD(c_project_trust); CMD(c_project_script);
 void cmd_jobs_tick(aa_host *h);
 bool cmd_jobs_active(void);

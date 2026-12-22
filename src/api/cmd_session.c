@@ -108,14 +108,16 @@ int cmd_open_session(aa_host *h, const aa_caller *c, const aj *a, char sid[48], 
     char real[PATH_MAX];
     if (!cwd || !realpath(cwd, real)) FAIL(E_INVALID, "folder not found: %s", cwd ? cwd : "(none given)");
     struct stat st; if (stat(real, &st) || !S_ISDIR(st.st_mode)) FAIL(E_INVALID, "not a folder: %s", real);
-    int mode = aa_mode_parse(aj_str(a, "mode", ps ? aj_str(ps, "mode", "ask") : "ask"));
+    char defmode[16]; cmd_setting(h, real, "session.mode", defmode, sizeof defmode); /* F014: live default */
+    int mode = aa_mode_parse(aj_str(a, "mode", ps ? aj_str(ps, "mode", defmode) : defmode));
     if (mode < 0) FAIL(E_INVALID, "mode must be plan, ask, auto or full");
     if (ps) { int pm = aa_mode_parse(aj_str(ps, "mode", "ask")); if (pm >= 0 && mode > pm) mode = pm; } /* child scope <= parent scope */
     if (mode > cmd_caller_mode_cap(h, c)) mode = cmd_caller_mode_cap(h, c); /* nor wider than the agent asking */
     aa_host_new_id(h, "s", sid);
     aj *s = aj_new(AJ_OBJ);
     aa_repo repo; aa_git_inspect(real, &repo);
-    bool want_wt = aj_bool(a, "worktree", false) || aj_bool(a, "isolate", false);
+    char defwt[8]; cmd_setting(h, real, "session.worktree", defwt, sizeof defwt);
+    bool want_wt = aj_bool(a, "worktree", !strcmp(defwt, "true") && repo.is_git && !terminal) || aj_bool(a, "isolate", false);
     char path[PATH_MAX]; snprintf(path, sizeof path, "%s", real);
     if (want_wt) {
         if (!repo.is_git) { aj_free(s); FAIL(E_UNAVAILABLE, "a separate copy needs a Git repository; %s is a plain folder (you can still chat and edit in place)", real); }

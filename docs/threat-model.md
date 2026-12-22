@@ -73,3 +73,8 @@ MCP clients; event sources (HMAC-signed webhooks); scheduled and routed runs.
   GIT_* or AER_*. Residual: a trusted script is arbitrary code running as the user, as in every
   predecessor. A legacy `<key>.sh` beside the config is stored as text, so the trusted hash covers it. Commands that call other repository files (`./setup.sh` written inline, package scripts) run whatever those files hold at run time, as in every predecessor. Agents may start trusted scripts only for their own session's project, in its workspace, and only in auto or full mode. A paired phone
   (a person) may start them, but may not trust them.
+- **Repository settings (F014).** `.aer/settings.conf` is repository-controlled. Settings that would
+  widen what agents may do (session.mode) or set retention cannot come from the repository layer;
+  values are checked against fixed types and choices; a locked organization value cannot be
+  overridden. Changes are person-only (organization: at the host). A `.aer` that is not a plain
+  folder (e.g. a planted symlink) is refused for writes.

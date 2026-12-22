@@ -39,7 +39,8 @@ CMD(c_open_editor) {
         argv[n++] = exe; argv[n++] = full;
 #endif
     } else {
-        const char *name = sarg(a, "editor") ? sarg(a, "editor") : "code";
+        char pref[32]; cmd_setting(h, root, "editor.preferred", pref, sizeof pref);
+        const char *name = sarg(a, "editor") ? sarg(a, "editor") : pref;
         const editor_t *e = NULL;
         for (size_t i = 0; i < sizeof EDITORS / sizeof *EDITORS; i++) if (!strcmp(EDITORS[i].name, name)) e = &EDITORS[i];
         if (!e) FAIL(E_INVALID, "unknown editor %s (known: code, cursor, windsurf, zed, subl, idea, fleet, xed)", name);
