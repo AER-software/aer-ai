@@ -11,7 +11,7 @@ static aj *bot_get(aa_host *h, const aa_caller *c, const char *id) {
     return b;
 }
 /* key-looking text: provider prefixes, or long unbroken base64/hex runs */
-static const char *secretish(const char *s) {
+const char *cmd_secretish(const char *s) {
     static const char *const pre[] = { "sk-", "sk_live_", "sk-ant-", "ghp_", "gho_", "github_pat_", "xoxb-", "xoxp-", "AKIA", "AIza", "glpat-", "-----BEGIN", NULL };
     for (const char *p = s; p && *p; p++) {
         for (int i = 0; pre[i]; i++) if (!strncmp(p, pre[i], strlen(pre[i])) && (p == s || !(((p[-1] | 32) >= 'a' && (p[-1] | 32) <= 'z') || (p[-1] >= '0' && p[-1] <= '9')))) return pre[i];
@@ -23,7 +23,7 @@ static const char *secretish(const char *s) {
 }
 static int check_secrets(const aj *v, aa_buf *err) {
     if (!v) return 0;
-    if (v->t == AJ_STR) { const char *w = secretish(v->s); if (w) { aa_buf_printf(err, "this looks like a key or token (%s); bots never store secrets — use the provider's own sign-in or a secret_env reference on a source", w); return E_INVALID; } return 0; }
+    if (v->t == AJ_STR) { const char *w = cmd_secretish(v->s); if (w) { aa_buf_printf(err, "this looks like a key or token (%s); bots never store secrets — use the provider's own sign-in or a secret_env reference on a source", w); return E_INVALID; } return 0; }
     for (const aj *x = v->child; x; x = x->next) {
         if (x->key) { static const char *const bad[] = { "api_key", "apikey", "token", "secret", "password", "auth", NULL }; for (int i = 0; bad[i]; i++) if (strstr(x->key, bad[i])) { aa_buf_printf(err, "field '%s': bots never store secrets", x->key); return E_INVALID; } }
         int r = check_secrets(x, err); if (r) return r;

@@ -133,6 +133,10 @@ static const aa_cmd T[] = {
     { "hosts.map_path", NULL, NULL, "Confirm which folder on a host holds a local repository (same root commit required, not the same name)", "host_id:s*,local_path:s*,remote_path:s*", true, c_hosts_map_path },
     { "session.migrate", NULL, NULL, "Move a stopped session to another machine (restart-based): checkpoint commit, staged, unstaged and chosen untracked files plus a summary, verify them there, then hand over", "session_id:s*,host_id:s*,untracked:a,prompt:s,lease_s:i,fixture_scenario:s", true, c_session_migrate },
     { "session.migrate_status", NULL, NULL, "State of a move; reconciles a hand-over whose answer was lost", "session_id:s*", true, c_session_migrate_status },
+    { "session.share", NULL, NULL, "Let a person take part in a session as observer (follows) or editor (sends, decides); owner only", "session_id:s*,principal:s*,role:s", true, c_session_share },
+    { "session.unshare", NULL, NULL, "Remove a person from a session; owner only", "session_id:s*,principal:s*", true, c_session_unshare },
+    { "session.transfer_owner", NULL, NULL, "Hand a session to one of its editors; you stay an editor", "session_id:s*,principal:s*", true, c_session_transfer_owner },
+    { "session.members", NULL, NULL, "Who takes part in a session and your role", "session_id:s*", false, c_session_members },
     { "canvas.view", NULL, NULL, "Session tiles for a viewport (x, y world top-left; w, h pixels; zoom): only visible tiles and search matches are sent; fit gives the viewport showing all", "name:s,project:s,x:n,y:n,w:n,h:n,zoom:n,search:s", false, c_canvas_view },
     { "canvas.tile", NULL, NULL, "Move a tile, save its view state (scroll, cursor, focus), or select it to get that state back", "name:s,session_id:s*,op:s*,x:n,y:n,scroll:n,cursor:n,focus:s", true, c_canvas_tile },
     { "layout.get", NULL, NULL, "A workspace's panes and their rectangles for an area (w, h, gap)", "name:s*,w:i,h:i,gap:i", false, c_layout_get },
@@ -318,8 +322,13 @@ int aa_host_call(aa_host *h, const aa_caller *c, const char *name, const aj *arg
     else if (!(r = aa_cmd_validate(cmd, args, &err))) {
         aj *empty = NULL;
         if (!args) args = empty = aj_new(AJ_OBJ);
+        const char *osid = cmd->mutating ? aj_str(args, "session_id", NULL) : NULL; /* F103: observers change nothing in a shared session */
+        const aj *os = osid ? obj_get(h, AC_COLL_SESSIONS, osid) : NULL;
+        if (os && cmd_visible(h, c, os) && !strcmp(cmd_role(c, os), "observer")) { r = E_DENIED; aa_buf_puts(&err, "observers follow the session; an editor or the owner changes it"); }
+        else {
         jw_kbool(&w, "ok", true);
         r = cmd->fn(h, c, args, &w, &err);
+        }
         aj_free(empty);
     }
     if (r == AA_RC_PENDING) { aa_buf_free(&body); aa_buf_free(&err); return r; }

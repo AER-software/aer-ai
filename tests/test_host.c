@@ -1389,6 +1389,39 @@ char q2[600];
         { aa_caller ag = { "agent", "x", T5, "local-user", "" }; r = call(&ag, "canvas.view", "{}"); CHECK_STR(errcode(r), "permission_denied"); aj_free(r); }
 #undef CV
     }
+    { /* F103 one observer and two editors join a job; owner hand-off; observer revoked; one approval wins */
+        char q3[900], TS3[48], D3[48]; aj *r;
+        aa_caller ana = { "mobile", "ana-phone", NULL, "ana", "" }, bo = { "mobile", "bo-laptop", NULL, "bo", "" }, cy = { "mobile", "cy-tab", NULL, "cy", "" }, dee = { "mobile", "dee", NULL, "dee", "" };
+        snprintf(q3, sizeof q3, "{\"cwd\":\"%s\",\"agent\":\"fixture\",\"prompt\":\"edit\",\"title\":\"team job\",\"fixture_scenario\":\"edit\",\"fixture_args\":[\"--file\",\"t103.txt\",\"--content\",\"x\"],\"worktree\":false}", proj);
+        open_sess(q3, TS3); CHECK(pump_until(TS3, "waiting_approval")); pending_decision(TS3, D3, NULL);
+        { aj *ev = aj_new(AJ_OBJ); aj_set_str(ev, "k", "text"); aj_set_str(ev, "t", "the deploy key is sk-ant-api03-AbCdEf0123456789AbCdEf0123456789"); aa_host_event(H, TS3, ev); }
+        const char *who[3] = { "ana", "bo", "cy" }, *roles[3] = { "observer", "editor", "editor" };
+        snprintf(q3, sizeof q3, "{\"session_id\":\"%s\",\"principal\":\"ana\",\"role\":\"observer\"}", TS3);
+        r = call(&bo, "session.share", q3); CHECK_STR(errcode(r), "permission_denied"); aj_free(r); /* only the owner's account shares */
+        for (int i = 0; i < 3; i++) { snprintf(q3, sizeof q3, "{\"session_id\":\"%s\",\"principal\":\"%s\",\"role\":\"%s\"}", TS3, who[i], roles[i]); r = call(&CLI, "session.share", q3); CHECK(ok(r)); aj_free(r); }
+        snprintf(q3, sizeof q3, "{\"session_id\":\"%s\"}", TS3);
+        r = call(&dee, "session.read", q3); CHECK_STR(errcode(r), "not_found"); aj_free(r); /* outsiders do not see shared sessions */
+        r = call(&ana, "session.members", q3); CHECK(ok(r) && aj_get(r, "members")->len == 3); CHECK_STR(aj_str(r, "you", ""), "observer"); aj_free(r);
+        r = call(&ana, "session.read", q3); { char *dd = aj_dump(r); CHECK(ok(r) && !strstr(dd, "sk-ant-api03") && strstr(dd, "hidden from observers")); free(dd); } aj_free(r);
+        r = call(&bo, "session.read", q3); { char *dd = aj_dump(r); CHECK(strstr(dd, "sk-ant-api03") != NULL); free(dd); } aj_free(r);
+        snprintf(q3, sizeof q3, "{\"session_id\":\"%s\",\"prompt\":\"hi\"}", TS3); r = call(&ana, "session.send", q3); CHECK_STR(errcode(r), "permission_denied"); aj_free(r);
+        snprintf(q3, sizeof q3, "{\"session_id\":\"%s\"}", TS3); r = call(&ana, "session.stop", q3); CHECK_STR(errcode(r), "permission_denied"); aj_free(r);
+        snprintf(q3, sizeof q3, "{\"session_id\":\"%s\",\"principal\":\"dee\",\"role\":\"editor\"}", TS3); r = call(&bo, "session.share", q3); CHECK_STR(errcode(r), "permission_denied"); aj_free(r); /* editors do not manage people */
+        /* approvals: the observer cannot; of two editors at once, exactly one decides */
+        snprintf(q3, sizeof q3, "{\"decision_id\":\"%s\",\"allow\":true}", D3); r = call(&ana, "decision.resolve", q3); CHECK_STR(errcode(r), "permission_denied"); aj_free(r);
+        r = call(&bo, "decision.resolve", q3); CHECK(ok(r)); aj_free(r);
+        snprintf(q3, sizeof q3, "{\"decision_id\":\"%s\",\"allow\":false}", D3); r = call(&cy, "decision.resolve", q3); CHECK_STR(errcode(r), "conflict"); aj_free(r);
+        CHECK(pump_until(TS3, "succeeded"));
+        /* hand-off to an editor, then the new owner revokes the observer */
+        snprintf(q3, sizeof q3, "{\"session_id\":\"%s\",\"principal\":\"ana\"}", TS3); r = call(&CLI, "session.transfer_owner", q3); CHECK_STR(errcode(r), "conflict"); aj_free(r); /* observers cannot own */
+        snprintf(q3, sizeof q3, "{\"session_id\":\"%s\",\"principal\":\"bo\"}", TS3); r = call(&CLI, "session.transfer_owner", q3); CHECK(ok(r)); aj_free(r);
+        snprintf(q3, sizeof q3, "{\"session_id\":\"%s\",\"principal\":\"ana\"}", TS3); r = call(&CLI, "session.unshare", q3); CHECK_STR(errcode(r), "permission_denied"); aj_free(r); /* no longer the owner */
+        r = call(&bo, "session.unshare", q3); CHECK(ok(r)); aj_free(r);
+        snprintf(q3, sizeof q3, "{\"session_id\":\"%s\"}", TS3);
+        r = call(&ana, "session.read", q3); CHECK_STR(errcode(r), "not_found"); aj_free(r);
+        r = call(&CLI, "session.members", q3); CHECK_STR(aj_str(r, "owner", ""), "bo"); CHECK_STR(aj_str(r, "you", ""), "editor"); aj_free(r);
+        CHECK(transcript_has(TS3, "handed the session to bo") && transcript_has(TS3, "removed ana"));
+    }
     { /* F070 an eight-column table: edit, reorder rows and columns, move a block selection, undo, Markdown round trip */
         aj *r = call(&CLI, "notes.create", "{\"title\":\"grid\",\"markdown\":\"# Plan\\n\\n| a | b | c | d | e | f | g | h |\\n|---|---|---|---|---|---|---|---|\\n| 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 |\\n| x | y |\\n\\nafter\\n\\n- [ ] task\"}");
         CHECK(ok(r)); char N[48], T[48], P[48], A[48], K[48]; const aj *bl = aj_get(aj_get(r, "note"), "blocks");

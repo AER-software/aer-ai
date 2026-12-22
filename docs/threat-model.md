@@ -17,7 +17,10 @@ MCP clients; event sources (HMAC-signed webhooks); scheduled and routed runs.
 | Reusable grants | token-boundary prefix, principal/host/project binding, never for destructive ops; fail-closed allowlist | decision.c, test_core |
 | Webhooks | HMAC over "<ts>.<body>", 5 minute window, delivery-id dedupe | cmd_more.c |
 
+- F103 shared sessions: membership narrows visibility (outsiders in the organization get not_found); observers are stopped in the dispatcher for any mutating command naming the session, and in decision.resolve; session.read replaces key-looking events with a placeholder for observers. Only the owner's own account shares, revokes or hands over.
+
 ## Residual risks (accepted, documented)
+- F103: observer masking covers session.read only; event subscriptions and exports still show full text to any member, and the key detector is pattern-based (it can miss keys).
 - **Same-uid agents.** Agents run as the user. A process that double-forks away from its agent
   (reparented to launchd/init) and connects without its token is treated as a user client.
   Closing this needs OS sandboxing of agents (macOS sandbox profiles / Linux namespaces), which

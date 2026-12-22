@@ -20,7 +20,16 @@ bool cmd_visible(aa_host *h, const aa_caller *c, const aj *s) {
     if (!s) return false;
     const char *org = aj_str(s, "org", "");
     const char *corg = c && c->org ? c->org : "";
-    return !strcmp(org, corg); /* F091: other organizations' ids do not resolve */
+    if (strcmp(org, corg)) return false; /* F091: other organizations' ids do not resolve */
+    return !aj_get(s, "members") || cmd_role(c, s); /* F103: a shared session is seen by its members only */
+}
+const char *cmd_role(const aa_caller *c, const aj *s) {
+    const aj *m = aj_get(s, "members");
+    if (!m) return "owner"; /* not shared: as before, everyone in the organization acts on it */
+    const char *p = c && c->principal ? c->principal : "local-user";
+    if (!strcmp(p, aj_str(s, "principal", "local-user"))) return "owner";
+    const aj *x = aj_get(m, p);
+    return x ? aj_str(x, "role", NULL) : NULL;
 }
 static aj *visible_session(aa_host *h, const aa_caller *c, const char *sid) {
     aj *s = obj_get(h, AC_COLL_SESSIONS, sid);
@@ -331,7 +340,7 @@ CMD(c_session_list) {
 }
 
 static bool is_step(const char *k) {
-    static const char *const shown[] = { "user", "text", "result", "question", "approval", "decision", "answer", "status", "refused", "error", "child_result", "revert", "replay", "rate_limit" };
+    static const char *const shown[] = { "user", "text", "result", "question", "approval", "decision", "answer", "status", "refused", "error", "child_result", "revert", "replay", "rate_limit", "team" };
     for (size_t i = 0; i < sizeof shown / sizeof *shown; i++) if (!strcmp(k, shown[i])) return false;
     return true;
 }
@@ -346,6 +355,7 @@ CMD(c_session_read) {
     int64_t after = AJ_INT(int64_t, a, "after", -1);
     if (last_n < 1) last_n = 1;
     if (max_chars < 256) max_chars = 256;
+    bool observer = !strcmp(cmd_role(c, s), "observer");
     jw_key(w, "session"); cmd_write_session(w, h, sid, s);
     aa_transcript *t = aa_host_transcript(h, sid);
     jw_key(w, "events"); jw_arr(w);
@@ -364,7 +374,9 @@ CMD(c_session_read) {
         if (e && (steps || !is_step(aj_str(e, "k", "")))) {
             long len = (long)strlen(t->e[i].json);
             if (used + len > max_chars) { truncated = true; aj_free(e); break; }
-            used += len; jw_raw(w, t->e[i].json);
+            used += len;
+            if (observer && cmd_secretish(t->e[i].json)) { jw_obj(w); jw_kint(w, "seq", t->e[i].seq); jw_kstr(w, "k", "hidden"); jw_kstr(w, "t", "hidden from observers: it looks like a key or token"); jw_end_obj(w); }
+            else jw_raw(w, t->e[i].json);
         }
         aj_free(e);
     }
@@ -416,6 +428,7 @@ CMD(c_session_send) {
 }
 static int send_core(ARGS) {
     const char *sid = sarg(a, "session_id"), *prompt = sarg(a, "prompt");
+    { const aj *vs = sid ? visible_session(h, c, sid) : NULL; if (vs && !strcmp(cmd_role(c, vs), "observer")) FAIL(E_DENIED, "observers follow the session; an editor or the owner sends messages"); }
     aj *s0 = sid ? controlled_session(h, c, sid) : NULL;
     if (!s0) FAIL(E_NOT_FOUND, "session not found");
     if (!prompt) FAIL(E_INVALID, "prompt is required");
@@ -817,6 +830,7 @@ static int resolve_common(aa_host *h, const aa_caller *c, const aj *a, aa_jw *w,
     /* copies: d0 and its strings are freed when the decision is replaced below */
     char sid[48], areq[64]; snprintf(sid, sizeof sid, "%s", aj_str(d0, "session", "")); snprintf(areq, sizeof areq, "%s", aj_str(d0, "agent_req", ""));
     if (!visible_session(h, c, sid)) FAIL(E_NOT_FOUND, "decision not found");
+    if (!strcmp(cmd_role(c, visible_session(h, c, sid)), "observer")) FAIL(E_DENIED, "observers cannot decide requests; an editor or the owner does");
     if (question != !strcmp(aj_str(d0, "kind", ""), "question")) FAIL(E_INVALID, question ? "that is a permission request; use decide" : "that is a question; use answer");
     if (c && c->session_id && !strcmp(c->session_id, sid)) FAIL(E_DENIED, "an agent cannot approve its own request");
     if (c && c->session_id && !question) FAIL(E_DENIED, "permission requests are decided by a person, not by an agent");
