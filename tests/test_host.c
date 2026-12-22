@@ -444,6 +444,9 @@ int main(void) {
         snprintf(q, sizeof q, "{\"kind\":\"git\",\"path\":\"%s\",\"name\":\"trigG\"}", tf);
         r = call(&CLI, "sources.connect", q); CHECK(ok(r)); aj_free(r);
         r = call(&CLI, "sources.connect", "{\"kind\":\"command\",\"name\":\"trigC\",\"argv\":[\"sh\",\"-c\",\"echo boom; exit 3\"],\"interval_ms\":1000,\"cooldown_ms\":600000}"); CHECK(ok(r)); aj_free(r);
+        { aa_caller ag7 = { "agent", "agent", "s_x", "local-user", "" }, mob = { "mobile", "dev1", NULL, "local-user", "" };
+          r = call(&ag7, "sources.connect", "{\"kind\":\"command\",\"name\":\"evil\",\"argv\":[\"sh\",\"-c\",\"id\"]}"); CHECK_STR(errcode(r), "permission_denied"); aj_free(r);
+          r = call(&mob, "sources.connect", "{\"kind\":\"command\",\"name\":\"evil\",\"argv\":[\"sh\",\"-c\",\"id\"]}"); CHECK_STR(errcode(r), "permission_denied"); aj_free(r); }
         r = call(&CLI, "sources.connect", "{\"kind\":\"command\",\"name\":\"trigX\",\"argv\":[\"no-such-tool-aa\"]}");
         CHECK(!ok(r) && strstr(aj_str(aj_get(r, "error"), "message", ""), "setup error")); aj_free(r);
         int64_t tend = aa_mono_ms() + 1500; while (aa_mono_ms() < tend) aa_host_step(H, 50); /* baselines */

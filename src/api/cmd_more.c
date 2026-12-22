@@ -633,8 +633,11 @@ CMD(c_sources_list) {
     return 0;
 }
 CMD(c_source_connect) {
-    (void)c;
     const char *kind = sarg(a, "kind");
+    /* a command source runs a program on this computer every interval, outside any approval:
+     * only a person at the host may set one up (not an agent, not a paired device) */
+    if (kind && !strcmp(kind, "command") && (!c || c->session_id || !c->kind || (strcmp(c->kind, "cli") && strcmp(c->kind, "ui") && strcmp(c->kind, "sdk"))))
+        FAIL(E_DENIED, "command sources can only be set up by a person at the host computer");
     static const char *const kinds[] = { "folder", "git", "slack", "github", "linear", "sentry", "vercel", "webhook", "command", "teams", "notion", "gmail", "gcal", NULL };
     bool ok = false; for (int i = 0; kinds[i] && kind; i++) ok |= !strcmp(kinds[i], kind);
     if (!ok) FAIL(E_INVALID, "unknown source kind");
