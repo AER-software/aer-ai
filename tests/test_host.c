@@ -501,6 +501,38 @@ int main(void) {
         r = call(&CLI, "settings.revert", "{\"layer\":\"user\",\"key\":\"discovery.external\"}"); aj_free(r);
         unsetenv("CLAUDE_CONFIG_DIR"); unsetenv("CODEX_HOME");
     }
+    { /* F101 offline edits of one block on two devices: both kept before choosing; keep_local / merge / keep_host */
+        aa_caller phone = { "mobile", "phone", NULL, "local-user", "" }, laptop = { "ui", "laptop", NULL, "local-user", "" };
+        aj *r = call(&CLI, "notes.create", "{\"title\":\"plan\",\"markdown\":\"first line\\n\\nsecond line\"}"); CHECK(ok(r));
+        char N[48], B[48]; snprintf(N, 48, "%s", aj_str(aj_get(r, "note"), "id", "")); snprintf(B, 48, "%s", aj_str(aj_at(aj_get(aj_get(r, "note"), "blocks"), 0), "id", ""));
+        int brev = (int)aj_num(aj_at(aj_get(aj_get(r, "note"), "blocks"), 0), "rev", 1); aj_free(r);
+        char qq[600];
+        snprintf(qq, sizeof qq, "{\"note_id\":\"%s\",\"block_id\":\"%s\",\"text\":\"laptop words\",\"base_rev\":%d}", N, B, brev);
+        r = call(&laptop, "notes.update_block", qq); CHECK(ok(r)); aj_free(r); /* first to reconnect wins the block */
+        snprintf(qq, sizeof qq, "{\"note_id\":\"%s\",\"block_id\":\"%s\",\"text\":\"phone words\",\"base_rev\":%d}", N, B, brev);
+        r = call(&phone, "notes.update_block", qq); CHECK_STR(errcode(r), "conflict"); aj_free(r); /* same base: kept, not lost */
+        snprintf(qq, sizeof qq, "{\"note_id\":\"%s\"}", N);
+        r = call(&CLI, "notes.read", qq);
+        { const aj *b0 = aj_at(aj_get(aj_get(r, "note"), "blocks"), 0); CHECK_STR(aj_str(b0, "text", ""), "laptop words");
+          CHECK(aj_get(b0, "conflicts") && aj_get(b0, "conflicts")->len == 1 && !strcmp(aj_str(aj_at(aj_get(b0, "conflicts"), 0), "text", ""), "phone words")); brev = (int)aj_num(b0, "rev", 0); }
+        aj_free(r);
+        snprintf(qq, sizeof qq, "{\"note_id\":\"%s\",\"block_id\":\"%s\",\"text\":\"blind overwrite\"}", N, B);
+        r = call(&laptop, "notes.update_block", qq); CHECK_STR(errcode(r), "conflict"); aj_free(r); /* no silent loss of the kept version */
+        snprintf(qq, sizeof qq, "{\"note_id\":\"%s\",\"block_id\":\"%s\",\"choice\":\"keep_local\",\"index\":0,\"base_rev\":%d}", N, B, brev);
+        r = call(&CLI, "notes.resolve_block", qq); CHECK(ok(r));
+        { const aj *nn = aj_get(r, "note"); CHECK_STR(aj_str(aj_at(aj_get(nn, "blocks"), 0), "text", ""), "phone words"); CHECK(!aj_get(aj_at(aj_get(nn, "blocks"), 0), "conflicts"));
+          bool kept = false; for (const aj *t = aj_get(nn, "trash") ? aj_get(nn, "trash")->child : NULL; t; t = t->next) if (!strcmp(aj_str(t, "text", ""), "laptop words")) kept = true; CHECK(kept); brev = (int)aj_num(aj_at(aj_get(nn, "blocks"), 0), "rev", 0); }
+        aj_free(r);
+        /* again, merged by hand */
+        snprintf(qq, sizeof qq, "{\"note_id\":\"%s\",\"block_id\":\"%s\",\"text\":\"x\",\"base_rev\":%d}", N, B, brev - 1);
+        r = call(&phone, "notes.update_block", qq); CHECK_STR(errcode(r), "conflict"); aj_free(r);
+        snprintf(qq, sizeof qq, "{\"note_id\":\"%s\",\"block_id\":\"%s\",\"choice\":\"merge\"}", N, B);
+        r = call(&CLI, "notes.resolve_block", qq); CHECK_STR(errcode(r), "invalid_argument"); aj_free(r);
+        snprintf(qq, sizeof qq, "{\"note_id\":\"%s\",\"block_id\":\"%s\",\"choice\":\"merge\",\"text\":\"phone words + x\"}", N, B);
+        r = call(&CLI, "notes.resolve_block", qq); CHECK(ok(r) && !strcmp(aj_str(aj_at(aj_get(aj_get(r, "note"), "blocks"), 0), "text", ""), "phone words + x")); aj_free(r);
+        snprintf(qq, sizeof qq, "{\"note_id\":\"%s\",\"block_id\":\"%s\",\"choice\":\"keep_host\"}", N, B);
+        r = call(&CLI, "notes.resolve_block", qq); CHECK_STR(errcode(r), "invalid_argument"); aj_free(r); /* nothing left to resolve */
+    }
     { /* F050 multi-repo task: two repos on different bases, separate diffs and failures, commits never atomic */
         char ra[700], rb[700], c2[2400], qq[3000], T[48];
         snprintf(ra, sizeof ra, "%s/task50a", root); snprintf(rb, sizeof rb, "%s/task50b", root);

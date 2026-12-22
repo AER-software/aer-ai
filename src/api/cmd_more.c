@@ -320,20 +320,57 @@ CMD(c_notes_update_block) {
     if (blk) {
         /* optimistic concurrency per block: a stale base revision keeps both versions */
         if (aj_get(a, "base_rev") && aj_num(a, "base_rev", 0) != aj_num(blk, "rev", 1)) {
-            aj *conf = aj_new(AJ_OBJ); aj_set_str(conf, "text", aj_str(a, "text", "")); aj_set_str(conf, "by", c && c->session_id ? c->session_id : "user");
-            aj_set_num(conf, "base_rev", aj_num(a, "base_rev", 0));
-            aj_set(blk, "conflict", conf);
+            /* F101: every competing version is kept (offline edits from several devices) until a person chooses */
+            aj *conf = aj_new(AJ_OBJ); aj_set_str(conf, "text", aj_str(a, "text", "")); aj_set_str(conf, "by", c && c->session_id ? c->session_id : c && c->client_id ? c->client_id : "user");
+            aj_set_num(conf, "base_rev", aj_num(a, "base_rev", 0)); aj_set_num(conf, "at", (double)aa_now_ms());
+            aj *cs = aj_get(blk, "conflicts"); if (!cs) { aj_set(blk, "conflicts", aj_new(AJ_ARR)); cs = aj_get(blk, "conflicts"); }
+            if (cs->len >= 16) { aj_free(n); FAIL(E_CONFLICT, "this block already has 16 unresolved versions; resolve them first (notes.resolve_block)"); }
+            aj_push(cs, conf);
             note_save(h, id, n, c, "conflict");
-            FAIL(E_CONFLICT, "block changed since revision %d; both versions are kept on the block (choose one to resolve)", AJ_INT(int, a, "base_rev", 0));
+            FAIL(E_CONFLICT, "block changed since revision %d; both versions are kept on the block (notes.resolve_block: keep_host, keep_local or merge)", AJ_INT(int, a, "base_rev", 0));
         }
+        if (aj_get(blk, "conflicts") && aj_get(blk, "conflicts")->len) { aj_free(n); FAIL(E_CONFLICT, "this block has unresolved versions; resolve them first (notes.resolve_block)"); }
         static const char *const sf[] = { "type", "text", "lang", "detail", "icon", NULL };
         for (int i = 0; sf[i]; i++) if (aj_get(a, sf[i])) aj_set_str(blk, sf[i], aj_str(a, sf[i], ""));
         if (aj_get(a, "checked")) aj_set_bool(blk, "checked", aj_bool(a, "checked", false));
         if (aj_get(a, "indent")) aj_set_num(blk, "indent", aj_numr(a, "indent", 0, 0, 16));
-        aj_del(blk, "conflict");
         aj_set_num(blk, "rev", aj_num(blk, "rev", 1) + 1);
     }
     note_save(h, id, n, c, "block updated");
+    note_out(w, id, obj_get(h, AC_COLL_NOTES, id));
+    return 0;
+}
+/* F101: choose between the host's version and the kept ones; the versions not chosen go to the trash */
+CMD(c_notes_resolve_block) {
+    const char *id = sarg(a, "note_id"), *bid = sarg(a, "block_id"), *choice = aj_str(a, "choice", "");
+    aj *n0 = note_vis(h, c, id); if (!n0) FAIL(E_NOT_FOUND, "note not found");
+    aj *n = aj_clone(n0); aj *blk = NULL;
+    for (aj *b = aj_get(n, "blocks") ? aj_get(n, "blocks")->child : NULL; b && bid; b = b->next) if (!strcmp(aj_str(b, "id", ""), bid)) blk = b;
+    aj *cs = blk ? aj_get(blk, "conflicts") : NULL;
+    if (!blk) { aj_free(n); FAIL(E_NOT_FOUND, "block not found"); }
+    if (!cs || !cs->len) { aj_free(n); FAIL(E_INVALID, "this block has no versions to resolve"); }
+    int idx = AJ_INT(int, a, "index", 0);
+    bool host = !strcmp(choice, "keep_host"), local = !strcmp(choice, "keep_local"), merge = !strcmp(choice, "merge");
+    if (!host && !local && !merge) { aj_free(n); FAIL(E_INVALID, "choice is keep_host, keep_local or merge"); }
+    if (local && (idx < 0 || (size_t)idx >= cs->len)) { aj_free(n); FAIL(E_INVALID, "index: which kept version (0-%zu)", cs->len - 1); }
+    if (merge && !sarg(a, "text")) { aj_free(n); FAIL(E_INVALID, "merge needs text"); }
+    if (aj_get(a, "base_rev") && aj_num(a, "base_rev", 0) != aj_num(blk, "rev", 1)) { aj_free(n); FAIL(E_CONFLICT, "the block changed while you chose; read it again"); }
+    aj *trash = aj_clone(aj_get(n, "trash")); if (!trash) trash = aj_new(AJ_ARR);
+    aj *keep_text = local ? aj_clone(aj_get(aj_at(cs, (size_t)idx), "text")) : NULL;
+    /* the host's current text, unless kept */
+    if (!host) { aj *t = aj_new(AJ_OBJ); aj_set_str(t, "type", aj_str(blk, "type", "paragraph")); aj_set_str(t, "text", aj_str(blk, "text", "")); aj_set_str(t, "from_block", bid); aj_set_str(t, "version", "host"); aj_push(trash, t); }
+    size_t i = 0;
+    for (const aj *x = cs->child; x; x = x->next, i++) {
+        if (local && i == (size_t)idx) continue;
+        aj *t = aj_new(AJ_OBJ); aj_set_str(t, "type", aj_str(blk, "type", "paragraph")); aj_set_str(t, "text", aj_str(x, "text", "")); aj_set_str(t, "from_block", bid); aj_set_str(t, "version", aj_str(x, "by", "kept")); aj_push(trash, t);
+    }
+    if (local) aj_set_str(blk, "text", keep_text && keep_text->t == AJ_STR ? keep_text->s : "");
+    if (merge) aj_set_str(blk, "text", sarg(a, "text"));
+    aj_free(keep_text);
+    aj_del(blk, "conflicts");
+    aj_set_num(blk, "rev", aj_num(blk, "rev", 1) + 1);
+    aj_set(n, "trash", trash);
+    note_save(h, id, n, c, "versions resolved");
     note_out(w, id, obj_get(h, AC_COLL_NOTES, id));
     return 0;
 }

@@ -74,6 +74,7 @@ static const aa_cmd T[] = {
     { "notes.create", "diri_notes_create", NULL, "Create a note from Markdown or blocks", "title:s*,icon:s,project_path:s,markdown:s,blocks:a,open_in_split:s=right|left|bottom|tab|none", true, c_notes_create },
     { "notes.append", "diri_notes_append", NULL, "Add to a note at the end or after a block", "note_id:s*,markdown:s,blocks:a,after_block_id:s", true, c_notes_append },
     { "notes.update_block", "diri_notes_update_block", NULL, "Change one block or rename the note", "note_id:s*,block_id:s*,type:s,text:s,checked:b,lang:s,detail:s,icon:s,title:s,indent:i,base_rev:i", true, c_notes_update_block },
+    { "notes.resolve_block", NULL, NULL, "Resolve a block's kept versions: keep_host, keep_local (index) or merge (text); the others go to the note's trash", "note_id:s*,block_id:s*,choice:s*=keep_host|keep_local|merge,index:i,text:s,base_rev:i", true, c_notes_resolve_block },
     { "notes.delete_block", "diri_notes_delete_block", NULL, "Remove one block (recoverable)", "note_id:s*,block_id:s*", true, c_notes_delete_block },
     { "notes.replace", "diri_notes_replace", NULL, "Replace all content with Markdown (previous kept)", "note_id:s*,markdown:s*,title:s", true, c_notes_replace },
     { "schedule.create", "diri_schedule_agent", "automations.create", "Create or edit a schedule", "prompt:s,when:s,cron:s,in_minutes:n,at_ms:n,zone:s,name:s,cwd:s,model_id:s,host:s,agent:s,mode:s,wake_mac:b,paused:b,reuse:b,schedule_id:s,fixture_scenario:s", true, c_schedule_create },
