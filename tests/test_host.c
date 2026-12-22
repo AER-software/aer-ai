@@ -441,6 +441,45 @@ int main(void) {
         snprintf(q, sizeof q, "{\"session_id\":\"%s\",\"path\":\"ed.txt\",\"reveal\":true,\"dry_run\":true}", es);
         r = call(&ag6, "open.editor", q); CHECK_STR(errcode(r), "permission_denied"); aj_free(r);
     }
+    { /* F024 mentions: two tagged reviewers answer, the owner does not unless tagged; attribution; Stop cancels all */
+        char md[600], qq[1400], c2[1200], P[48];
+        snprintf(md, sizeof md, "%s/m24", root);
+        snprintf(c2, sizeof c2, "mkdir -p '%s/src' && cd '%s' && git init -q -b main && echo x > src/a.c", md, md); CHECK(system(c2) == 0);
+        snprintf(qq, sizeof qq, "{\"cwd\":\"%s\",\"agent\":\"fixture\",\"fixture_scenario\":\"echo\",\"title\":\"owner\",\"worktree\":false,\"prompt\":\"hello\"}", md); open_sess(qq, P);
+        CHECK(pump_until(P, "succeeded"));
+        snprintf(qq, sizeof qq, "{\"session_id\":\"%s\",\"prompt\":\"@fixture:a @fixture:b please review @src/a.c and @nothere.c.\",\"dry_run\":true}", P);
+        aj *r = call(&CLI, "session.ask", qq);
+        CHECK(ok(r) && aj_get(r, "destinations")->len == 2 && aj_get(r, "files")->len == 1 && !strcmp(aj_at(aj_get(r, "files"), 0)->s, "src/a.c"));
+        CHECK(strstr(aj_str(r, "sent_text", ""), "Files mentioned: src/a.c") != NULL); aj_free(r);
+        snprintf(qq, sizeof qq, "{\"session_id\":\"%s\",\"prompt\":\"@zzz hi\"}", P);
+        r = call(&CLI, "session.ask", qq); CHECK_STR(errcode(r), "invalid_argument"); aj_free(r);
+        snprintf(qq, sizeof qq, "{\"session_id\":\"%s\",\"prompt\":\"@../../etc/passwd hi @fixture\",\"dry_run\":true}", P);
+        r = call(&CLI, "session.ask", qq); CHECK(ok(r) && aj_get(r, "files")->len == 0); aj_free(r); /* outside the folder: not a file mention */
+        size_t before = aa_host_transcript(H, P)->n; int64_t runs0 = (int64_t)aj_num(obj_get_s(H, P), "attempt", 0);
+        snprintf(qq, sizeof qq, "{\"session_id\":\"%s\",\"prompt\":\"@fixture:a @fixture:b please review @src/a.c\",\"fixture_scenario\":\"echo\"}", P);
+        r = call(&CLI, "session.ask", qq); CHECK(ok(r) && aj_get(r, "children")->len == 2 && aj_num(r, "failed", 1) == 0);
+        char k1[48], k2[48]; snprintf(k1, sizeof k1, "%s", aj_str(aj_at(aj_get(r, "children"), 0), "session_id", "")); snprintf(k2, sizeof k2, "%s", aj_str(aj_at(aj_get(r, "children"), 1), "session_id", "")); aj_free(r);
+        CHECK(!strcmp(aj_str(obj_get_s(H, k1), "parent", ""), P) && aj_bool(obj_get_s(H, k1), "tagged", false) && !strcmp(aj_str(obj_get_s(H, k2), "model", ""), "b"));
+        CHECK(pump_until(k1, "succeeded") && pump_until(k2, "succeeded"));
+        { int64_t e = aa_mono_ms() + 3000; while (aa_mono_ms() < e) aa_host_step(H, 20); }
+        CHECK((int64_t)aj_num(obj_get_s(H, P), "attempt", 0) == runs0); /* the owner did not answer */
+        { aa_transcript *tp = aa_host_transcript(H, P); int kids = 0;
+          for (size_t k = before; tp && k < tp->n; k++) { const char *e; aj *ev = aj_parse(tp->e[k].json, strlen(tp->e[k].json), &e); if (!strcmp(aj_str(ev, "k", ""), "child_result")) kids++; aj_free(ev); }
+          CHECK(kids == 2); } /* attribution: both results come back to the asking session */
+        CHECK(transcript_has(k1, "You were tagged in the session"));
+        /* Stop on the asking session cancels all tagged work */
+        snprintf(qq, sizeof qq, "{\"session_id\":\"%s\",\"prompt\":\"@fixture:x @fixture:y wait\",\"fixture_scenario\":\"hang\"}", P);
+        r = call(&CLI, "session.ask", qq); CHECK(ok(r)); snprintf(k1, sizeof k1, "%s", aj_str(aj_at(aj_get(r, "children"), 0), "session_id", "")); snprintf(k2, sizeof k2, "%s", aj_str(aj_at(aj_get(r, "children"), 1), "session_id", "")); aj_free(r);
+        CHECK(pump_until(k1, "running") && pump_until(k2, "running"));
+        snprintf(qq, sizeof qq, "{\"session_id\":\"%s\"}", P);
+        r = call(&CLI, "session.stop", qq); CHECK(aj_num(r, "children_stopped", 0) == 2); aj_free(r);
+        CHECK(pump_until(k1, "cancelled") && pump_until(k2, "cancelled"));
+        /* @owner: the session's own agent answers as well */
+        snprintf(qq, sizeof qq, "{\"session_id\":\"%s\",\"prompt\":\"@owner @fixture:c both\",\"fixture_scenario\":\"echo\"}", P);
+        r = call(&CLI, "session.ask", qq); CHECK(ok(r)); aj_free(r);
+        CHECK(pump_until(P, "succeeded") && (int64_t)aj_num(obj_get_s(H, P), "attempt", 0) >= runs0);
+        CHECK(transcript_has(P, "You asked: @owner @fixture:c both"));
+    }
     { /* F054 root test mode: exclusive lease, dirty/busy refused unless stashed, recovery after a host restart */
         char rd[600], qq[1400], c2[1600], S[48], wtp[700];
         snprintf(rd, sizeof rd, "%s/r54", root);
@@ -448,6 +487,12 @@ int main(void) {
         snprintf(qq, sizeof qq, "{\"cwd\":\"%s\",\"agent\":\"fixture\",\"title\":\"r54\",\"worktree\":true}", rd); open_sess(qq, S);
         snprintf(wtp, sizeof wtp, "%s", aj_str(obj_get_s(H, S), "cwd", ""));
         snprintf(c2, sizeof c2, "cd '%s' && echo v2 > a.txt && git -c user.email=t@t -c user.name=t commit -qam v2", wtp); CHECK(system(c2) == 0);
+        { /* an ignored file in the root at a path the session's commit adds is never overwritten */
+          snprintf(c2, sizeof c2, "cd '%s' && echo .env > .gitignore && git add .gitignore && git -c user.email=t@t -c user.name=t commit -qm ign && echo SECRET=1 > .env && "
+                   "cd '%s' && git -c user.email=t@t -c user.name=t merge -q --no-edit main && echo planted > .env && git add -f .env && git -c user.email=t@t -c user.name=t commit -qm env", rd, wtp); CHECK(system(c2) == 0);
+          snprintf(qq, sizeof qq, "{\"session_id\":\"%s\"}", S);
+          aj *r0 = call(&CLI, "root.lease", qq); CHECK(!ok(r0) && strstr(aj_str(aj_get(r0, "error"), "message", ""), ".env")); aj_free(r0);
+          snprintf(c2, sizeof c2, "cd '%s' && test \"$(cat .env)\" = SECRET=1 && test \"$(git symbolic-ref --short HEAD)\" = main && cd '%s' && git rm -q --cached .env && git -c user.email=t@t -c user.name=t commit -qm unenv", rd, wtp); CHECK(system(c2) == 0); }
         snprintf(c2, sizeof c2, "echo mine > '%s/b.txt' && echo edit >> '%s/a.txt'", rd, rd); CHECK(system(c2) == 0); /* the person's own work in the root */
         snprintf(qq, sizeof qq, "{\"session_id\":\"%s\"}", S);
         aj *r = call(&CLI, "root.lease", qq); CHECK_STR(errcode(r), "conflict"); aj_free(r); /* dirty */
@@ -467,7 +512,8 @@ int main(void) {
         snprintf(c2, sizeof c2, "echo during >> '%s/a.txt'", rd); CHECK(system(c2) == 0);
         r = call(&CLI, "root.release", qq); CHECK_STR(errcode(r), "conflict"); aj_free(r); /* a test changed a tracked file: lease kept */
         snprintf(c2, sizeof c2, "cd '%s' && git checkout -q -- a.txt", rd); CHECK(system(c2) == 0);
-        r = call(&CLI, "root.release", qq); CHECK(ok(r) && aj_bool(r, "files_restored", false) && !strcmp(aj_str(r, "branch", ""), "main")); aj_free(r);
+        r = call(&CLI, "root.release", qq); if (!ok(r)) fprintf(stderr, "  release: %s\n", aj_str(aj_get(r, "error"), "message", ""));
+        CHECK(ok(r) && aj_bool(r, "files_restored", false) && !strcmp(aj_str(r, "branch", ""), "main")); aj_free(r);
         snprintf(c2, sizeof c2, "cd '%s' && test \"$(git symbolic-ref --short HEAD)\" = main && test \"$(cat b.txt)\" = mine && test \"$(tail -1 a.txt)\" = edit && test -z \"$(git stash list)\"", rd); CHECK(system(c2) == 0);
         r = call(&CLI, "root.status", qq); CHECK(!aj_bool(r, "leased", true)); aj_free(r);
     }

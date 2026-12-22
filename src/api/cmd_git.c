@@ -507,6 +507,27 @@ CMD(c_root_lease) {
         const char *sv[] = { "rev-parse", "-q", "--verify", "refs/stash", NULL };
         if (r || !git_line(root, sv, stash, sizeof stash) || dirty_count(root) != 0) FAIL(E_UNAVAILABLE, "could not stash the root's changes safely; nothing was switched");
     }
+    { /* the root is clean now, so a file at a path the target adds is ignored (e.g. .env): git would overwrite it silently */
+        aa_buf o = {0}; const char *df[] = { "diff", "--name-only", "--no-renames", "-z", "--diff-filter=AT", "HEAD", target, "--", NULL };
+        if (aa_git(root, df, &o, 60000)) { aa_buf_free(&o); if (*stash) { const char *ap[] = { "stash", "pop", "--index", NULL }; aa_buf o2 = {0}; aa_git(root, ap, &o2, 60000); aa_buf_free(&o2); } FAIL(E_UNAVAILABLE, "git diff failed; nothing was switched"); }
+        aa_buf hit = {0}; int nh = 0;
+        for (size_t i = 0; i < o.n; ) {
+            const char *p = o.p + i; size_t L = strnlen(p, o.n - i); i += L + 1;
+            char full[PATH_MAX]; struct stat st; bool clash = false;
+            for (size_t k = 1; k <= L && !clash; k++) if (k == L || p[k] == '/') { /* the path itself, or a parent that is not a folder */
+                snprintf(full, sizeof full, "%s/%.*s", root, (int)k, p);
+                if (!lstat(full, &st) && (k == L || !S_ISDIR(st.st_mode))) clash = true;
+            }
+            if (clash && nh++ < 5) aa_buf_printf(&hit, "%s%.*s", hit.n ? ", " : "", (int)L, p);
+        }
+        aa_buf_free(&o);
+        if (nh) {
+            if (*stash) { const char *ap[] = { "stash", "pop", "--index", NULL }; aa_buf o2 = {0}; aa_git(root, ap, &o2, 60000); aa_buf_free(&o2); }
+            char m[600]; snprintf(m, sizeof m, "%s", aa_buf_cstr(&hit)); aa_buf_free(&hit);
+            FAIL(E_CONFLICT, "the session's commit adds %d path%s that exist in the root as ignored files (%s); switching would overwrite them. Move them aside first", nh, nh == 1 ? "" : "s", m);
+        }
+        aa_buf_free(&hit);
+    }
     aj *l = aj_new(AJ_OBJ);
     aj_set_str(l, "root", root); aj_set_str(l, "session", sarg(a, "session_id")); aj_set_str(l, "prev_ref", prev_ref); aj_set_str(l, "prev_sha", prev_sha);
     aj_set_str(l, "target", target); aj_set_str(l, "stash", stash); aj_set_str(l, "state", "switching"); aj_set_num(l, "created", (double)aa_host_now(h));

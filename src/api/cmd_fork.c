@@ -114,3 +114,100 @@ CMD(c_session_retry) {
     if (!r) { jw_kstr(w, "continuation", "native"); jw_kint(w, "retried_seq", lseq); }
     return r;
 }
+
+/* ---------------- F024 mentions ----------------
+ * session.ask: "@claude @codex:o3 review @src/a.c" starts one tagged child per agent mention
+ * (agent or agent:model alias), parented to this session with results reported back; @path tokens
+ * that name files inside the session folder are file mentions (listed, not destinations). The
+ * session's own agent answers only when @owner is tagged. dry_run shows destinations, files and the
+ * exact text each one would get. Stop on the session stops all tagged children (session.stop). */
+#include "agents/agents.h"
+#include <limits.h>
+#include <sys/stat.h>
+#define ASK_MAX 16384
+typedef struct { char agent[64], model[64]; } dest_t;
+static bool agent_known(aa_host *h, const char *id) {
+    if (aa_profile_find(id)) return true;
+    char k[96]; snprintf(k, sizeof k, "agent:%s", id); return obj_get(h, AC_COLL_SETTINGS, k) != NULL;
+}
+CMD(c_session_ask) {
+    const char *sid = sarg(a, "session_id"), *msg = sarg(a, "prompt");
+    aj *s = sid ? obj_get(h, AC_COLL_SESSIONS, sid) : NULL;
+    if (!s || !cmd_visible(h, c, s)) FAIL(E_NOT_FOUND, "session not found");
+    if (c && c->session_id && !cmd_agent_controls(h, c, sid)) FAIL(E_DENIED, "an agent may tag others only from its own sessions");
+    if (!msg) FAIL(E_INVALID, "prompt is required");
+    if (strlen(msg) > ASK_MAX) FAIL(E_INVALID, "a message is at most %d bytes", ASK_MAX);
+    const char *cwd = aj_str(s, "cwd", "");
+    char croot[PATH_MAX]; if (!realpath(cwd, croot)) snprintf(croot, sizeof croot, "%s", cwd);
+    dest_t d[8]; int nd = 0; char files[8][256]; int nf = 0; bool owner = false;
+    aa_buf unknown = {0};
+    for (const char *p = msg; *p; p++) {
+        if (*p != '@' || (p > msg && !strchr(" \t\n(", p[-1]))) continue;
+        const char *q = p + 1; size_t L = 0;
+        while (q[L] && !strchr(" \t\n,;)", q[L])) L++;
+        while (L && strchr(".:?!", q[L - 1])) L--; /* sentence punctuation is not part of the name */
+        if (!L || L > 200) continue;
+        char tok[256]; snprintf(tok, sizeof tok, "%.*s", (int)L, q);
+        if (!strcmp(tok, "owner")) { owner = true; continue; }
+        if (strchr(tok, '/') || strchr(tok, '.')) { /* a file inside the folder? */
+            char full[PATH_MAX], real[PATH_MAX]; snprintf(full, sizeof full, "%s/%s", croot, tok);
+            size_t rl = strlen(croot); struct stat st;
+            if (realpath(full, real) && !strncmp(real, croot, rl) && real[rl] == '/' && !stat(real, &st) && S_ISREG(st.st_mode)) {
+                bool dup = false; for (int i = 0; i < nf; i++) if (!strcmp(files[i], tok)) dup = true;
+                if (!dup && nf < 8) snprintf(files[nf++], sizeof files[0], "%s", tok);
+                continue;
+            }
+        }
+        char ag[64] = "", mo[64] = ""; const char *colon = strchr(tok, ':');
+        snprintf(ag, sizeof ag, "%.*s", (int)(colon ? (size_t)(colon - tok) : strlen(tok)), tok);
+        if (colon) snprintf(mo, sizeof mo, "%s", colon + 1);
+        if (!agent_known(h, ag)) { if (!strchr(tok, '/') && !strchr(tok, '.')) aa_buf_printf(&unknown, "%s@%s", unknown.n ? ", " : "", tok); continue; }
+        bool dup = false; for (int i = 0; i < nd; i++) if (!strcmp(d[i].agent, ag) && !strcmp(d[i].model, mo)) dup = true;
+        if (!dup) { if (nd == 8) { aa_buf_free(&unknown); FAIL(E_INVALID, "at most 8 agents per message"); } snprintf(d[nd].agent, sizeof d[0].agent, "%s", ag); snprintf(d[nd].model, sizeof d[0].model, "%s", mo); nd++; }
+    }
+    if (unknown.n) { char m[300]; snprintf(m, sizeof m, "%s", aa_buf_cstr(&unknown)); aa_buf_free(&unknown); FAIL(E_INVALID, "unknown agent mention: %s (run `aer-ai agents`)", m); }
+    aa_buf_free(&unknown);
+    if (!nd && !owner) FAIL(E_INVALID, "no agent is tagged; send it as a normal message instead");
+    aa_buf note = {0};
+    aa_buf_printf(&note, "%s\n\n(You were tagged in the session \"%s\" by the person.", msg, aj_str(s, "title", ""));
+    if (nf) { aa_buf_puts(&note, " Files mentioned:"); for (int i = 0; i < nf; i++) aa_buf_printf(&note, " %s", files[i]); }
+    aa_buf_putc(&note, ')');
+    bool dry = aj_bool(a, "dry_run", false);
+    jw_key(w, "destinations"); jw_arr(w);
+    for (int i = 0; i < nd; i++) { jw_obj(w); jw_kstr(w, "agent", d[i].agent); if (*d[i].model) jw_kstr(w, "model", d[i].model); jw_kint(w, "bytes", (long long)note.n); jw_end_obj(w); }
+    if (owner) { jw_obj(w); jw_kstr(w, "agent", aj_str(s, "agent", "")); jw_kbool(w, "owner", true); jw_kint(w, "bytes", (long long)strlen(msg)); jw_end_obj(w); }
+    jw_end_arr(w);
+    jw_key(w, "files"); jw_arr(w); for (int i = 0; i < nf; i++) jw_str(w, files[i]); jw_end_arr(w);
+    jw_kstr(w, "sent_text", aa_buf_cstr(&note));
+    if (dry) { jw_kbool(w, "dry_run", true); aa_buf_free(&note); return 0; }
+    { aj *ev = aj_new(AJ_OBJ); aj_set_str(ev, "k", "user"); aj_set_str(ev, "t", msg); aj_set_bool(ev, "mention", true); if (!owner) aa_host_event(h, sid, ev); else aj_free(ev); }
+    jw_key(w, "children"); jw_arr(w);
+    int failed = 0;
+    for (int i = 0; i < nd; i++) {
+        aj *b = aj_new(AJ_OBJ);
+        aj_set_str(b, "agent", d[i].agent); aj_set_str(b, "prompt", aa_buf_cstr(&note)); aj_set_str(b, "cwd", cwd);
+        aj_set_str(b, "parent_session_id", sid); aj_set_bool(b, "worktree", false);
+        if (*d[i].model) aj_set_str(b, "model", d[i].model);
+        aj_set_str(b, "mode", aj_str(s, "mode", "ask"));
+        char t[120]; snprintf(t, sizeof t, "@%s%s%s: %.60s", d[i].agent, *d[i].model ? ":" : "", d[i].model, msg); aj_set_str(b, "title", t);
+        if (sarg(a, "fixture_scenario")) aj_set_str(b, "fixture_scenario", sarg(a, "fixture_scenario"));
+        aa_buf e2 = {0}; aa_jw w2; aa_buf o2 = {0}; jw_init(&w2, &o2); jw_obj(&w2);
+        int r = c_session_tag(h, c, b, &w2, &e2);
+        aj_free(b);
+        jw_obj(w); jw_kstr(w, "agent", d[i].agent);
+        if (r) { jw_kstr(w, "error", aa_buf_cstr(&e2)); failed++; }
+        else { jw_end_obj(&w2); const char *pe; aj *res = aj_parse(o2.p, o2.n, &pe); jw_kstr(w, "session_id", aj_str(aj_get(res, "session"), "id", "")); aj_free(res); }
+        jw_end_obj(w); aa_buf_free(&e2); aa_buf_free(&o2);
+    }
+    jw_end_arr(w);
+    { aj *ev = aj_new(AJ_OBJ); aj_set_str(ev, "k", "status"); char t[200]; snprintf(t, sizeof t, "Tagged %d agent%s%s", nd, nd == 1 ? "" : "s", owner ? " and this session" : ""); aj_set_str(ev, "t", t); aa_host_event(h, sid, ev); }
+    if (owner) {
+        aj *b = aj_new(AJ_OBJ); aj_set_str(b, "session_id", sid); aj_set_str(b, "prompt", msg);
+        aa_buf o3 = {0}; aa_jw w3; jw_init(&w3, &o3); jw_obj(&w3);
+        int r = c_session_send(h, c, b, &w3, err); aj_free(b); aa_buf_free(&o3);
+        if (r) { aa_buf_free(&note); return r; }
+    }
+    jw_kint(w, "failed", failed);
+    aa_buf_free(&note);
+    return 0;
+}
