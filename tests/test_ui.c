@@ -77,7 +77,7 @@ int main(void) {
     char tmpl[] = "/tmp/aa_ui_XXXXXX", rbuf[PATH_MAX], *root = realpath(mkdtemp(tmpl), rbuf), st[300], proj[300], cmd[900];
     snprintf(st, sizeof st, "%s/state", root); snprintf(proj, sizeof proj, "%s/proj", root);
     setenv("AER_AI_EXE", cli, 1); setenv("AER_AI_NO_FSYNC", "1", 1);
-    snprintf(cmd, sizeof cmd, "mkdir -p '%s' && cd '%s' && git init -q && echo x > a && git add a && git -c user.email=t@t -c user.name=t commit -qm i", proj, proj);
+    snprintf(cmd, sizeof cmd, "mkdir -p '%s' && cd '%s' && git init -q && git config user.email t@t && git config user.name t && echo x > a && git add a && git commit -qm i", proj, proj);
     CHECK(system(cmd) == 0);
 
     /* 2. empty state, both layouts */
