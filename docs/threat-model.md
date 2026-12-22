@@ -128,3 +128,7 @@ MCP clients; event sources (HMAC-signed webhooks); scheduled and routed runs.
   failures read as Unknown, never passing. A PR is created only from an exact preview after origin
   is confirmed at the local head; merges pin the reviewed SHA. Tests use a stand-in gh: nothing
   is ever published by the test suite.
+- **Network git from a checkout (F065/F067).** Before push or ls-remote, aer reads config with
+  --show-scope and refuses if the repository or worktree itself sets ssh commands, credential
+  helpers, URL rewrites, pack programs, proxies or includes; only the person's global/system config
+  may. Delivery pins the target repository at start.
