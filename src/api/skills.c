@@ -4,7 +4,9 @@
  * executables and paths that leave the bundle are refused. An update that asks for permissions the
  * installed version did not have is refused unless the person accepts each new one. The previous
  * version is kept for rollback; disable or remove revokes the skill's tools at once. */
+#define _XOPEN_SOURCE 700
 #include "cmd_int.h"
+#include <ftw.h>
 #include <ctype.h>
 #include <limits.h>
 #include <sys/stat.h>
@@ -93,23 +95,29 @@ static int read_bundle(aa_host *h, const char *cat, const char *sha, const char 
     for (const aj *p = perm ? perm->child : NULL; p; p = p->next) if (p->t != AJ_STR || !p->s[0] || strlen(p->s) > 200) { aj_free(b->manifest); aj_free(b->paths); aa_buf_printf(err, "%s: permissions are strings", skill); return E_INVALID; }
     return 0;
 }
-/* writes the bundle's files into <state>/skills/<scope>/<name>/<sha12> */
+static int rm_cb(const char *p, const struct stat *sb, int fl, struct FTW *f) { (void)sb; (void)fl; (void)f; return remove(p); }
+static void rm_tree(const char *p) { nftw(p, rm_cb, 16, FTW_DEPTH | FTW_PHYS); }
+/* writes the bundle's files into <state>/skills/<scope>/<name>/<sha>, via a fresh folder renamed into place */
 static int materialize(aa_host *h, const char *cat, const char *sha, const char *skill, const char *scope, const bundle *b, char *dir, size_t dn, aa_buf *err) {
     char d[PATH_MAX]; bare_dir(h, cat, d, sizeof d);
     char p[PATH_MAX]; snprintf(p, sizeof p, "%s/skills", aa_host_dir(h)); mkdir(p, 0700);
     snprintf(p, sizeof p, "%s/skills/%s", aa_host_dir(h), scope); mkdir(p, 0700);
     snprintf(p, sizeof p, "%s/skills/%s/%s", aa_host_dir(h), scope, skill); mkdir(p, 0700);
-    snprintf(dir, dn, "%s/%.12s", p, sha); mkdir(dir, 0700);
+    char tmp[PATH_MAX]; snprintf(tmp, sizeof tmp, "%s/.new-XXXXXX", p);
+    if (!mkdtemp(tmp)) { aa_buf_puts(err, "cannot create the install folder"); return E_INTERNAL; }
+    snprintf(dir, dn, "%s/%s", p, sha); /* the full commit id: no two commits share a folder */
     for (const aj *x = b->paths->child; x; x = x->next) {
-        char out[PATH_MAX]; snprintf(out, sizeof out, "%s/%s", dir, x->s);
-        for (char *s = out + strlen(dir) + 1; (s = strchr(s, '/')); s++) { *s = 0; mkdir(out, 0700); *s = '/'; }
+        char out[PATH_MAX]; snprintf(out, sizeof out, "%s/%s", tmp, x->s);
+        for (char *s = out + strlen(tmp) + 1; (s = strchr(s, '/')); s++) { *s = 0; mkdir(out, 0700); *s = '/'; }
         aa_buf f = {0}; char spec[PATH_MAX]; snprintf(spec, sizeof spec, "%s:%s/%s", sha, skill, x->s);
         const char *cf[] = { "cat-file", "blob", spec, NULL };
         if (aa_git(d, cf, &f, 10000)) { aa_buf_free(&f); aa_buf_printf(err, "cannot read %s", x->s); return E_INTERNAL; }
         FILE *o = fopen(out, "wb"); bool ok = o && fwrite(f.p ? f.p : "", 1, f.n, o) == f.n; if (o && fclose(o)) ok = false;
-        aa_buf_free(&f); if (!ok) { aa_buf_printf(err, "cannot write %s", out); return E_INTERNAL; }
+        aa_buf_free(&f); if (!ok) { rm_tree(tmp); aa_buf_printf(err, "cannot write %s", out); return E_INTERNAL; }
         chmod(out, 0600);
     }
+    rm_tree(dir); /* an earlier copy of this same commit, written by aer, is replaced whole */
+    if (rename(tmp, dir)) { rm_tree(tmp); aa_buf_puts(err, "cannot move the install folder into place"); return E_INTERNAL; }
     return 0;
 }
 static bool scope_ok(const char *s) { return !strcmp(s, "user") || !strncmp(s, "project-", 8); }
@@ -129,15 +137,15 @@ static int install_at(aa_host *h, const aa_caller *c, const aj *a, aa_jw *w, aa_
     int r = fetch_commit(h, catc, sha, err); if (r) return r;
     bundle b = {0}; r = read_bundle(h, catc, sha, skill, &b, err); if (r) return r;
     const aj *np = aj_get(b.manifest, "permissions");
-    if (update) { /* new permissions need the person's explicit yes, one by one */
-        const aj *op = aj_get(cur, "permissions"), *acc = aj_get(a, "accept_permissions"); aa_buf added = {0};
+    { /* every permission not already granted needs the person's explicit yes, on install and on update */
+        const aj *op = update ? aj_get(cur, "permissions") : NULL, *acc = aj_get(a, "accept_permissions"); aa_buf added = {0};
         for (const aj *p = np ? np->child : NULL; p; p = p->next) {
             bool had = false, ok = false;
             for (const aj *q = op ? op->child : NULL; q; q = q->next) if (!strcmp(q->s, p->s)) had = true;
             for (const aj *q = acc ? acc->child : NULL; q; q = q->next) if (q->s && !strcmp(q->s, p->s)) ok = true;
             if (!had && !ok) aa_buf_printf(&added, "%s%s", added.n ? ", " : "", p->s);
         }
-        if (added.n) { aj_free(b.manifest); aj_free(b.paths); aa_buf_printf(err, "this version asks for new permissions: %s; list them in accept_permissions to allow", aa_buf_cstr(&added)); aa_buf_free(&added); return E_DENIED; }
+        if (added.n) { aj_free(b.manifest); aj_free(b.paths); aa_buf_printf(err, "%s asks for permissions not granted yet: %s; list them in accept_permissions to allow", update ? "this version" : "this skill", aa_buf_cstr(&added)); aa_buf_free(&added); return E_DENIED; }
         aa_buf_free(&added);
     }
     char dir[PATH_MAX]; r = materialize(h, catc, sha, skill, scope, &b, dir, sizeof dir, err);

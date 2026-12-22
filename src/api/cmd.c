@@ -3,7 +3,7 @@
  * The same spec validates input on every surface and is emitted as JSON Schema for MCP. */
 #include "cmd_int.h"
 
-#define SESS_OPEN "kind:s=chat|claude|codex|gemini|agy|pi|opencode|cursor|amp|terminal|shell|browser|note|workspace,url:s,note_id:s,model_id:s,model:s,effort:s,agent:s,mode:s=plan|ask|auto|full,cwd:s,project:s,group_idx:i,title:s,prompt:s,parent_session_id:s,worktree:b,isolate:b,branch:s,base:s,copy:a,include_untracked:b,include_secrets:b,include_deps:b,carry_changes:b,deny_tools:a,split:s=none|left|right|bottom,host:s,result_schema:o,fixture_scenario:s,fixture_args:a,exe:s,provider_id:s"
+#define SESS_OPEN "kind:s=chat|claude|codex|gemini|agy|pi|opencode|cursor|amp|terminal|shell|browser|note|workspace,url:s,note_id:s,model_id:s,model:s,effort:s,agent:s,mode:s=plan|ask|auto|full,cwd:s,project:s,group_idx:i,title:s,prompt:s,parent_session_id:s,worktree:b,isolate:b,branch:s,base:s,copy:a,include_untracked:b,include_secrets:b,include_deps:b,carry_changes:b,deny_tools:a,split:s=none|left|right|bottom,host:s,result_schema:o,fixture_scenario:s,fixture_args:a,exe:s,provider_id:s,account:s"
 
 static const aa_cmd T[] = {
     { "version", NULL, NULL, "Version and API level", "", false, c_version },
@@ -23,12 +23,18 @@ static const aa_cmd T[] = {
     { "hosts.details", NULL, NULL, "OS, CPUs, memory, disk and agents of a trusted host (over ssh with the pinned key only)", "host_id:s*", false, c_hosts_details },
     { "hosts.forget", NULL, NULL, "Remove a host and its pinned key (nothing on the host changes)", "host_id:s*", true, c_hosts_forget },
     { "skills.catalog_add", NULL, NULL, "Add a skill catalog (a git origin; nothing fetched until an install names a commit)", "name:s*,url:s*,scope:s", true, c_skills_catalog_add },
-    { "skills.install", NULL, NULL, "Install a skill from a catalog at an exact commit (no symlinks, submodules, executables or path escapes)", "catalog:s*,skill:s*,commit:s*,scope:s", true, c_skills_install },
+    { "skills.install", NULL, NULL, "Install a skill from a catalog at an exact commit (no symlinks, submodules, executables or path escapes); each permission must be in accept_permissions", "catalog:s*,skill:s*,commit:s*,scope:s,accept_permissions:a", true, c_skills_install },
     { "skills.update", NULL, NULL, "Move a skill to another pinned commit; new permissions need accept_permissions", "skill:s*,commit:s*,scope:s,accept_permissions:a", true, c_skills_update },
     { "skills.rollback", NULL, NULL, "Go back to the version installed before the last update", "skill:s*,scope:s", true, c_skills_rollback },
     { "skills.set_enabled", NULL, NULL, "Enable or disable a skill (disabled skills grant no tools)", "skill:s*,enabled:b*,scope:s", true, c_skills_set_enabled },
     { "skills.remove", NULL, NULL, "Remove a skill; its tools are revoked at once", "skill:s*,scope:s", true, c_skills_remove },
     { "skills.list", NULL, NULL, "Installed skills (version, commit, permissions, rollback) and the tools they grant", "scope:s", false, c_skills_list },
+    { "accounts.add", NULL, NULL, "Add an account for claude or codex: its own config folder, signed in with the agent's own login", "agent:s*,name:s*,label:s", true, c_accounts_add },
+    { "accounts.login", NULL, NULL, "How to sign in (or sign in again) to an account, and whether it is signed in", "agent:s*,name:s*", false, c_accounts_login },
+    { "accounts.list", NULL, NULL, "Accounts per agent, sign-in state and running sessions", "", false, c_accounts_list },
+    { "accounts.remove", NULL, NULL, "Remove an account and its sign-in folder (refused while a session runs on it)", "agent:s*,name:s*", true, c_accounts_remove },
+    { "session.set_account", NULL, NULL, "Switch a stopped session to another account (next turn starts a new conversation)", "session_id:s*,account:s", true, c_session_set_account },
+    { "diagnostics.export", NULL, NULL, "Versions and counts for a bug report (no paths, prompts, settings values or accounts)", "", false, c_diagnostics_export },
     { "coord.start", NULL, NULL, "Coordinate a goal: steps (default implement, test, review) run by workers once their dependencies are accepted with evidence", "goal:s*,cwd:s*,agent:s,steps:a", true, c_coord_start },
     { "coord.status", NULL, NULL, "Advance a coordinator; steps, escalated decisions and, once settled, one final summary with evidence and unresolved items", "coordinator_id:s*", true, c_coord_status },
     { "review.comment", NULL, NULL, "Draft a review comment on a session file: line or range, optional suggestion (kept locally; never posted to a forge)", "session_id:s*,path:s*,line:i*,end_line:i,body:s*,suggestion:s", true, c_review_comment },

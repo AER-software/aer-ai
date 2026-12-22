@@ -137,6 +137,7 @@ int cmd_open_session(aa_host *h, const aa_caller *c, const aj *a, char sid[48], 
     char model[128] = ""; /* F018: alias -> id; removed/disabled refused; project default; "" = provider default */
     if (!terminal) { const char *rq = sarg(a, "model_id") && sarg(a, "model_id")[0] != '@' ? sarg(a, "model_id") : sarg(a, "model");
         int mr = cmd_model_resolve(h, p->id, rq, repo.is_git ? repo.root : real, model, sizeof model, err); if (mr) return mr; }
+    if (sarg(a, "account")) { if (terminal) FAIL(E_INVALID, "a terminal has no agent account"); int ar = cmd_account_check(h, p->id, sarg(a, "account"), err); if (ar) return ar; } /* F030 */
     char endp[300] = ""; /* F033: the endpoint that will receive this session's data */
     if (sarg(a, "provider_id")) { if (terminal) FAIL(E_INVALID, "a terminal has no provider"); int pr = cmd_provider_check(h, p->id, sarg(a, "provider_id"), endp, sizeof endp, err); if (pr) return pr; }
     aa_host_new_id(h, "s", sid);
@@ -172,6 +173,7 @@ int cmd_open_session(aa_host *h, const aa_caller *c, const aj *a, char sid[48], 
     if (deny[0]) aj_set_str(s, "deny_tools", deny);
     if (model[0]) { aj_set_str(s, "model", model); cmd_model_used(h, p->id, model); }
     if (endp[0]) { aj_set_str(s, "provider", sarg(a, "provider_id")); aj_set_str(s, "endpoint", endp); }
+    if (sarg(a, "account")) aj_set_str(s, "account", sarg(a, "account"));
     if (sarg(a, "model")) aj_set_str(s, "model", sarg(a, "model"));
     if (sarg(a, "effort")) aj_set_str(s, "effort", sarg(a, "effort"));
     aj_set_str(s, "mode", aa_mode_name((aa_mode)mode));

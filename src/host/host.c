@@ -738,6 +738,12 @@ static int spawn_run(aa_host *h, const char *sid, int job) {
 void cmd_agent_config_hash(const char *dir, char out[65]); /* api/cmd_instr.c */
 int cmd_provider_env(aa_host *h, const char *agent, const char *id, aa_strv *env, char *ep, size_t epn, aa_buf *err); /* api/providers.c */
 extern const char *const cmd_provider_vars[];
+int cmd_account_env(aa_host *h, const char *agent, const char *name, aa_strv *env, aa_buf *err); /* api/accounts.c */
+/* an inherited variable that one of ours replaces */
+static bool replaced_var(const char *kv, const aa_strv *pe) {
+    for (size_t i = 0; i < pe->n; i++) { const char *eq = strchr(pe->v[i], '='); size_t L = eq ? (size_t)(eq - pe->v[i]) : 0; if (L && !strncmp(kv, pe->v[i], L) && kv[L] == '=') return true; }
+    return false;
+}
 static bool provider_var(const char *kv) {
     for (int i = 0; cmd_provider_vars[i]; i++) { size_t L = strlen(cmd_provider_vars[i]); if (!strncmp(kv, cmd_provider_vars[i], L) && kv[L] == '=') return true; }
     return false;
@@ -790,6 +796,15 @@ static int spawn_agent(aa_host *h, const char *sid, int job, aj *s, const aa_pro
         }
         aa_buf_free(&pe);
     }
+    if (*aj_str(s, "account", "")) { /* F030: the session's own account folder */
+        aa_buf pe = {0};
+        if (cmd_account_env(h, p->id, aj_str(s, "account", ""), &penv, &pe)) {
+            aj *ev = aj_new(AJ_OBJ); aj_set_str(ev, "k", "refused"); aj_set_str(ev, "t", aa_buf_cstr(&pe)); aa_buf_free(&pe);
+            aa_host_event(h, sid, ev); aa_host_transition(h, sid, AA_EV_SPAWN_FAILED); aa_sched_finish(h->sched, job, false);
+            aa_strv_free(&penv); aj_free(s); return -1;
+        }
+        aa_buf_free(&pe);
+    }
     aa_strv argv = {0}; const char *why;
     if (aa_build_argv(p, pr.path, &stt, &argv, &why)) { aa_strv_free(&penv);
         aj *ev = aj_new(AJ_OBJ); aj_set_str(ev, "k", "refused"); aj_set_str(ev, "t", why);
@@ -813,7 +828,7 @@ static int spawn_agent(aa_host *h, const char *sid, int job, aj *s, const aa_pro
     size_t ne2 = 0; for (char **x = environ; *x; x++) ne2++;
     const char **env = calloc(ne2 + penv.n + 5, sizeof *env);
     size_t k = 0;
-    for (char **x = environ; *x; x++) if (strncmp(*x, "AER_AI_", 7) && !(penv.n && provider_var(*x))) env[k++] = *x; /* a provider's own variables replace inherited ones */
+    for (char **x = environ; *x; x++) if (strncmp(*x, "AER_AI_", 7) && !(*aj_str(s, "provider", "") && provider_var(*x)) && !replaced_var(*x, &penv)) env[k++] = *x; /* a provider's own variables replace inherited ones */
     for (size_t i = 0; i < penv.n; i++) env[k++] = penv.v[i];
     env[k++] = e1; env[k++] = e2; env[k++] = e3; env[k] = NULL;
     aa_spawn_opts so = { .argv = (const char *const *)argv.v, .env = env, .cwd = cwd, .pty = p->proto == AP_PTY, .rows = 40, .cols = 120 };

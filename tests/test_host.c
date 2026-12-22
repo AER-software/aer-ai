@@ -563,6 +563,37 @@ int main(void) {
         r = call(&CLI, "hosts.details", qq); CHECK_STR(errcode(r), "not_found"); aj_free(r);
         unsetenv("AER_AI_SSH_KEYSCAN");
     }
+    { /* F030 accounts: two parallel sessions keep their own sign-in folders; switching needs a stop; diagnostics leak nothing */
+        char qq[1200], S1[48], S2[48], wd[900], hd2[900];
+        aj *r = call(&CLI, "accounts.add", "{\"agent\":\"gemini\",\"name\":\"work\"}"); CHECK_STR(errcode(r), "invalid_argument"); aj_free(r);
+        { aa_caller mob = { "mobile", "phone", NULL, "local-user", "" }; r = call(&mob, "accounts.add", "{\"agent\":\"fixture\",\"name\":\"work\"}"); CHECK_STR(errcode(r), "permission_denied"); aj_free(r);
+          r = call(&mob, "accounts.list", "{}"); CHECK_STR(errcode(r), "permission_denied"); aj_free(r); }
+        r = call(&CLI, "accounts.add", "{\"agent\":\"fixture\",\"name\":\"work\"}"); CHECK(ok(r) && !strcmp(aj_str(aj_get(r, "login"), "variable", ""), "CLAUDE_CONFIG_DIR")); snprintf(wd, sizeof wd, "%s", aj_str(aj_get(r, "login"), "folder", "")); aj_free(r);
+        r = call(&CLI, "accounts.add", "{\"agent\":\"fixture\",\"name\":\"home\"}"); CHECK(ok(r)); snprintf(hd2, sizeof hd2, "%s", aj_str(aj_get(r, "login"), "folder", "")); aj_free(r);
+        r = call(&CLI, "accounts.add", "{\"agent\":\"fixture\",\"name\":\"home\"}"); CHECK_STR(errcode(r), "conflict"); aj_free(r);
+        snprintf(qq, sizeof qq, "{\"cwd\":\"%s\",\"agent\":\"fixture\",\"worktree\":false,\"prompt\":\"x\",\"account\":\"nope\"}", proj); r = call(&CLI, "session.open", qq); CHECK_STR(errcode(r), "not_found"); aj_free(r);
+        setenv("CLAUDE_CONFIG_DIR", "/elsewhere", 1);
+        snprintf(qq, sizeof qq, "{\"cwd\":\"%s\",\"agent\":\"fixture\",\"worktree\":false,\"prompt\":\"x\",\"account\":\"work\",\"fixture_scenario\":\"env\"}", proj); open_sess(qq, S1);
+        snprintf(qq, sizeof qq, "{\"session_id\":\"%s\",\"account\":\"home\"}", S1); r = call(&CLI, "session.set_account", qq); CHECK_STR(errcode(r), "conflict"); aj_free(r); /* running: needs a stop */
+        snprintf(qq, sizeof qq, "{\"cwd\":\"%s\",\"agent\":\"fixture\",\"worktree\":false,\"prompt\":\"x\",\"account\":\"home\",\"fixture_scenario\":\"env\"}", proj); open_sess(qq, S2);
+        CHECK(pump_until(S1, "succeeded") && pump_until(S2, "succeeded"));
+        { char want[1000]; snprintf(want, sizeof want, "CLAUDE_CONFIG_DIR=%s ", wd); CHECK(transcript_has(S1, want) && !transcript_has(S1, "/elsewhere"));
+          snprintf(want, sizeof want, "CLAUDE_CONFIG_DIR=%s ", hd2); CHECK(transcript_has(S2, want)); }
+        unsetenv("CLAUDE_CONFIG_DIR");
+        r = call(&CLI, "accounts.list", "{}"); CHECK(ok(r) && aj_get(r, "accounts")->len == 2); aj_free(r);
+        snprintf(qq, sizeof qq, "{\"session_id\":\"%s\",\"account\":\"home\"}", S1); r = call(&CLI, "session.set_account", qq); CHECK(ok(r) && strstr(aj_str(r, "restart", ""), "new conversation")); aj_free(r);
+        snprintf(qq, sizeof qq, "{\"session_id\":\"%s\",\"prompt\":\"again\"}", S1); r = call(&CLI, "session.send", qq); CHECK(ok(r)); aj_free(r);
+        CHECK(pump_until(S1, "succeeded"));
+        { char want[1000]; snprintf(want, sizeof want, "CLAUDE_CONFIG_DIR=%s ", hd2); CHECK(transcript_has(S1, want)); }
+        r = call(&CLI, "accounts.login", "{\"agent\":\"fixture\",\"name\":\"work\"}"); CHECK(ok(r) && strstr(aj_str(r, "signed_in", ""), "unknown")); aj_free(r);
+        r = call(&CLI, "diagnostics.export", "{}"); CHECK(ok(r));
+        { char *dump = aj_dump(r); CHECK(!strstr(dump, "accounts/") && !strstr(dump, "\"work\"") && !strstr(dump, "\"home\"") && !strstr(dump, root) && strstr(dump, "\"sessions\":")); free(dump); } aj_free(r);
+        r = call(&CLI, "accounts.remove", "{\"agent\":\"fixture\",\"name\":\"work\"}"); CHECK(ok(r)); aj_free(r);
+        { struct stat ast; CHECK(stat(wd, &ast) != 0); }
+        r = call(&CLI, "accounts.remove", "{\"agent\":\"fixture\",\"name\":\"home\"}"); CHECK(ok(r)); aj_free(r);
+        snprintf(qq, sizeof qq, "{\"session_id\":\"%s\",\"prompt\":\"after removal\"}", S2); r = call(&CLI, "session.send", qq); aj_free(r);
+        pump_until(S2, "failed"); CHECK(transcript_has(S2, "account home for fixture was removed"));
+    }
     { /* F088 skills: pinned installs; unsafe bundles refused; wider permissions need a yes; rollback; removal revokes tools */
         char kd[700], c2[2400], qq[1200], C1[64] = "", C2[64] = "";
         snprintf(kd, sizeof kd, "%s/cat88", root);
@@ -581,8 +612,9 @@ int main(void) {
         r = call(&CLI, "skills.install", "{\"catalog\":\"team\",\"skill\":\"lint\",\"commit\":\"0123456789012345678901234567890123456789\"}"); CHECK_STR(errcode(r), "not_found"); aj_free(r);
         snprintf(qq, sizeof qq, "{\"catalog\":\"team\",\"skill\":\"evil\",\"commit\":\"%s\"}", C1); r = call(&CLI, "skills.install", qq); CHECK_STR(errcode(r), "permission_denied"); CHECK(strstr(aj_str(aj_get(r, "error"), "message", ""), "executable")); aj_free(r);
         snprintf(qq, sizeof qq, "{\"catalog\":\"team\",\"skill\":\"link\",\"commit\":\"%s\"}", C1); r = call(&CLI, "skills.install", qq); CHECK_STR(errcode(r), "permission_denied"); CHECK(strstr(aj_str(aj_get(r, "error"), "message", ""), "symlink")); aj_free(r);
-        snprintf(qq, sizeof qq, "{\"catalog\":\"team\",\"skill\":\"lint\",\"commit\":\"%s\"}", C1); r = call(&CLI, "skills.install", qq); CHECK(ok(r) && !strcmp(aj_str(r, "version", ""), "1.0")); aj_free(r);
-        { char sf8[900]; snprintf(sf8, sizeof sf8, "%s/skills/user/lint/%.12s/SKILL.md", aa_host_dir(H), C1); struct stat kst; CHECK(stat(sf8, &kst) == 0 && (kst.st_mode & 0111) == 0); }
+        snprintf(qq, sizeof qq, "{\"catalog\":\"team\",\"skill\":\"lint\",\"commit\":\"%s\"}", C1); r = call(&CLI, "skills.install", qq); CHECK_STR(errcode(r), "permission_denied"); CHECK(strstr(aj_str(aj_get(r, "error"), "message", ""), "Read")); aj_free(r);
+        snprintf(qq, sizeof qq, "{\"catalog\":\"team\",\"skill\":\"lint\",\"commit\":\"%s\",\"accept_permissions\":[\"Read\"]}", C1); r = call(&CLI, "skills.install", qq); CHECK(ok(r) && !strcmp(aj_str(r, "version", ""), "1.0")); aj_free(r);
+        { char sf8[900]; snprintf(sf8, sizeof sf8, "%s/skills/user/lint/%s/SKILL.md", aa_host_dir(H), C1); struct stat kst; CHECK(stat(sf8, &kst) == 0 && (kst.st_mode & 0111) == 0); }
         r = call(&CLI, "skills.list", "{}"); CHECK(ok(r) && aj_get(r, "granted_tools")->len == 1); aj_free(r);
         snprintf(qq, sizeof qq, "{\"skill\":\"lint\",\"commit\":\"%s\"}", C2); r = call(&CLI, "skills.update", qq); CHECK_STR(errcode(r), "permission_denied"); CHECK(strstr(aj_str(aj_get(r, "error"), "message", ""), "Bash(npm test)")); aj_free(r);
         snprintf(qq, sizeof qq, "{\"skill\":\"lint\",\"commit\":\"%s\",\"accept_permissions\":[\"Bash(npm test)\"]}", C2); r = call(&CLI, "skills.update", qq); CHECK(ok(r) && !strcmp(aj_str(r, "version", ""), "2.0")); aj_free(r);
@@ -594,6 +626,7 @@ int main(void) {
         r = call(&CLI, "skills.set_enabled", "{\"skill\":\"lint\",\"enabled\":true}"); aj_free(r);
         r = call(&CLI, "skills.remove", "{\"skill\":\"lint\"}"); CHECK(ok(r)); aj_free(r);
         r = call(&CLI, "skills.list", "{}"); CHECK(ok(r) && aj_get(r, "skills")->len == 0 && aj_get(r, "granted_tools")->len == 0); aj_free(r);
+        snprintf(qq, sizeof qq, "{\"catalog\":\"team\",\"skill\":\"lint\",\"commit\":\"%s\"}", C2); r = call(&CLI, "skills.install", qq); CHECK_STR(errcode(r), "permission_denied"); aj_free(r); /* reinstall after removal asks again */
     }
     { /* F041 coordinator: implement, test, review with evidence; escalations; an untested result is rejected */
         char cd[700], c2[900], qq[3000];
