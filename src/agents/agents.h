@@ -58,6 +58,8 @@ typedef struct {
     const char *fixture_scenario; /* fixture only */
     const char *const *fixture_extra; /* extra argv for fixture */
     const char *mcp_config;    /* path to MCP config for the approval bridge (claude) */
+    bool project_config;       /* F029: the person trusted this project's agent config (hooks, MCP servers, settings) */
+    const char *deny_tools;    /* F029: comma list of tools this session may not use (claude) */
 } aa_start;
 
 typedef struct { char **v; size_t n, cap; } aa_strv;

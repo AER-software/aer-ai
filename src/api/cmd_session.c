@@ -113,6 +113,16 @@ int cmd_open_session(aa_host *h, const aa_caller *c, const aj *a, char sid[48], 
     if (mode < 0) FAIL(E_INVALID, "mode must be plan, ask, auto or full");
     if (ps) { int pm = aa_mode_parse(aj_str(ps, "mode", "ask")); if (pm >= 0 && mode > pm) mode = pm; } /* child scope <= parent scope */
     if (mode > cmd_caller_mode_cap(h, c)) mode = cmd_caller_mode_cap(h, c); /* nor wider than the agent asking */
+    char deny[2200] = ""; /* F029 per-session tool selection, checked before anything is created */
+    if (aj_get(a, "deny_tools")) {
+        const aj *dt = aj_get(a, "deny_tools"); size_t k = 0; bool bad = dt->t != AJ_ARR || dt->len > 32;
+        for (const aj *x = bad ? NULL : dt->child; x && !bad; x = x->next) {
+            if (x->t != AJ_STR || !*x->s || strlen(x->s) > 64) { bad = true; break; }
+            for (const char *q = x->s; *q; q++) if (!(isalnum((unsigned char)*q) || strchr("_*():-", *q))) bad = true;
+            k += (size_t)snprintf(deny + k, sizeof deny - k, "%s%s", k ? "," : "", x->s);
+        }
+        if (bad) FAIL(E_INVALID, "deny_tools: up to 32 tool names (letters, digits, _ * ( ) : -)");
+    }
     aa_host_new_id(h, "s", sid);
     aj *s = aj_new(AJ_OBJ);
     aa_repo repo; aa_git_inspect(real, &repo);
@@ -144,6 +154,7 @@ int cmd_open_session(aa_host *h, const aa_caller *c, const aj *a, char sid[48], 
     } else if (repo.is_git) { aj_set_str(s, "branch", repo.branch); aj_set_str(s, "repo_root", repo.root); }
     aj_set_str(s, "kind", terminal ? "terminal" : kind);
     aj_set_str(s, "agent", terminal ? "shell" : p->id);
+    if (deny[0]) aj_set_str(s, "deny_tools", deny);
     if (sarg(a, "model_id") && sarg(a, "model_id")[0] != '@') aj_set_str(s, "model", sarg(a, "model_id"));
     if (sarg(a, "model")) aj_set_str(s, "model", sarg(a, "model"));
     if (sarg(a, "effort")) aj_set_str(s, "effort", sarg(a, "effort"));

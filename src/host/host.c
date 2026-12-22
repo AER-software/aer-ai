@@ -614,6 +614,11 @@ static int spawn_agent(aa_host *h, const char *sid, int job, aj *s, const aa_pro
                      .mode = (aa_mode)(aa_mode_parse(aj_str(s, "mode", "ask")) < 0 ? AM_ASK : aa_mode_parse(aj_str(s, "mode", "ask"))),
                      .resume_id = aj_bool(s, "resume_native", false) ? aj_str(s, "native_id", NULL) : NULL,
                      .fixture_scenario = aj_str(s, "fixture_scenario", "echo") };
+    { /* F029: project agent config only when a person trusted that project */
+        aa_coll *ps = aa_host_coll(h, AC_COLL_PROJECTS); const char *proot = aj_str(s, "repo_root", aj_str(s, "project", ""));
+        for (size_t i = 0; i < ps->n; i++) if (!strcmp(aj_str(ps->o[i].v, "path", ""), proot) && aj_bool(ps->o[i].v, "agent_config_trusted", false)) stt.project_config = true;
+        stt.deny_tools = aj_str(s, "deny_tools", NULL);
+    }
     const char *extra[32]; size_t ne = 0;
     for (const aj *x = aj_get(s, "fixture_args") ? aj_get(s, "fixture_args")->child : NULL; x && ne < 31; x = x->next) extra[ne++] = x->s;
     extra[ne] = NULL; stt.fixture_extra = extra;

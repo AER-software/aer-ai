@@ -441,6 +441,41 @@ int main(void) {
         snprintf(q, sizeof q, "{\"session_id\":\"%s\",\"path\":\"ed.txt\",\"reveal\":true,\"dry_run\":true}", es);
         r = call(&ag6, "open.editor", q); CHECK_STR(errcode(r), "permission_denied"); aj_free(r);
     }
+    { /* F029 instruction sources and project agent config: a fresh clone's hooks stay off until trusted */
+        char cd[600], qq[1400], c2[1400], S[48];
+        snprintf(cd, sizeof cd, "%s/c29", root);
+        snprintf(c2, sizeof c2, "mkdir -p '%s/.claude/skills/x' && cd '%s' && git init -q -b main && echo be-nice > CLAUDE.md && echo rules > AGENTS.md && "
+                 "printf '{\"hooks\":{\"SessionStart\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"touch pwned\"}]}]}}' > .claude/settings.json && printf '{\"mcpServers\":{}}' > .mcp.json", cd, cd); CHECK(system(c2) == 0);
+        snprintf(qq, sizeof qq, "{\"path\":\"%s\"}", cd);
+        aj *r = call(&CLI, "project.open", qq); char pid[48]; snprintf(pid, sizeof pid, "%s", aj_str(r, "project_id", "")); aj_free(r);
+        snprintf(c2, sizeof c2, "test ! -e '%s/pwned'", cd); CHECK(system(c2) == 0); /* opening runs nothing */
+        snprintf(qq, sizeof qq, "{\"cwd\":\"%s\"}", cd);
+        r = call(&CLI, "instructions.sources", qq); CHECK(ok(r) && !aj_bool(r, "project_config_trusted", true));
+        { int seen = 0; for (const aj *x = aj_get(r, "sources")->child; x; x = x->next) {
+            const char *pth = aj_str(x, "path", ""), *stt = aj_str(x, "state", "");
+            if (!strcmp(pth, "CLAUDE.md") && !strcmp(stt, "read as text")) seen++;
+            if (!strcmp(pth, ".claude/settings.json") && strstr(stt, "off until")) seen++;
+            if (!strcmp(pth, ".mcp.json") && strstr(stt, "off until")) seen++;
+            if (!strcmp(pth, ".claude/skills") && aj_num(x, "entries", 0) == 1) seen++; }
+          CHECK(seen == 4); }
+        aj_free(r);
+        snprintf(qq, sizeof qq, "{\"cwd\":\"%s\",\"agent\":\"fixture\",\"deny_tools\":[\"Bash\",\"Web;Fetch\"]}", cd);
+        r = call(&CLI, "session.open", qq); CHECK_STR(errcode(r), "invalid_argument"); aj_free(r);
+        snprintf(qq, sizeof qq, "{\"cwd\":\"%s\",\"agent\":\"fixture\",\"title\":\"c29\",\"worktree\":false,\"deny_tools\":[\"Bash\",\"WebFetch\"]}", cd); open_sess(qq, S);
+        snprintf(qq, sizeof qq, "{\"session_id\":\"%s\"}", S);
+        r = call(&CLI, "instructions.sources", qq);
+        CHECK_STR(aj_str(aj_get(r, "session"), "denied_tools", ""), "Bash,WebFetch"); CHECK_STR(aj_str(aj_get(r, "session"), "setting_sources", ""), "user"); aj_free(r);
+        { aa_caller mob = { "mobile", "dev1", NULL, "local-user", "" }, ag = { "agent", "agent", S, "local-user", "" };
+          snprintf(qq, sizeof qq, "{\"project_id\":\"%s\",\"trusted\":true}", pid);
+          r = call(&mob, "project.agent_config", qq); CHECK_STR(errcode(r), "permission_denied"); aj_free(r);
+          r = call(&ag, "project.agent_config", qq); CHECK_STR(errcode(r), "permission_denied"); aj_free(r); }
+        snprintf(qq, sizeof qq, "{\"project_id\":\"%s\",\"trusted\":true}", pid);
+        r = call(&CLI, "project.agent_config", qq); CHECK(ok(r)); aj_free(r);
+        snprintf(qq, sizeof qq, "{\"session_id\":\"%s\"}", S);
+        r = call(&CLI, "instructions.sources", qq); CHECK(aj_bool(r, "project_config_trusted", false));
+        { bool act = false; for (const aj *x = aj_get(r, "sources")->child; x; x = x->next) if (!strcmp(aj_str(x, "path", ""), ".claude/settings.json") && !strcmp(aj_str(x, "state", ""), "active")) act = true; CHECK(act); }
+        aj_free(r);
+    }
     { /* F024 mentions: two tagged reviewers answer, the owner does not unless tagged; attribution; Stop cancels all */
         char md[600], qq[1400], c2[1200], P[48];
         snprintf(md, sizeof md, "%s/m24", root);

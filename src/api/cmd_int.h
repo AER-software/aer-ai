@@ -39,6 +39,7 @@ int cmd_wt_carry(const char *root, const char *dest, aa_buf *err);
  CMD(c_open_editor); CMD(c_draft_set); CMD(c_draft_get);
 void cmd_triggers_tick(aa_host *h, int64_t now);
 bool cmd_triggers_active(aa_host *h);
+CMD(c_instructions_sources); CMD(c_project_agent_config);
 CMD(c_root_lease); CMD(c_root_status); CMD(c_root_release);
 CMD(c_session_fork); CMD(c_session_ask); CMD(c_session_edit); CMD(c_session_retry);
 CMD(c_settings_get); CMD(c_settings_set); CMD(c_settings_revert);

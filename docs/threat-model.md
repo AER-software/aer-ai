@@ -86,3 +86,10 @@ MCP clients; event sources (HMAC-signed webhooks); scheduled and routed runs.
   as other git changes (people only, refused while an agent works in the repository, repository
   config allowlist). It never discards work: a dirty root is refused or stashed into a recorded stash
   applied by hash on release, and release refuses while tracked files differ, keeping the lease.
+- **Repository agent config (F029).** A cloned repository can carry `.claude/settings.json` hooks and
+  `.mcp.json` servers that run programs when an agent starts. aer starts Claude with
+  `--setting-sources user --strict-mcp-config` (its own approval bridge still comes in through
+  `--mcp-config`) until a person at the host trusts that project with project.agent_config.
+  Instruction files (CLAUDE.md, AGENTS.md ...) are text and always read. Residual: other agents'
+  project config (e.g. Codex `.codex/config.toml`) follows that agent's own trust rules; the
+  `--setting-sources` flag was checked in the installed Claude CLI's help, not against a live run.

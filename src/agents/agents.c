@@ -160,6 +160,11 @@ int aa_build_argv(const aa_profile *p, const char *exe, const aa_start *st, aa_s
         aa_strv_push(a, "--verbose");
         if (st->model) { aa_strv_push(a, "--model"); aa_strv_push(a, st->model); }
         if (st->resume_id) { aa_strv_push(a, "--resume"); aa_strv_push(a, st->resume_id); }
+        if (!st->project_config) { /* F029: a fresh clone's .claude/settings.json hooks and .mcp.json servers stay off until trusted */
+            aa_strv_push(a, "--setting-sources"); aa_strv_push(a, "user");
+            aa_strv_push(a, "--strict-mcp-config");
+        }
+        if (st->deny_tools && *st->deny_tools) { aa_strv_push(a, "--disallowedTools"); aa_strv_push(a, st->deny_tools); }
         aa_strv_push(a, "--permission-mode");
         switch (st->mode) {
         case AM_PLAN: aa_strv_push(a, "plan"); break;

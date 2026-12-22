@@ -3,7 +3,7 @@
  * The same spec validates input on every surface and is emitted as JSON Schema for MCP. */
 #include "cmd_int.h"
 
-#define SESS_OPEN "kind:s=chat|claude|codex|gemini|agy|pi|opencode|cursor|amp|terminal|shell|browser|note|workspace,url:s,note_id:s,model_id:s,model:s,effort:s,agent:s,mode:s=plan|ask|auto|full,cwd:s,project:s,group_idx:i,title:s,prompt:s,parent_session_id:s,worktree:b,isolate:b,branch:s,base:s,copy:a,include_untracked:b,include_secrets:b,include_deps:b,carry_changes:b,split:s=none|left|right|bottom,host:s,result_schema:o,fixture_scenario:s,fixture_args:a,exe:s"
+#define SESS_OPEN "kind:s=chat|claude|codex|gemini|agy|pi|opencode|cursor|amp|terminal|shell|browser|note|workspace,url:s,note_id:s,model_id:s,model:s,effort:s,agent:s,mode:s=plan|ask|auto|full,cwd:s,project:s,group_idx:i,title:s,prompt:s,parent_session_id:s,worktree:b,isolate:b,branch:s,base:s,copy:a,include_untracked:b,include_secrets:b,include_deps:b,carry_changes:b,deny_tools:a,split:s=none|left|right|bottom,host:s,result_schema:o,fixture_scenario:s,fixture_args:a,exe:s"
 
 static const aa_cmd T[] = {
     { "version", NULL, NULL, "Version and API level", "", false, c_version },
@@ -14,6 +14,8 @@ static const aa_cmd T[] = {
     { "doctor", NULL, NULL, "Check setup: state, git, agents with a distinct fix for each problem", "", false, c_doctor },
     { "agents.list", NULL, "agents.list", "Agent profiles with capabilities", "probe:b,include_catalog:b", false, c_agents_list },
     { "agents.create", NULL, "agents.create", "Register a custom agent executable", "name:s*,command:s*,protocol:s=pty|acp|fixture-ndjson,args:a", true, c_agents_create },
+    { "instructions.sources", NULL, NULL, "Instruction files, hooks, MCP servers and skills an agent would read here, whether each is on, and the session's settings sources and denied tools", "session_id:s,cwd:s", false, c_instructions_sources },
+    { "project.agent_config", NULL, NULL, "Trust (or stop trusting) a project's own agent hooks, MCP servers and settings; until then they stay off (person at the host)", "project_id:s*,trusted:b*", true, c_project_agent_config },
     { "root.lease", NULL, NULL, "Root test mode: put the repository's main folder on this session's commit under an exclusive lease (people; refused when dirty unless stash, or when an agent works in the repository)", "session_id:s*,stash:b", true, c_root_lease },
     { "root.status", NULL, NULL, "Whether the repository's root is leased, by whom, and what will be restored", "session_id:s*", false, c_root_status },
     { "root.release", NULL, NULL, "End root test mode: switch the root back to its previous branch and restore stashed files (also after an interruption)", "session_id:s*", true, c_root_release },

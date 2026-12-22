@@ -2,6 +2,7 @@
 #include "t.h"
 #include "core/json.h"
 #include "core/yaml_min.h"
+#include "agents/agents.h"
 #include "core/fsm.h"
 #include "store/journal.h"
 #include "sched/sched.h"
@@ -312,6 +313,21 @@ static void t_shown_request(void) {
     aj_free(d); aa_buf_free(&b);
 }
 
+static bool argv_has(const aa_strv *v, const char *x, const char *next) {
+    for (size_t i = 0; i < v->n; i++) if (!strcmp(v->v[i], x) && (!next || (i + 1 < v->n && !strcmp(v->v[i + 1], next)))) return true;
+    return false;
+}
+static void t_claude_argv(void) { /* F029: project hooks/MCP off unless trusted; per-session denied tools */
+    const aa_profile *p = aa_profile_find("claude"); CHECK(p != NULL); if (!p) return;
+    aa_start st = { .task = "x", .mode = AM_PLAN }; aa_strv v = {0}; const char *why = NULL;
+    CHECK(aa_build_argv(p, "/usr/bin/claude", &st, &v, &why) == 0);
+    CHECK(argv_has(&v, "--setting-sources", "user") && argv_has(&v, "--strict-mcp-config", NULL) && !argv_has(&v, "--disallowedTools", NULL));
+    aa_strv_free(&v); v = (aa_strv){0};
+    st.project_config = true; st.deny_tools = "Bash,WebFetch";
+    CHECK(aa_build_argv(p, "/usr/bin/claude", &st, &v, &why) == 0);
+    CHECK(!argv_has(&v, "--setting-sources", NULL) && !argv_has(&v, "--strict-mcp-config", NULL) && argv_has(&v, "--disallowedTools", "Bash,WebFetch"));
+    aa_strv_free(&v);
+}
 static aj *yp(const char *s, char *err) { return aa_yaml_parse(s, strlen(s), err, 200); }
 static void t_yaml(void) {
     char err[200];
@@ -339,6 +355,6 @@ static void t_yaml(void) {
 }
 
 int main(void) {
-    t_yaml(); t_json(); t_fsm(); t_journal(); t_sched(); t_cron(); t_tz(); t_decision(); t_shown_request();
+    t_yaml(); t_claude_argv(); t_json(); t_fsm(); t_journal(); t_sched(); t_cron(); t_tz(); t_decision(); t_shown_request();
     return T_DONE();
 }
