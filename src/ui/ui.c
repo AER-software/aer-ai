@@ -36,7 +36,7 @@ typedef struct {
 } dec_t;
 
 enum { V_WORK, V_INBOX, V_NEW, V_PAIR, V_CANVAS };
-enum { H_WM = 100, H_TAB = 1, H_SESSION, H_ALLOW, H_DENY, H_CHOICE, H_NEW, H_SEND, H_PROJECT, H_AGENT, H_MODE, H_BACK, H_STOP, H_INPUT, H_CHANGES, H_FSTAGE, H_FUNSTAGE, H_REVIEW, H_COMMIT, H_PALBG, H_PALBOX, H_PALROW, H_TILE, H_PANE, H_BULK };
+enum { H_WM = 100, H_TAB = 1, H_SESSION, H_ALLOW, H_DENY, H_CHOICE, H_NEW, H_SEND, H_PROJECT, H_AGENT, H_MODE, H_BACK, H_STOP, H_INPUT, H_CHANGES, H_FSTAGE, H_FUNSTAGE, H_REVIEW, H_COMMIT, H_PALBG, H_PALBOX, H_PALROW, H_TILE, H_PANE, H_BULK, H_FOPEN, H_HSTAGE };
 typedef struct { double x, y, w, h; int kind, idx; char ref[48]; int rev; } hit_t; /* ref/rev: the object drawn */
 
 #define MAXS 512
@@ -73,6 +73,8 @@ struct aa_ui {
     int npn, lfocus; struct { int id, x, y, w, h; char kind[16], ref[200]; } pn[16];
     /* F005 multi-select and F004 drag reorder in the session list */
     char mids[64][48]; int nm; int pmods; int drag_from, drag_to; double down_y, drag_y; bool dragging;
+    /* F060 one file's unstaged hunks, open in the Changes panel */
+    char hk_path[256]; int nhk; bool hk_more; struct { char id[80]; char *text; } hk[32];
     double W, H;
 };
 
@@ -150,6 +152,8 @@ static void sync_draft(aa_ui *u) {
     memcpy(u->input, t, n); u->input[n] = 0; u->in_len = u->caret = n;
     aj_free(r);
 }
+static void hunks_clear(aa_ui *u);
+static void hunks_load(aa_ui *u);
 void aa_ui_refresh(aa_ui *u) {
     u->stale = true;
     if (u->view == V_PAIR) return;
@@ -239,6 +243,7 @@ void aa_ui_refresh(aa_ui *u) {
         }
         aj_free(r);
     }
+    if (u->changes && u->hk_path[0]) hunks_load(u); else hunks_clear(u);
     if (u->view == V_NEW && !u->nproj) {
         aj *p = call(u, "projects.list", "{}", false);
         for (aj *x = p && aj_get(p, "projects") ? aj_get(p, "projects")->child : NULL; x && u->nproj < 32; x = x->next) cpy(u->projects[u->nproj++], 512, aj_str(x, "path", ""));
@@ -279,7 +284,7 @@ aa_ui *aa_ui_new(const char *state_dir, bool dark, bool compact, bool touch) {
     aa_ui_refresh(u);
     return u;
 }
-void aa_ui_free(aa_ui *u) { if (!u) return; if (u->connected && u->view != V_PAIR) draft_save(u); aj_free(u->events); free(u->pv_diff); aer_ai_disconnect(u->cl); memset(u->token, 0, sizeof u->token); free(u); }
+void aa_ui_free(aa_ui *u) { if (!u) return; hunks_clear(u); if (u->connected && u->view != V_PAIR) draft_save(u); aj_free(u->events); free(u->pv_diff); aer_ai_disconnect(u->cl); memset(u->token, 0, sizeof u->token); free(u); }
 bool aa_ui_connected(const aa_ui *u) { return u->connected; }
 const char *aa_ui_status(const aa_ui *u) { return u->status; }
 void aa_ui_set_dark(aa_ui *u, bool dark) { u->dark = dark; aa_theme_init(&u->th, dark); }
@@ -569,12 +574,43 @@ static void changes_panel(aa_ui *u, aa_canvas *cv, double x, double y, double w,
     for (int i = 0; i < u->nfiles && yy < y + h; i++) {
         const char *mark = u->files[i].conflict ? "!" : u->files[i].untracked ? "?" : u->files[i].staged && u->files[i].unstaged ? "±" : u->files[i].staged ? "+" : "~";
         tx(cv, x, yy + cv->ascent + 4, mark, AA_FONT_MONO, u->files[i].conflict ? u->th.red : u->files[i].staged ? u->th.green : u->th.muted);
-        tx_fit(cv, x + 20, yy + cv->ascent + 4, w - 20 - uw - sw - 24, u->files[i].path, AA_FONT_MONO, u->th.text);
+        bool open = !strcmp(u->files[i].path, u->hk_path);
+        tx_fit(cv, x + 20, yy + cv->ascent + 4, w - 20 - uw - sw - 24, u->files[i].path, AA_FONT_MONO, open ? u->th.accent : u->th.text);
+        if (u->files[i].unstaged && !u->files[i].untracked) hit_ref(u, x, yy, w - uw - sw - 24, rh, H_FOPEN, i, "", 0); /* opens its hunks */
         if (u->files[i].unstaged || u->files[i].untracked) button(u, cv, x + w - uw - 8 - sw, yy, "Stage", false, H_FSTAGE, i);
         if (u->files[i].staged) button(u, cv, x + w - uw, yy, "Unstage", false, H_FUNSTAGE, i);
         yy += rh + 4;
+        for (int k = 0; open && k < u->nhk && yy < y + h; k++) { /* the diff, one line per row: + green, - red, @@ accent */
+            double hw = ms(cv, "Stage hunk", AA_FONT_UI) + 24;
+            button(u, cv, x + w - hw, yy, "Stage hunk", false, H_HSTAGE, k);
+            for (const char *l = u->hk[k].text; *l && yy < y + h;) {
+                const char *e = strchr(l, '\n'); size_t n = e ? (size_t)(e - l) : strlen(l);
+                char line[400]; snprintf(line, sizeof line, "%.*s", (int)(n < 399 ? n : 399), l);
+                aa_rgba c = line[0] == '+' ? u->th.green : line[0] == '-' ? u->th.red : line[0] == '@' ? u->th.accent : u->th.muted;
+                tx_fit(cv, x + 20, yy + cv->ascent, w - 40 - hw, line, AA_FONT_MONO, c);
+                yy += cv->line; l += n + (e ? 1 : 0);
+            }
+            yy += 8;
+        }
+        if (open && u->hk_more && yy < y + h) { tx(cv, x + 20, yy + cv->ascent, "More hunks than shown; stage the whole file or use git.", AA_FONT_UI, u->th.muted); yy += cv->line + 4; }
     }
     cv->unclip(cv->ctx);
+}
+static void hunks_clear(aa_ui *u) { for (int i = 0; i < u->nhk; i++) free(u->hk[i].text); u->nhk = 0; u->hk_more = false; }
+static void hunks_load(aa_ui *u) { /* the open file's unstaged hunks, ids from the host (each re-checked against the file when staged) */
+    hunks_clear(u);
+    if (!u->hk_path[0]) return;
+    aa_buf a = {0}; aa_buf_puts(&a, "{\"session_id\":"); jesc(&a, u->sel); aa_buf_puts(&a, ",\"path\":"); jesc(&a, u->hk_path); aa_buf_putc(&a, '}');
+    aj *r = call(u, "git.hunks", a.p, false); aa_buf_free(&a);
+    for (const aj *x = r && aj_get(r, "hunks") ? aj_get(r, "hunks")->child : NULL; x; x = x->next) {
+        if (u->nhk >= 32) { u->hk_more = true; break; }
+        cpy(u->hk[u->nhk].id, sizeof u->hk[0].id, aj_str(x, "hunk_id", ""));
+        const char *t = aj_str(x, "text", ""); size_t n = strlen(t) < 16384 ? strlen(t) + 1 : 16384;
+        u->hk[u->nhk].text = malloc(n); if (!u->hk[u->nhk].text) break;
+        cpy_clean(u->hk[u->nhk].text, n, t, true); u->nhk++;
+    }
+    if (r && aj_bool(r, "truncated", false)) u->hk_more = true;
+    aj_free(r);
 }
 static void git_file(aa_ui *u, const char *cmd, int i) {
     if (i < 0 || i >= u->nfiles) return;
@@ -1109,6 +1145,11 @@ static bool activate(aa_ui *u, const hit_t *t) {
     case H_WM: u->wm_action = t->idx; return true;
     case H_CHANGES: u->changes = !u->changes; review(u, false); aa_ui_refresh(u); return true;
     case H_FSTAGE: git_file(u, "git.stage", t->idx); return true;
+    case H_FOPEN: if (t->idx < u->nfiles) { if (!strcmp(u->hk_path, u->files[t->idx].path)) u->hk_path[0] = 0; else cpy(u->hk_path, sizeof u->hk_path, u->files[t->idx].path); hunks_load(u); } return true;
+    case H_HSTAGE: if (t->idx < u->nhk) {
+        aa_buf a = {0}; aa_buf_puts(&a, "{\"session_id\":"); jesc(&a, u->sel); aa_buf_puts(&a, ",\"path\":"); jesc(&a, u->hk_path); aa_buf_puts(&a, ",\"hunk_id\":"); jesc(&a, u->hk[t->idx].id); aa_buf_putc(&a, '}');
+        aj_free(call(u, "git.stage", a.p, true)); aa_buf_free(&a); aa_ui_refresh(u);
+    } return true;
     case H_FUNSTAGE: git_file(u, "git.unstage", t->idx); return true;
     case H_REVIEW: review(u, t->idx == 0); return true;
     case H_COMMIT: commit(u); return true;

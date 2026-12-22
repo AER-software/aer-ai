@@ -47,8 +47,12 @@ static const char *chrome_path(char *buf, size_t n) {
 }
 static void rm_tree(const char *d) { /* the isolated profile only: a folder aer made under its own state */
     if (!*d || !strstr(d, "/abrowser/tmp-")) return;
-    pid_t p; const char *av[] = { "/bin/rm", "-rf", d, NULL };
-    if (!posix_spawn(&p, "/bin/rm", NULL, NULL, (char *const *)av, environ)) waitpid(p, NULL, 0);
+    struct stat st;
+    for (int i = 0; i < 20 && !stat(d, &st); i++) { /* Chrome's helper processes may still write for a moment after it exits */
+        pid_t p; const char *av[] = { "/bin/rm", "-rf", d, NULL };
+        if (!posix_spawn(&p, "/bin/rm", NULL, NULL, (char *const *)av, environ)) waitpid(p, NULL, 0);
+        if (!stat(d, &st)) usleep(100000);
+    }
 }
 static void br_close(void) {
     if (B.pid > 0) { kill(B.pid, SIGTERM); for (int i = 0; i < 50 && waitpid(B.pid, NULL, WNOHANG) == 0; i++) usleep(20000); if (waitpid(B.pid, NULL, WNOHANG) == 0) { kill(B.pid, SIGKILL); waitpid(B.pid, NULL, 0); } }

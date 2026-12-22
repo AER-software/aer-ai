@@ -25,6 +25,7 @@ static void f_unclip(void *c) { (void)c; }
 static aa_canvas CV = { NULL, f_fill, f_stroke, f_seg, f_text, f_measure, f_clip, f_unclip, 13, 12, 18 };
 
 static void draw(aa_ui *u, double w, double h) { nR = 0; aa_ui_draw(u, &CV, w, h); }
+static double list_y(const char *title) { for (int i = 0; i < nR; i++) if (R[i].x < 260 && R[i].x > 30 && !strcmp(R[i].s, title)) return R[i].y - 4; return -1; } /* a row's place in the list as last drawn */
 static const rec *find(const char *prefix) { for (int i = nR - 1; i >= 0; i--) if (!strncmp(R[i].s, prefix, strlen(prefix))) return &R[i]; return NULL; }
 static bool click(aa_ui *u, const char *label) {
     const rec *r = find(label);
@@ -174,6 +175,20 @@ int main(void) {
         CHECK(strstr(aa_ui_status(u), "Committed") != NULL);
         snprintf(cmd, sizeof cmd, "cd '%s' && git log -1 --format=%%s | grep -qx 'ui commit' && test $(git show --name-only --format= HEAD | wc -l) -eq 1 && test -n \"$(git status --porcelain)\"", proj);
         CHECK(system(cmd) == 0); /* one file committed, the other left alone */
+        { /* F060 hunk level: open a file, its hunks show as a diff, stage just one */
+            snprintf(cmd, sizeof cmd, "cd '%s' && seq 1 30 > h.txt && git add h.txt && git -c user.email=t@t -c user.name=t commit -qm h && sed -i.bak -e 's/^2$/two/' -e 's/^28$/twenty-eight/' h.txt && rm -f h.txt.bak", proj); CHECK(system(cmd) == 0);
+            aa_ui_refresh(u); draw(u, 1100, 720);
+            CHECK(click(u, "h.txt")); draw(u, 1100, 720);
+            int nst = 0; for (int i = 0; i < nR; i++) if (!strcmp(R[i].s, "Stage hunk")) nst++;
+            CHECK(nst == 2); CHECK(find("+two") != NULL && find("-28") != NULL);
+            /* the first "Stage hunk" drawn */
+            const rec *first = NULL; for (int i = 0; i < nR && !first; i++) if (!strcmp(R[i].s, "Stage hunk")) first = &R[i];
+            aa_ui_pointer(u, AA_PTR_DOWN, first->x + 3, first->y - 4); aa_ui_pointer(u, AA_PTR_UP, first->x + 3, first->y - 4); draw(u, 1100, 720);
+            snprintf(cmd, sizeof cmd, "cd '%s' && git diff --cached h.txt | grep -q '^+two' && ! git diff --cached h.txt | grep -q 'twenty-eight' && git diff h.txt | grep -q '^+twenty-eight'", proj);
+            CHECK(system(cmd) == 0); /* only that hunk is staged */
+            nst = 0; for (int i = 0; i < nR; i++) if (!strcmp(R[i].s, "Stage hunk")) nst++;
+            CHECK(nst == 1); /* the list re-read: one left */
+        }
         CHECK(click(u, "Transcript")); draw(u, 1100, 720);
     }
     { /* F003: drafts stay with their session across switches and a restart; a sent message leaves none */
@@ -312,14 +327,16 @@ int main(void) {
         CHECK(nrw == 3);
         char t0[128], t1[128], t2[128]; snprintf(t0, sizeof t0, "%s", rows[0]->s); snprintf(t1, sizeof t1, "%s", rows[1]->s); snprintf(t2, sizeof t2, "%s", rows[2]->s);
         double y1 = rows[1]->y - 4, y2 = rows[2]->y - 4, rx = rows[0]->x + 3;
+        (void)y1; (void)y2;
+        draw(u, 1100, 720); y1 = list_y(t1);
         aa_ui_set_pointer_mods(u, AA_MOD_CMD); aa_ui_pointer(u, AA_PTR_DOWN, rx, y1); aa_ui_pointer(u, AA_PTR_UP, rx, y1);
         aa_ui_set_pointer_mods(u, 0); draw(u, 1100, 720);
         aa_ui_describe(u, d, sizeof d); CHECK(strstr(d, "2 selected") != NULL); /* the current one plus the clicked one */
-        aa_ui_pointer(u, AA_PTR_DOWN, rx, y2); aa_ui_pointer(u, AA_PTR_UP, rx, y2); draw(u, 1100, 720); /* while selecting, a plain click adds */
+        y2 = list_y(t2); aa_ui_pointer(u, AA_PTR_DOWN, rx, y2); aa_ui_pointer(u, AA_PTR_UP, rx, y2); draw(u, 1100, 720); /* while selecting, a plain click adds */
         aa_ui_describe(u, d, sizeof d); CHECK(strstr(d, "3 selected") != NULL);
         { const rec *cr = find("Clear"); CHECK(cr && cr->x < 260); } /* the actions stay inside the list */
         CHECK(click(u, "Clear")); draw(u, 1100, 720); aa_ui_describe(u, d, sizeof d); CHECK(!strstr(d, "selected."));
-        aa_ui_set_pointer_mods(u, AA_MOD_SHIFT); aa_ui_pointer(u, AA_PTR_DOWN, rx, y2); aa_ui_pointer(u, AA_PTR_UP, rx, y2); aa_ui_set_pointer_mods(u, 0); draw(u, 1100, 720);
+        y2 = list_y(t2); aa_ui_set_pointer_mods(u, AA_MOD_SHIFT); aa_ui_pointer(u, AA_PTR_DOWN, rx, y2); aa_ui_pointer(u, AA_PTR_UP, rx, y2); aa_ui_set_pointer_mods(u, 0); draw(u, 1100, 720);
         aa_ui_describe(u, d, sizeof d); CHECK(strstr(d, "selected") != NULL);
         CHECK(click(u, "Pin")); draw(u, 1100, 720);
         CHECK(aer_ai_call(cl, "session.list", "{\"pinned_only\":true}", 10, &o) == AER_AI_OK); CHECK(o && strstr(o, t2) != NULL); aer_ai_free(o); o = NULL;

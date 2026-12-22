@@ -937,6 +937,12 @@ static void route_sentence(const aj *r, aa_buf *b) {
                   aj_str(r, "project", "?"));
     if (!aj_bool(r, "on", true)) aa_buf_puts(b, " (off)");
 }
+/* agents change only routes their own session tree created; people change any */
+static bool route_ctl(aa_host *h, const aa_caller *c, const aj *r) {
+    if (!c || !c->session_id) return true;
+    const char *by = aj_str(r, "created_by_session", "");
+    return *by && cmd_agent_controls(h, c, by);
+}
 CMD(c_route_create) {
     (void)c;
     const char *src = sarg(a, "source"), *ev = sarg(a, "event");
@@ -950,6 +956,7 @@ CMD(c_route_create) {
     aj_set_str(r, "sessions", ss); if (!aj_get(r, "on")) aj_set_bool(r, "on", true);
     if (!aj_get(r, "mode")) aj_set_str(r, "mode", "ask"); /* event text can never raise this */
     aj_del(r, "max_mode"); stamp_cap(h, c, r); stamp_deny(h, c, r);
+    aj_set_str(r, "created_by_session", c && c->session_id ? c->session_id : "");
     aj_set(r, "threads", aj_new(AJ_OBJ));
     if (aj_get(r, "grants")) { /* F084: outbound posting needs an explicit grant, given by a person */
         const aj *g = aj_get(r, "grants");
@@ -966,13 +973,14 @@ CMD(c_route_update) {
     (void)c;
     const char *id = sarg(a, "route_id");
     aj *r = id ? obj_copy(h, AC_COLL_ROUTES, id) : NULL; if (!r) FAIL(E_NOT_FOUND, "route not found");
+    if (!route_ctl(h, c, r)) { aj_free(r); FAIL(E_NOT_FOUND, "route not found"); }
     if (!local_person(c) && (aj_get(r, "grants") || aj_get(a, "grants"))) { aj_free(r); FAIL(E_DENIED, "a route that may post is changed only by a person on this computer"); } /* F084 */
     if (aj_get(a, "grants")) {
         const aj *g = aj_get(a, "grants");
         if (g->t != AJ_ARR || g->len > 20) { aj_free(r); FAIL(E_INVALID, "grants: up to 20 \"post:<target>\" entries"); }
         for (const aj *x = g->child; x; x = x->next) if (x->t != AJ_STR || strncmp(x->s, "post:", 5) || strlen(x->s) < 6 || strlen(x->s) > 300 || strchr(x->s, '*')) { aj_free(r); FAIL(E_INVALID, "a grant reads post:<channel or URL>, with no wildcards"); }
     }
-    for (const aj *x = a->child; x; x = x->next) if (strcmp(x->key, "route_id") && strcmp(x->key, "_deadline") && strcmp(x->key, "threads") && strcmp(x->key, "max_mode")) aj_set(r, x->key, aj_clone(x));
+    for (const aj *x = a->child; x; x = x->next) if (strcmp(x->key, "route_id") && strcmp(x->key, "_deadline") && strcmp(x->key, "threads") && strcmp(x->key, "max_mode") && strcmp(x->key, "created_by_session")) aj_set(r, x->key, aj_clone(x));
     stamp_cap(h, c, r); stamp_deny(h, c, r); /* only ever widened: an agent's edit cannot clear it */
     aa_host_put(h, AC_COLL_ROUTES, id, r);
     aa_buf b = {0}; route_sentence(obj_get(h, AC_COLL_ROUTES, id), &b); jw_kstr(w, "description", aa_buf_cstr(&b)); aa_buf_free(&b);
@@ -990,7 +998,7 @@ CMD(c_routes_list) {
     jw_end_arr(w);
     return 0;
 }
-CMD(c_route_delete) { (void)c; const char *id = sarg(a, "route_id"); if (!id || !obj_get(h, AC_COLL_ROUTES, id)) FAIL(E_NOT_FOUND, "route not found"); aa_host_del(h, AC_COLL_ROUTES, id); jw_kbool(w, "deleted", true); return 0; }
+CMD(c_route_delete) { const char *id = sarg(a, "route_id"); if (!id || !obj_get(h, AC_COLL_ROUTES, id) || !route_ctl(h, c, obj_get(h, AC_COLL_ROUTES, id))) FAIL(E_NOT_FOUND, "route not found"); aa_host_del(h, AC_COLL_ROUTES, id); jw_kbool(w, "deleted", true); return 0; }
 static void evlog_list(aa_host *h, aa_jw *w, const char *route, const char *source, const char *outcome, int limit) {
     aa_coll *el = aa_host_coll(h, AC_COLL_EVLOG);
     jw_arr(w);
@@ -1055,6 +1063,11 @@ static void dispatch_event(aa_host *h, const char *log_id, aj *log) {
         aj *threads = aj_get(r, "threads");
         const char *existing = aj_str(threads, key, NULL);
         if (existing && strcmp(aj_str(obj_get(h, AC_COLL_SESSIONS, existing), "deny_tools", ""), aj_str(r, "deny_tools", ""))) existing = NULL; /* other tool limits: a new session */
+        if (existing) { /* nor a session wider than the route's cap */
+            int cap = aa_mode_parse(aj_str(r, "max_mode", "ask")), m = aa_mode_parse(aj_str(obj_get(h, AC_COLL_SESSIONS, existing), "mode", "ask"));
+            if (cap < 0) cap = AM_ASK;
+            if (m < 0 || m > cap) existing = NULL;
+        }
         char sid[48] = ""; aa_buf e2 = {0}; int rc;
         if (existing && obj_get(h, AC_COLL_SESSIONS, existing) && !aa_host_find_run(h, existing)) {
             snprintf(sid, sizeof sid, "%s", existing);
