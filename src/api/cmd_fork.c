@@ -84,7 +84,8 @@ static int fork_common(ARGS, const char *prompt_override, bool edit) {
     aj *ns = obj_copy(h, AC_COLL_SESSIONS, nsid);
     aj *ff = aj_new(AJ_OBJ); aj_set_str(ff, "session_id", sid); if (before) aj_set_num(ff, "before_seq", (double)before); aj_set_str(ff, "continuation", "summarized_replay");
     aj_set(ns, "forked_from", ff);
-    { const char *ar = cmd_acl_root_of(h, sid); if (ar) aj_set_str(ns, "acl_root", ar); } /* F103: a fork of a shared session stays shared */
+    { const char *ar = cmd_acl_root_of(h, sid); if (ar) aj_set_str(ns, "acl_root", ar); }
+    if (*aj_str(src, "route", "")) aj_set_str(ns, "route", aj_str(src, "route", "")); /* F084: so do its forks */ /* F103: a fork of a shared session stays shared */
     if (pre.n) aj_set_str(ns, "replay_prefix", aa_buf_cstr(&pre));
     aa_host_put(h, AC_COLL_SESSIONS, nsid, ns);
     { aj *ev = aj_new(AJ_OBJ); aj_set_str(ev, "k", "replay"); aj_set_str(ev, "from", sid); aj_set_num(ev, "messages", turns);

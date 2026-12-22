@@ -832,6 +832,24 @@ static aj *event_resources(const char *kind, const aj *p) {
     }
     return r;
 }
+static bool in_scope(const aj *src, const aj *payload);
+/* a copy of the payload holding only what is in scope, or NULL. A Teams batch keeps only its items
+ * whose own channel is in scope; an item naming no channel counts as outside. */
+static aj *scope_filter(const aj *src, const aj *payload) {
+    if (!payload) return NULL;
+    if (!strcmp(aj_str(src, "kind", ""), "teams")) {
+        const aj *v = aj_get(payload, "value"); if (!v || v->t != AJ_ARR) return NULL;
+        aj *keep = aj_new(AJ_ARR);
+        for (const aj *it = v->child; it; it = it->next) {
+            aj *one = aj_new(AJ_OBJ); aj *arr = aj_new(AJ_ARR); aj_push(arr, aj_clone(it)); aj_set(one, "value", arr);
+            if (in_scope(src, one)) aj_push(keep, aj_clone(it));
+            aj_free(one);
+        }
+        if (!keep->len) { aj_free(keep); return NULL; }
+        aj *out = aj_clone(payload); aj_set(out, "value", keep); return out;
+    }
+    return in_scope(src, payload) ? aj_clone(payload) : NULL;
+}
 static bool in_scope(const aj *src, const aj *payload) {
     aj *res = event_resources(aj_str(src, "kind", ""), payload); bool hit = false;
     for (const aj *x = res->child; x && !hit; x = x->next) for (const aj *s = aj_get(src, "scopes") ? aj_get(src, "scopes")->child : NULL; s && !hit; s = s->next) if (!strcmp(x->s, s->s)) hit = true;
@@ -924,6 +942,12 @@ CMD(c_route_update) {
     (void)c;
     const char *id = sarg(a, "route_id");
     aj *r = id ? obj_copy(h, AC_COLL_ROUTES, id) : NULL; if (!r) FAIL(E_NOT_FOUND, "route not found");
+    if (c && c->session_id && (aj_get(r, "grants") || aj_get(a, "grants"))) { aj_free(r); FAIL(E_DENIED, "a route that may post is changed only by a person"); } /* F084 */
+    if (aj_get(a, "grants")) {
+        const aj *g = aj_get(a, "grants");
+        if (g->t != AJ_ARR || g->len > 20) { aj_free(r); FAIL(E_INVALID, "grants: up to 20 \"post:<target>\" entries"); }
+        for (const aj *x = g->child; x; x = x->next) if (x->t != AJ_STR || strncmp(x->s, "post:", 5) || strlen(x->s) < 6 || strlen(x->s) > 300 || strchr(x->s, '*')) { aj_free(r); FAIL(E_INVALID, "a grant reads post:<channel or URL>, with no wildcards"); }
+    }
     for (const aj *x = a->child; x; x = x->next) if (strcmp(x->key, "route_id") && strcmp(x->key, "_deadline") && strcmp(x->key, "threads") && strcmp(x->key, "max_mode")) aj_set(r, x->key, aj_clone(x));
     stamp_cap(h, c, r);
     aa_host_put(h, AC_COLL_ROUTES, id, r);
@@ -1054,20 +1078,29 @@ CMD(c_events_ingest) {
         char mac[65]; aa_hmac_sha256_hex(secret, strlen(secret), msg.p, msg.n, mac); aa_buf_free(&msg);
         if (!aa_ct_equal(mac, sig)) FAIL(E_DENIED, "event rejected: bad signature");
     }
-    if (scoped_kind(aj_str(sv, "kind", "")) && !in_scope(sv, aj_get(a, "payload"))) { /* F084: not kept, not routed */
-        jw_kstr(w, "outcome", "outside the source's scopes; dropped without being stored"); return 0;
+    aj *signed_payload = NULL;
+    if (*senv) { /* the signature covers body: that, not a separately sent payload, is the event */
+        const char *e2; signed_payload = aj_parse(aj_str(a, "body", ""), strlen(aj_str(a, "body", "")), &e2);
+        if (!signed_payload || signed_payload->t != AJ_OBJ) { aj_free(signed_payload); FAIL(E_INVALID, "a signed event's body must be a JSON object"); }
+    }
+    const aj *payload_in = signed_payload ? signed_payload : aj_get(a, "payload");
+    aj *scoped = NULL;
+    if (scoped_kind(aj_str(sv, "kind", ""))) { /* F084: only what the scopes name is kept or routed */
+        scoped = scope_filter(sv, payload_in);
+        if (!scoped) { aj_free(signed_payload); jw_kstr(w, "outcome", "outside the source's scopes; dropped without being stored"); return 0; }
+        payload_in = scoped;
     }
     char lid[48];
     if (delivery) {
         char d[48]; snprintf(d, sizeof d, "dl_%.40s", delivery);
         for (char *p = d; *p; p++) if (!((*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') || (*p >= '0' && *p <= '9') || *p == '_' || *p == '-')) *p = '_';
-        if (obj_get(h, AC_COLL_EVLOG, d)) { jw_kbool(w, "duplicate", true); jw_kstr(w, "log_id", d); return 0; } /* duplicates collapse */
+        if (obj_get(h, AC_COLL_EVLOG, d)) { aj_free(scoped); aj_free(signed_payload); jw_kbool(w, "duplicate", true); jw_kstr(w, "log_id", d); return 0; } /* duplicates collapse */
         snprintf(lid, sizeof lid, "%s", d);
     } else aa_host_new_id(h, "ev", lid);
     aj *log = aj_new(AJ_OBJ);
     aj_set_str(log, "source", aj_str(sv, "name", "")); aj_set_str(log, "event", ev); aj_set_num(log, "ts", (double)now);
     aj_set_str(log, "conversation", aj_str(a, "conversation", ""));
-    aj *payload = aj_get(a, "payload"); aj_set(log, "payload", payload ? aj_clone(payload) : aj_new(AJ_OBJ));
+    aj_set(log, "payload", payload_in ? aj_clone(payload_in) : aj_new(AJ_OBJ)); aj_free(scoped); aj_free(signed_payload);
     dispatch_event(h, lid, log);
     jw_kstr(w, "log_id", lid); jw_kstr(w, "outcome", aj_str(log, "outcome", "")); jw_kstr(w, "session", aj_str(log, "session", ""));
     aa_host_put(h, AC_COLL_EVLOG, lid, log);
@@ -1092,7 +1125,12 @@ CMD(c_events_reply) {
     if (!text) FAIL(E_INVALID, "text is required");
     const char *kind = aj_str(a, "action_kind", "webhook_post");
     const char *sid = cmd_caller_session(c, a, "thread_id");
+    if (c && c->session_id) { /* an agent replies for itself or a session it controls, never for a name it made up */
+        if (!sid || !obj_get(h, AC_COLL_SESSIONS, sid)) FAIL(E_NOT_FOUND, "session not found");
+        if (strcmp(sid, c->session_id) && !cmd_agent_controls(h, c, sid)) FAIL(E_DENIED, "an agent replies only for sessions it controls");
+    }
     { const aj *ss = sid ? obj_get(h, AC_COLL_SESSIONS, sid) : NULL; const char *rid = aj_str(ss, "route", "");
+      if (c && c->session_id && !*rid) { const aj *me = obj_get(h, AC_COLL_SESSIONS, c->session_id); rid = aj_str(me, "route", ""); } /* the caller's own route binds it too */
       if (*rid) { /* F084: a routed session posts only where its route was granted */
           const aj *rt = obj_get(h, AC_COLL_ROUTES, rid); char want[320]; snprintf(want, sizeof want, "post:%s", aj_str(a, "channel_or_url", ""));
           bool granted = false; for (const aj *x = rt && aj_get(rt, "grants") ? aj_get(rt, "grants")->child : NULL; x; x = x->next) if (!strcmp(x->s, want)) granted = true;

@@ -231,6 +231,27 @@ int main(void) {
     CHECK(run(rv) == 0);
     CHECK(http("GET", "/", NULL, NULL, ck, NULL, NULL) == 200 && strstr(body_of(), "Pair this device") != NULL);
 
+    { /* F074 shared page: private until shared, escaped and sandboxed, feedback to the agent, revocable */
+        char q[2048], sid[64] = "", pid[64] = "", path[80] = "";
+        snprintf(q, sizeof q, "call session.open '{\"cwd\":\"%s\",\"agent\":\"fixture\",\"title\":\"rep\",\"worktree\":false}'", proj);
+        CHECK(run(q) == 0); { const char *k = strstr(out, "\"id\":\""); if (k) sscanf(k + 6, "%63[^\"]", sid); } CHECK(sid[0]);
+        snprintf(q, sizeof q, "call pages.publish '{\"session_id\":\"%s\",\"title\":\"Weekly <b>\",\"markdown\":\"# Numbers\\n\\n<script>alert(1)</script>\\n\\n| a | b |\\n|---|---|\\n| 1 | 2 |\\n\"}'", sid);
+        CHECK(run(q) == 0); { const char *k = strstr(out, "\"page_id\":\""); if (k) sscanf(k + 11, "%63[^\"]", pid); } CHECK(!strncmp(pid, "pg_", 3));
+        CHECK(http("GET", "/p/00000000000000000000000000000000", NULL, NULL, NULL, NULL, NULL) == 404);
+        snprintf(q, sizeof q, "call pages.share '{\"page_id\":\"%s\"}'", pid);
+        CHECK(run(q) == 0); { const char *k = strstr(out, "\"path\":\""); if (k) sscanf(k + 8, "%79[^\"]", path); } CHECK(!strncmp(path, "/p/", 3) && strlen(path) == 35);
+        CHECK(http("GET", path, NULL, NULL, NULL, NULL, NULL) == 200);
+        CHECK(strstr(resp, "Content-Security-Policy: sandbox allow-forms") && strstr(resp, "default-src 'none'"));
+        CHECK(strstr(body_of(), "&lt;script&gt;") && !strstr(body_of(), "<script") && strstr(body_of(), "<td>2</td>") && strstr(body_of(), "Weekly &lt;b&gt;"));
+        char fb[96]; snprintf(fb, sizeof fb, "%s/feedback", path);
+        CHECK(http("POST", fb, NULL, NULL, NULL, "application/x-www-form-urlencoded", "text=numbers+look+right") == 303);
+        CHECK(run("call pages.list '{}'") == 0); CHECK(strstr(out, "numbers look right") != NULL);
+        CHECK(http("POST", "/api/call", NULL, NULL, NULL, NULL, "{\"cmd\":\"pages.list\"}") == 401); /* the link opens one page, not the API */
+        snprintf(q, sizeof q, "call pages.revoke '{\"page_id\":\"%s\"}'", pid); CHECK(run(q) == 0);
+        CHECK(http("GET", path, NULL, NULL, NULL, NULL, NULL) == 404);
+        CHECK(http("POST", fb, NULL, NULL, NULL, "application/x-www-form-urlencoded", "text=late") == 404);
+    }
+
     /* wrong codes are throttled */
     int last = 0;
     for (int i = 0; i < 12; i++) last = http("POST", "/api/pair", NULL, NULL, NULL, NULL, "{\"code\":\"AAAAA-AAAAA\"}");

@@ -467,6 +467,34 @@ int aa_remote_handle(aa_host *h, const char *raw, size_t n, aa_buf *resp, aa_rem
     }
     if (api) { json_err(resp, 404, "not_found", "unknown endpoint"); return 0; }
 
+    /* F074 shared pages: a read-only link, no pairing; served sandboxed (no scripts, no connections) */
+    if (!strncmp(r.path, "/p/", 3) && strlen(r.path) >= 35 && strlen(r.path) < 80) {
+        char tk[33]; memcpy(tk, r.path + 3, 32); tk[32] = 0; const char *rest = r.path + 35;
+        aa_caller lc = { .kind = "link", .client_id = "link", .principal = "link", .org = "" };
+        aj *args = aj_new(AJ_OBJ); aj_set_str(args, "token", tk);
+        aa_buf o = {0};
+        if (post && !strcmp(rest, "/feedback")) {
+            if (!same_origin(&r)) { aj_free(args); respond(resp, 403, "text/plain", NULL, "cross-site request refused", 26); return 0; }
+            char t[2048]; form(&r, "text", t, sizeof t); aj_set_str(args, "text", t);
+            aa_host_call(h, &lc, "pages.feedback", args, &o); aj_free(args);
+            const char *e; aj *res = aj_parse(o.p ? o.p : "{}", o.n ? o.n : 2, &e); bool okf = aj_bool(res, "ok", false); aj_free(res); aa_buf_free(&o);
+            if (!okf) { respond(resp, 404, "text/plain", NULL, "not found", 9); return 0; }
+            char ex[120]; snprintf(ex, sizeof ex, "Location: /p/%s\r\n", tk); respond(resp, 303, "text/plain", ex, "", 0); return 0;
+        }
+        if (!get || *rest) { aj_free(args); respond(resp, 404, "text/plain", NULL, "not found", 9); return 0; }
+        aa_host_call(h, &lc, "pages.view", args, &o); aj_free(args);
+        const char *e; aj *res = aj_parse(o.p ? o.p : "{}", o.n ? o.n : 2, &e); aa_buf_free(&o);
+        if (!aj_bool(res, "ok", false)) { aj_free(res); respond(resp, 404, "text/plain", NULL, "This link does not exist or was revoked.", 40); return 0; }
+        aa_buf b = {0};
+        aa_buf_puts(&b, "<!doctype html><html lang=en><meta charset=utf-8><meta name=viewport content=\"width=device-width\"><title>"); esc(&b, aj_str(res, "title", ""));
+        aa_buf_puts(&b, "</title><style>body{font:15px/1.5 ui-monospace,Menlo,monospace;max-width:760px;margin:32px auto;padding:0 16px;background:#0d0f12;color:#d8dee6}table{border-collapse:collapse}td{border:1px solid #333;padding:4px 8px}pre{white-space:pre-wrap;background:#15181d;padding:8px}textarea{width:100%;min-height:80px;background:#15181d;color:inherit}</style><main><h1>");
+        esc(&b, aj_str(res, "title", "")); aa_buf_puts(&b, "</h1>"); aa_buf_puts(&b, aj_str(res, "html", "")); /* escaped by pages.view */
+        aa_buf_printf(&b, "<hr><form method=post action=/p/%s/feedback><p><label>Feedback for the agent<br><textarea name=text maxlength=2000 required></textarea></label></p><p><button>Send</button></p></form></main></html>", tk);
+        aj_free(res);
+        respond(resp, 200, "text/html; charset=utf-8", "Content-Security-Policy: sandbox allow-forms\r\n", b.p, b.n); aa_buf_free(&b);
+        return 0;
+    }
+
     /* web companion: state-changing requests must come from our own pages */
     if (post && !same_origin(&r)) { respond(resp, 403, "text/plain", NULL, "cross-site request refused", 26); return 0; }
     aa_buf b = {0};

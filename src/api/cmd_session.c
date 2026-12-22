@@ -217,6 +217,7 @@ int cmd_open_session(aa_host *h, const aa_caller *c, const aj *a, char sid[48], 
     aj_set_str(s, "title", sarg(a, "title") ? sarg(a, "title") : sarg(a, "prompt") ? sarg(a, "prompt") : "New session");
     aj_set_str(s, "parent", parent ? parent : "");
     { const char *ar = cmd_acl_root_of(h, parent); if (ar) aj_set_str(s, "acl_root", ar); } /* F103: made under a shared session, shared with it */
+    { const aj *psess = parent && *parent ? obj_get(h, AC_COLL_SESSIONS, parent) : NULL; if (*aj_str(psess, "route", "")) aj_set_str(s, "route", aj_str(psess, "route", "")); } /* F084: a routed session's children keep its posting limits */
     aj_set_str(s, "host", sarg(a, "host") ? sarg(a, "host") : "local");
     if (aj_get(a, "lease_s")) { /* F047: a worker placed from another host stops itself unless its lease is renewed */
         int ls = AJ_INT(int, a, "lease_s", 0); if (ls < 30 || ls > 3600) { aj_free(s); FAIL(E_INVALID, "lease_s is 30-3600"); }
