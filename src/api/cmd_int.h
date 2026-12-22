@@ -46,6 +46,7 @@ CMD(c_providers_save); CMD(c_providers_list); CMD(c_providers_remove);
 static inline bool local_person(const aa_caller *c) { return c && !c->session_id && c->kind && (!strcmp(c->kind, "cli") || !strcmp(c->kind, "ui") || !strcmp(c->kind, "sdk")); }
 int cmd_provider_env(aa_host *h, const char *agent, const char *id, aa_strv *env, char *ep, size_t epn, aa_buf *err);
 int cmd_provider_check(aa_host *h, const char *agent, const char *id, char *ep, size_t n, aa_buf *err);
+CMD(c_review_comment); CMD(c_review_list); CMD(c_review_send); CMD(c_review_discard);
 CMD(c_session_steps); CMD(c_session_step);
 CMD(c_bots_save); CMD(c_bots_list); CMD(c_bots_memory_propose); CMD(c_bots_memory_apply); CMD(c_bots_run); CMD(c_bots_export); CMD(c_bots_import); CMD(c_sources_disconnect);
 CMD(c_notes_resolve_block); CMD(c_terminal_search); CMD(c_terminal_history);

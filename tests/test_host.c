@@ -501,6 +501,46 @@ int main(void) {
         r = call(&CLI, "settings.revert", "{\"layer\":\"user\",\"key\":\"discovery.external\"}"); aj_free(r);
         unsetenv("CLAUDE_CONFIG_DIR"); unsetenv("CODEX_HOME");
     }
+    { /* F061 review comments: drafts re-anchor only when unambiguous, outdated otherwise; sent to the agent, never a forge */
+        char rd[700], c2[1600], qq[1600], RS[48], A[48], B[48], C[48], D[48];
+        snprintf(rd, sizeof rd, "%s/rv61", root);
+        snprintf(c2, sizeof c2, "mkdir -p '%s' && cd '%s' && git init -q -b main && for i in $(seq 1 30); do echo \"row $i\"; done > f.txt && git add f.txt && git -c user.email=t@t -c user.name=t commit -qm a", rd, rd); CHECK(system(c2) == 0);
+        snprintf(qq, sizeof qq, "{\"cwd\":\"%s\",\"agent\":\"fixture\",\"title\":\"rv\",\"worktree\":false}", rd); open_sess(qq, RS);
+#define RVC(ID, Q) do { snprintf(qq, sizeof qq, "{\"session_id\":\"%s\",\"path\":\"f.txt\"," Q "}", RS); aj *rr = call(&CLI, "review.comment", qq); CHECK(ok(rr)); snprintf(ID, sizeof ID, "%s", aj_str(rr, "comment_id", "")); aj_free(rr); } while (0)
+        RVC(A, "\"line\":10,\"body\":\"name this better\"");
+        RVC(B, "\"line\":20,\"end_line\":21,\"body\":\"merge these\",\"suggestion\":\"row 20 and 21\"");
+        RVC(C, "\"line\":25,\"body\":\"why 25?\"");
+        RVC(D, "\"line\":15,\"body\":\"off by one\"");
+#undef RVC
+        { aa_caller ag = { "agent", "agent", RS, "local-user", "" }; snprintf(qq, sizeof qq, "{\"session_id\":\"%s\",\"path\":\"f.txt\",\"line\":1,\"body\":\"x\"}", RS); aj *r = call(&ag, "review.comment", qq); CHECK_STR(errcode(r), "permission_denied"); aj_free(r); }
+        snprintf(qq, sizeof qq, "{\"session_id\":\"%s\",\"path\":\"../x\",\"line\":1,\"body\":\"x\"}", RS); { aj *r = call(&CLI, "review.comment", qq); CHECK_STR(errcode(r), "not_found"); aj_free(r); }
+        /* the code moves on: three lines on top (committed, like a rebase), row 15 changed, rows 23-27 copied to the end */
+        snprintf(c2, sizeof c2, "cd '%s' && { printf 'top1\\ntop2\\ntop3\\n'; sed 's/^row 15$/row fifteen/' f.txt; sed -n '23,27p' f.txt; } > g && mv g f.txt && git -c user.email=t@t -c user.name=t commit -qam b", rd); CHECK(system(c2) == 0);
+        snprintf(qq, sizeof qq, "{\"session_id\":\"%s\"}", RS);
+        aj *r = call(&CLI, "review.list", qq); CHECK(ok(r) && aj_get(r, "comments")->len == 4);
+        for (const aj *x = aj_get(r, "comments")->child; x; x = x->next) {
+            const char *id = aj_str(x, "comment_id", ""), *an = aj_str(x, "anchor", "");
+            if (!strcmp(id, A)) CHECK(!strcmp(an, "moved") && aj_num(x, "current_line", 0) == 13);
+            else if (!strcmp(id, B)) CHECK(!strcmp(an, "moved") && aj_num(x, "current_line", 0) == 23 && aj_num(x, "current_end_line", 0) == 24);
+            else if (!strcmp(id, C)) CHECK(!strcmp(an, "outdated") && strstr(aj_str(x, "outdated_reason", ""), "several places"));
+            else if (!strcmp(id, D)) CHECK(!strcmp(an, "outdated") && strstr(aj_str(x, "outdated_reason", ""), "changed"));
+            else CHECK(false);
+        }
+        aj_free(r);
+        snprintf(qq, sizeof qq, "{\"session_id\":\"%s\"}", RS);
+        r = call(&CLI, "review.send", qq); CHECK_STR(errcode(r), "conflict"); aj_free(r); /* outdated ones are not sent silently */
+        snprintf(qq, sizeof qq, "{\"session_id\":\"%s\",\"comment_ids\":[\"%s\",\"%s\"]}", RS, A, B);
+        r = call(&CLI, "review.send", qq); CHECK(ok(r) && aj_num(r, "sent", 0) == 2 && strstr(aj_str(r, "destination", ""), "no forge")); aj_free(r);
+        CHECK(pump_until(RS, "succeeded"));
+        CHECK(transcript_has(RS, "f.txt, line 13 (revision ") && transcript_has(RS, "> row 10\\nname this better") && transcript_has(RS, "f.txt, lines 23-24") && transcript_has(RS, "Suggested replacement:\\n````\\nrow 20 and 21"));
+        snprintf(qq, sizeof qq, "{\"session_id\":\"%s\"}", RS);
+        r = call(&CLI, "review.list", qq); CHECK(ok(r) && aj_get(r, "comments")->len == 2); aj_free(r); /* sent ones leave the drafts */
+        snprintf(qq, sizeof qq, "{\"comment_id\":\"%s\"}", C); r = call(&CLI, "review.discard", qq); CHECK(ok(r)); aj_free(r);
+        snprintf(qq, sizeof qq, "{\"session_id\":\"%s\",\"send_outdated\":true}", RS);
+        r = call(&CLI, "review.send", qq); CHECK(ok(r) && aj_num(r, "sent", 0) == 1); aj_free(r);
+        CHECK(pump_until(RS, "succeeded") && transcript_has(RS, "f.txt, line 15 (revision ") && transcript_has(RS, "outdated, the code has changed since"));
+        { aa_caller other = { "cli", "cli", NULL, "someone-else", "other-org" }; snprintf(qq, sizeof qq, "{\"session_id\":\"%s\"}", RS); r = call(&other, "review.list", qq); CHECK_STR(errcode(r), "not_found"); aj_free(r); }
+    }
     { /* F033 provider gateways: two configs reach the agent; keys only by variable name; endpoint shown */
         char qq[1200], S1[48], S2[48];
         aj *r = call(&CLI, "providers.save", "{\"provider_id\":\"or\",\"kind\":\"openrouter\",\"api_key\":\"sk-or-v1-abc\"}"); CHECK_STR(errcode(r), "invalid_argument"); aj_free(r);
