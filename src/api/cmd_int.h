@@ -56,7 +56,7 @@ CMD(c_accounts_add); CMD(c_accounts_login); CMD(c_accounts_list); CMD(c_accounts
 int cmd_account_check(aa_host *h, const char *agent, const char *name, aa_buf *err);
 CMD(c_hosts_set_wake); CMD(c_hosts_wake); CMD(c_hosts_shutdown);
 CMD(c_files_list); CMD(c_files_read); CMD(c_files_write); CMD(c_files_replace); CMD(c_files_create); CMD(c_files_rename); CMD(c_files_trash); CMD(c_files_restore); CMD(c_files_search); CMD(c_files_quick_open);
-CMD(c_diff_view);
+CMD(c_diff_view); CMD(c_forge_checks); CMD(c_forge_route_failure); CMD(c_forge_pr_preview); CMD(c_forge_pr_submit); CMD(c_forge_merge);
 bool cmd_fd_path(int fd, char out[PATH_MAX]); /* where an open descriptor really points */
 CMD(c_coord_start); CMD(c_coord_status);
 CMD(c_session_steps); CMD(c_session_step);

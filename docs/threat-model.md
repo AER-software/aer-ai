@@ -124,3 +124,7 @@ MCP clients; event sources (HMAC-signed webhooks); scheduled and routed runs.
 - **Skill catalogs (F088).** Installs are pinned to a full commit id and read with git cat-file
   from aer's own bare copy; no hooks, checkouts or bundle scripts run. Executable, symlink and
   submodule entries are refused. Permission growth on update needs an explicit per-permission yes.
+- **Forge (F065/F066).** gh runs with the person's own sign-in; its output is data. Forge
+  failures read as Unknown, never passing. A PR is created only from an exact preview after origin
+  is confirmed at the local head; merges pin the reviewed SHA. Tests use a stand-in gh: nothing
+  is ever published by the test suite.

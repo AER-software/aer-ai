@@ -68,6 +68,7 @@ static aj *split_rows(const aj *lines) {
 CMD(c_diff_view) {
     const char *sid = sarg(a, "session_id"); aj *s = sid ? obj_get(h, AC_COLL_SESSIONS, sid) : NULL;
     if (!s || !cmd_visible(h, c, s)) FAIL(E_NOT_FOUND, "session not found");
+    if (c && c->session_id && strcmp(c->session_id, sid)) FAIL(E_DENIED, "an agent reads only its own session's changes");
     char wt[4096]; snprintf(wt, sizeof wt, "%s", aj_str(s, "worktree", aj_str(s, "cwd", ".")));
     char from[64] = "";
     if (sarg(a, "from")) { const char *f = sarg(a, "from"); if (strlen(f) > 60 || *f == '-') FAIL(E_INVALID, "from is a commit"); snprintf(from, sizeof from, "%s", f); }
