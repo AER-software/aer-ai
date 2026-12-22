@@ -818,7 +818,7 @@ static int spawn_agent(aa_host *h, const char *sid, int job, aj *s, const aa_pro
     aa_run *r = calloc(1, sizeof *r);
     if (!r || h->nruns == MAX_RUNS) { free(r); aa_strv_free(&argv); aa_strv_free(&penv); aj_free(s); aa_host_transition(h, sid, AA_EV_SPAWN_FAILED); aa_sched_finish(h->sched, job, false); return -1; }
     snprintf(r->sid, sizeof r->sid, "%s", sid);
-    r->prof = p; if (term) { r->term_prof = *p; r->term_prof.proto = AP_PTY; r->prof = &r->term_prof; } r->attempt = AJ_INT(int, s, "attempt", 1); r->gen = AJ_INT(uint64_t, s, "gen", 1); r->sched_job = job;
+    r->prof = p; if (term) { r->term_prof = *p; r->term_prof.proto = AP_PTY; r->term_prof.caps &= ~(unsigned)(AC_STEER | AC_QUESTIONS); r->prof = &r->term_prof; } r->attempt = AJ_INT(int, s, "attempt", 1); r->gen = AJ_INT(uint64_t, s, "gen", 1); r->sched_job = job;
     /* environment: inherited, minus aer's own secrets; plus the session identity for MCP tools */
     char e1[96]; snprintf(e1, sizeof e1, "AER_AI_SESSION=%s", sid);
     char e2[PATH_MAX + 16]; snprintf(e2, sizeof e2, "AER_AI_STATE=%s", h->dir);
@@ -953,7 +953,8 @@ static void finish_tail(aa_host *h, const bgjob *j) {
             aa_host_start_run(h, sid, txt, &err); aa_buf_free(&err); free(txt);
         } else {
             if (j->cancelled && q && q->len) aj_set_bool(s2, "queue_paused", true);
-            bool sw = aj_bool(s2, "surface_pending", false);
+            bool sw = aj_bool(s2, "surface_pending", false) && !strcmp(aj_str(s2, "surface", ""), "terminal") && !aj_bool(s2, "archived", false) && !aj_bool(s2, "lease_expired", false) && !aj_bool(s2, "read_only", false);
+            if (aj_bool(s2, "surface_pending", false) && !sw) aj_set_bool(s2, "surface_pending", false);
             if (sw) { aj_set_bool(s2, "surface_pending", false); aj_set_bool(s2, "resume_native", true); }
             sess_save(h, sid, s2);
             if (sw) { /* F017: the stream's process has exited; only now does the terminal start (one process per session) */

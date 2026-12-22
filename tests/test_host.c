@@ -1515,6 +1515,8 @@ char q2[600];
           CHECK(spawns == 2 && exit_between && resumed); }
         snprintf(q7, sizeof q7, "{\"session_id\":\"%s\",\"text\":\"hello\\r\",\"confirm_multiline\":true}", S7); r = call(&CLI, "terminal.paste", q7); CHECK(ok(r)); aj_free(r);
         { bool seen = false; for (int i = 0; i < 200 && !seen; i++) { aa_host_step(H, 20); snprintf(q7, sizeof q7, "{\"session_id\":\"%s\"}", S7); r = call(&CLI, "terminal.screen", q7); char *dd = aj_dump(r); seen = strstr(dd, "got: hello") != NULL; free(dd); aj_free(r); } CHECK(seen); }
+        snprintf(q7, sizeof q7, "{\"session_id\":\"%s\",\"prompt\":\"x\"}", S7); r = call(&CLI, "session.send", q7); CHECK_STR(errcode(r), "conflict"); aj_free(r);
+        snprintf(q7, sizeof q7, "{\"session_id\":\"%s\",\"prompt\":\"x\",\"steer\":true}", S7); r = call(&CLI, "session.send", q7); CHECK(!ok(r)); aj_free(r);
         snprintf(q7, sizeof q7, "{\"session_id\":\"%s\",\"surface\":\"chat\"}", S7); r = call(&CLI, "session.surface", q7); CHECK(ok(r) && aj_bool(r, "switched", false)); aj_free(r);
         { bool gone = false; for (int i = 0; i < 400 && !gone; i++) { aa_host_step(H, 20); aa_run *rn = aa_host_find_run(H, S7); gone = !rn || rn->done; } CHECK(gone); }
         ss = aj_clone(aa_coll_get(aa_host_coll(H, AC_COLL_SESSIONS), S7)->v); aj_set_str(ss, "fixture_scenario", "echo"); aa_host_put(H, AC_COLL_SESSIONS, S7, ss);
@@ -1525,6 +1527,30 @@ char q2[600];
           char want[100]; snprintf(want, sizeof want, "--resume %s", nat); CHECK(last && strstr(last, want) && strstr(last, "--scenario echo")); }
     }
 #endif
+    { /* F075 preview pane per worktree: port, history, reload, zoom, own profile; no browser started by the host */
+        char q5[900], P1[48], P2[48]; aj *r;
+        snprintf(q5, sizeof q5, "{\"cwd\":\"%s\",\"agent\":\"fixture\",\"title\":\"pv1\",\"worktree\":false}", proj); open_sess(q5, P1);
+        snprintf(q5, sizeof q5, "{\"cwd\":\"%s\",\"agent\":\"fixture\",\"title\":\"pv2\",\"worktree\":false}", proj); open_sess(q5, P2);
+        int lfd = socket(AF_INET, SOCK_STREAM, 0); struct sockaddr_in la; memset(&la, 0, sizeof la); la.sin_family = AF_INET; la.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        CHECK(bind(lfd, (struct sockaddr *)&la, sizeof la) == 0 && listen(lfd, 4) == 0); socklen_t ll = sizeof la; getsockname(lfd, (struct sockaddr *)&la, &ll); int lport = ntohs(la.sin_port);
+        snprintf(q5, sizeof q5, "{\"session_id\":\"%s\",\"port\":%d}", P1, lport); r = call(&CLI, "preview.open", q5);
+        CHECK(ok(r) && aj_bool(r, "listening", false)); { char want[64]; snprintf(want, sizeof want, "http://127.0.0.1:%d/", lport); CHECK_STR(aj_str(aj_get(r, "preview"), "url", ""), want); }
+        char prof1[80]; snprintf(prof1, sizeof prof1, "%s", aj_str(aj_get(r, "preview"), "profile", "")); aj_free(r);
+        snprintf(q5, sizeof q5, "{\"session_id\":\"%s\",\"op\":\"go\",\"url\":\"http://127.0.0.1:%d/a\"}", P1, lport); r = call(&CLI, "preview.nav", q5); aj_free(r);
+        snprintf(q5, sizeof q5, "{\"session_id\":\"%s\",\"op\":\"back\"}", P1); r = call(&CLI, "preview.nav", q5); CHECK(aj_bool(aj_get(r, "preview"), "can_forward", false) && !aj_bool(aj_get(r, "preview"), "can_back", true)); aj_free(r);
+        snprintf(q5, sizeof q5, "{\"session_id\":\"%s\",\"op\":\"forward\"}", P1); r = call(&CLI, "preview.nav", q5); CHECK(strstr(aj_str(aj_get(r, "preview"), "url", ""), "/a") != NULL); aj_free(r);
+        snprintf(q5, sizeof q5, "{\"session_id\":\"%s\",\"op\":\"reload\"}", P1); r = call(&CLI, "preview.nav", q5); CHECK(aj_num(aj_get(r, "preview"), "reload_seq", 0) == 1); aj_free(r);
+        snprintf(q5, sizeof q5, "{\"session_id\":\"%s\",\"op\":\"zoom\",\"zoom\":9}", P1); r = call(&CLI, "preview.nav", q5); CHECK(aj_num(aj_get(r, "preview"), "zoom", 0) == 5); aj_free(r);
+        snprintf(q5, sizeof q5, "{\"session_id\":\"%s\",\"url\":\"file:///etc/passwd\"}", P1); r = call(&CLI, "preview.open", q5); CHECK_STR(errcode(r), "invalid_argument"); aj_free(r);
+        snprintf(q5, sizeof q5, "{\"session_id\":\"%s\",\"op\":\"go\",\"url\":\"javascript:alert(1)\"}", P1); r = call(&CLI, "preview.nav", q5); CHECK_STR(errcode(r), "invalid_argument"); aj_free(r);
+        snprintf(q5, sizeof q5, "{\"session_id\":\"%s\",\"url\":\"https://example.com/\"}", P2); r = call(&CLI, "preview.open", q5);
+        CHECK(ok(r) && strcmp(aj_str(aj_get(r, "preview"), "profile", ""), prof1)); aj_free(r); /* another worktree, another cookie jar */
+        r = call(&CLI, "preview.recent", "{}"); { bool fnd = false; for (const aj *x = aj_get(r, "servers")->child; x; x = x->next) if (aj_num(x, "port", 0) == lport && aj_bool(x, "listening", false)) fnd = true; CHECK(fnd); } aj_free(r);
+        close(lfd);
+        r = call(&CLI, "preview.recent", "{}"); { bool fnd = false; for (const aj *x = aj_get(r, "servers")->child; x; x = x->next) if (aj_num(x, "port", 0) == lport && !aj_bool(x, "listening", true)) fnd = true; CHECK(fnd); } aj_free(r);
+        snprintf(q5, sizeof q5, "{\"session_id\":\"%s\",\"op\":\"back\"}", P2); r = call(&CLI, "preview.nav", q5); CHECK(ok(r)); aj_free(r);
+        { aa_caller other = { "cli", "cli", NULL, "x", "other-org" }; snprintf(q5, sizeof q5, "{\"session_id\":\"%s\",\"op\":\"reload\"}", P1); r = call(&other, "preview.nav", q5); CHECK_STR(errcode(r), "not_found"); aj_free(r); }
+    }
     { /* F070 an eight-column table: edit, reorder rows and columns, move a block selection, undo, Markdown round trip */
         aj *r = call(&CLI, "notes.create", "{\"title\":\"grid\",\"markdown\":\"# Plan\\n\\n| a | b | c | d | e | f | g | h |\\n|---|---|---|---|---|---|---|---|\\n| 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 |\\n| x | y |\\n\\nafter\\n\\n- [ ] task\"}");
         CHECK(ok(r)); char N[48], T[48], P[48], A[48], K[48]; const aj *bl = aj_get(aj_get(r, "note"), "blocks");

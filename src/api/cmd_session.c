@@ -456,6 +456,8 @@ static int send_core(ARGS) {
     if (!s0) FAIL(E_NOT_FOUND, "session not found");
     if (!prompt) FAIL(E_INVALID, "prompt is required");
     if (aj_bool(s0, "read_only", false)) FAIL(E_CONFLICT, "this session is in use in %s elsewhere, so it is read-only here; import it again when it is idle", aj_str(s0, "imported_from", "another app"));
+    if (!strcmp(aj_str(s0, "surface", "chat"), "terminal") && aa_profile_find(aj_str(s0, "agent", "")) && aa_profile_find(aj_str(s0, "agent", ""))->proto != AP_PTY)
+        FAIL(E_CONFLICT, "this conversation is open in the agent's terminal; type there, or switch back to chat to send"); /* F017: never a second writer */
     if (*aj_str(s0, "migrating", "") || aj_get(s0, "moved_to")) FAIL(E_CONFLICT, "this session is moving or has moved to another machine; it has one writer, there (session.migrate_status)");
     aa_run *r = aa_host_find_run(h, sid);
     aj *s = aj_clone(s0);
@@ -469,7 +471,7 @@ static int send_core(ARGS) {
     }
     if (r) {
         if (aj_bool(a, "steer", false)) {
-            const aa_profile *p = aa_profile_find(aj_str(s, "agent", ""));
+            const aa_profile *p = r->prof; /* the running form: a terminal run (F017) cannot be steered as chat */
             if (!p || !(p->caps & AC_STEER) || aa_host_send_input(h, sid, "user", NULL, false, prompt)) { aj_free(s); FAIL(E_UNAVAILABLE, "this agent cannot be steered mid-turn; queue the message instead"); }
             aj_free(s);
             aj *ev = aj_new(AJ_OBJ); aj_set_str(ev, "k", "user"); aj_set_str(ev, "t", prompt); aj_set_bool(ev, "steer", true);
@@ -527,6 +529,7 @@ CMD(c_session_stop) {
     const char *sid = sarg(a, "session_id");
     aj *s = sid ? controlled_session(h, c, sid) : NULL;
     if (!s) FAIL(E_NOT_FOUND, "session not found");
+    if (aj_bool(s, "surface_pending", false)) { aj *ns = obj_copy(h, AC_COLL_SESSIONS, sid); aj_set_bool(ns, "surface_pending", false); aa_host_put(h, AC_COLL_SESSIONS, sid, ns); s = obj_get(h, AC_COLL_SESSIONS, sid); } /* Stop also cancels a waiting F017 switch */
     int r = aa_host_stop_run(h, sid);
     bool waited = aj_num(s, "limit_until", 0) > 0;
     if (waited) { aj *ns = obj_copy(h, AC_COLL_SESSIONS, sid); aj_set_num(ns, "limit_until", 0); aa_host_put(h, AC_COLL_SESSIONS, sid, ns); jw_kbool(w, "limit_resume_cancelled", true); } /* F031 */
@@ -1196,6 +1199,9 @@ CMD(c_session_surface) {
     jw_kstr(w, "agent", p->id); jw_kstr(w, "target", aj_str(s, "host", "local"));
     if (!strcmp(cur, to)) { jw_kstr(w, "surface", cur); jw_kbool(w, "switched", false); return 0; }
     if (p->proto == AP_PTY) FAIL(E_INVALID, "%s runs only as a terminal program; it has no native chat stream", p->name);
+    if (aj_bool(s, "read_only", false)) FAIL(E_CONFLICT, "this session is in use in %s elsewhere, so it is read-only here", aj_str(s, "imported_from", "another app"));
+    if (*aj_str(s, "migrating", "") || aj_get(s, "moved_to")) FAIL(E_CONFLICT, "this session is moving or has moved to another machine");
+    if (aj_bool(s, "lease_expired", false) || aj_bool(s, "archived", false)) FAIL(E_CONFLICT, "this session is archived or its lease ended");
     bool resumable = (p->caps & AC_RESUME) && *aj_str(s, "native_id", "");
     if (!strcmp(to, "terminal") && !resumable) {
         jw_kstr(w, "surface", cur); jw_kbool(w, "switched", false);

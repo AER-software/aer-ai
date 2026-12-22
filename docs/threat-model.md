@@ -23,7 +23,9 @@ MCP clients; event sources (HMAC-signed webhooks); scheduled and routed runs.
 
 - F026 dictation: recognition is local unless the person allows an external engine (the reply states where audio goes); the host stores text only, never audio; one microphone holder per draft.
 
-- F017 surface switch: the terminal form keeps F029's project-config trust gate and the resume-id validation; it starts only after the previous process exited, so two processes never write one conversation.
+- F017 surface switch: the terminal form keeps F029's project-config trust gate, the resume-id validation, the session's mode and denied tools (codex refuses the terminal when tools are denied, since it cannot express that); a terminal run has no steering or question channel, and sends are refused while it owns the conversation; it starts only after the previous process exited, so two processes never write one conversation.
+
+- F075 preview: http(s) only, no file:, javascript: or data: pages; each worktree gets its own browser profile id so cookies and storage never cross worktrees; the host never launches a browser.
 
 ## Residual risks (accepted, documented)
 - F103: the key detector is pattern-based and can miss keys an observer then reads in session.read.

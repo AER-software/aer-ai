@@ -156,12 +156,20 @@ int aa_build_terminal_argv(const aa_profile *p, const char *exe, const aa_start 
     aa_strv_push(a, exe);
     switch (p->proto) {
     case AP_FIXTURE: aa_strv_push(a, "--scenario"); aa_strv_push(a, "terminal"); aa_strv_push(a, "--resume"); aa_strv_push(a, st->resume_id); return 0;
-    case AP_CLAUDE_STREAM:
+    case AP_CLAUDE_STREAM: /* the same limits as the chat run; in the terminal the agent asks the person directly */
         aa_strv_push(a, "--resume"); aa_strv_push(a, st->resume_id);
         if (st->model) { aa_strv_push(a, "--model"); aa_strv_push(a, st->model); }
         if (!st->project_config) { aa_strv_push(a, "--setting-sources"); aa_strv_push(a, "user"); aa_strv_push(a, "--strict-mcp-config"); } /* F029 holds here too */
+        if (st->deny_tools && *st->deny_tools) { aa_strv_push(a, "--disallowedTools"); aa_strv_push(a, st->deny_tools); }
+        aa_strv_push(a, "--permission-mode");
+        aa_strv_push(a, st->mode == AM_PLAN ? "plan" : st->mode == AM_AUTO ? "acceptEdits" : st->mode == AM_FULL ? "bypassPermissions" : "default");
         return 0;
-    case AP_CODEX_JSONL: aa_strv_push(a, "resume"); aa_strv_push(a, st->resume_id); return 0;
+    case AP_CODEX_JSONL:
+        if (st->deny_tools && *st->deny_tools) { *why = "codex's terminal has no way to deny single tools; keep this session in chat"; return -1; }
+        aa_strv_push(a, "resume"); aa_strv_push(a, st->resume_id);
+        aa_strv_push(a, "--sandbox"); aa_strv_push(a, st->mode == AM_FULL ? "danger-full-access" : st->mode == AM_AUTO ? "workspace-write" : "read-only");
+        aa_strv_push(a, "--ask-for-approval"); aa_strv_push(a, st->mode == AM_FULL ? "never" : "on-request");
+        return 0;
     default: *why = "no terminal form is known for this agent; use a transcript handoff"; return -1;
     }
 }
