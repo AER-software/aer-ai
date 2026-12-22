@@ -1365,6 +1365,30 @@ char q2[600];
 #undef LE
     }
 #endif
+    { /* F012 a canvas of 200 sessions: only visible tiles are sent; selection restores each tile's view */
+        char cdir[700], q12[900], real12[PATH_MAX], T137[48] = "", T5[48] = "";
+        snprintf(cdir, sizeof cdir, "%s/canvas12", root); mkdir(cdir, 0700); if (!realpath(cdir, real12)) real12[0] = 0;
+        for (int i = 0; i < 200; i++) {
+            snprintf(q12, sizeof q12, "{\"cwd\":\"%s\",\"agent\":\"fixture\",\"title\":\"tile-%03d\",\"worktree\":false}", cdir, i);
+            aj *r = call(&CLI, "session.open", q12); if (i == 137) snprintf(T137, sizeof T137, "%s", aj_str(aj_get(r, "session"), "id", "")); if (i == 5) snprintf(T5, sizeof T5, "%s", aj_str(aj_get(r, "session"), "id", "")); aj_free(r);
+        }
+#define CV(fmt, ...) (snprintf(q12, sizeof q12, "{\"name\":\"c12\",\"project\":\"%s\"," fmt "}", real12, __VA_ARGS__), call(&CLI, "canvas.view", q12))
+        aj *r = CV("\"x\":0,\"y\":0,\"w\":1600,\"h\":1000,\"zoom\":1%s", ""); CHECK(ok(r) && aj_num(r, "total", 0) == 200 && aj_num(r, "sent", 0) == 25); aj_free(r);
+        r = CV("\"x\":0,\"y\":0,\"w\":1600,\"h\":1000,\"zoom\":0.1%s", ""); CHECK(aj_num(r, "sent", 0) == 200); aj_free(r);
+        r = CV("\"x\":100000,\"y\":0,\"w\":1600,\"h\":1000,\"zoom\":1%s", ""); CHECK(aj_num(r, "sent", 1) == 0); aj_free(r); /* nothing offscreen is sent */
+        r = CV("\"w\":1600,\"h\":1000%s", ""); const aj *fit = aj_get(r, "fit"); double fx = aj_num(fit, "x", 0), fy = aj_num(fit, "y", 0), fz = aj_num(fit, "zoom", 0); aj_free(r);
+        r = CV("\"x\":%g,\"y\":%g,\"w\":1600,\"h\":1000,\"zoom\":%g", fx, fy, fz); CHECK(fz > 0 && fz < 1 && aj_num(r, "sent", 0) == 200); aj_free(r);
+        r = CV("\"x\":100000,\"y\":0,\"w\":1600,\"h\":1000,\"search\":\"tile-137\"%s", ""); CHECK(aj_num(r, "sent", 0) == 1);
+        CHECK_STR(aj_str(aj_at(aj_get(r, "tiles"), 0), "session_id", ""), T137); CHECK(!aj_bool(aj_at(aj_get(r, "tiles"), 0), "visible", true)); aj_free(r);
+        snprintf(q12, sizeof q12, "{\"name\":\"c12\",\"session_id\":\"%s\",\"op\":\"move\",\"x\":100100,\"y\":10}", T137); r = call(&CLI, "canvas.tile", q12); CHECK(ok(r)); aj_free(r);
+        r = CV("\"x\":100000,\"y\":0,\"w\":1600,\"h\":1000,\"zoom\":1%s", ""); CHECK(aj_num(r, "sent", 0) == 1); aj_free(r);
+        snprintf(q12, sizeof q12, "{\"name\":\"c12\",\"session_id\":\"%s\",\"op\":\"save_view\",\"scroll\":4200,\"cursor\":17,\"focus\":\"terminal\"}", T137); r = call(&CLI, "canvas.tile", q12); CHECK(ok(r)); aj_free(r);
+        snprintf(q12, sizeof q12, "{\"name\":\"c12\",\"session_id\":\"%s\",\"op\":\"select\"}", T5); r = call(&CLI, "canvas.tile", q12); CHECK_STR(aj_str(aj_get(r, "view"), "focus", ""), "composer"); aj_free(r);
+        snprintf(q12, sizeof q12, "{\"name\":\"c12\",\"session_id\":\"%s\",\"op\":\"select\"}", T137); r = call(&CLI, "canvas.tile", q12);
+        CHECK(aj_num(aj_get(r, "view"), "scroll", 0) == 4200 && aj_num(aj_get(r, "view"), "cursor", 0) == 17); CHECK_STR(aj_str(aj_get(r, "view"), "focus", ""), "terminal"); aj_free(r);
+        { aa_caller ag = { "agent", "x", T5, "local-user", "" }; r = call(&ag, "canvas.view", "{}"); CHECK_STR(errcode(r), "permission_denied"); aj_free(r); }
+#undef CV
+    }
     { /* F070 an eight-column table: edit, reorder rows and columns, move a block selection, undo, Markdown round trip */
         aj *r = call(&CLI, "notes.create", "{\"title\":\"grid\",\"markdown\":\"# Plan\\n\\n| a | b | c | d | e | f | g | h |\\n|---|---|---|---|---|---|---|---|\\n| 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 |\\n| x | y |\\n\\nafter\\n\\n- [ ] task\"}");
         CHECK(ok(r)); char N[48], T[48], P[48], A[48], K[48]; const aj *bl = aj_get(aj_get(r, "note"), "blocks");
