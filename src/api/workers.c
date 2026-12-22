@@ -304,7 +304,9 @@ CMD(c_session_migrate) {
     for (size_t i = 0; !*why && i < nu; i++) {
         char fp[PATH_MAX * 2], real[PATH_MAX]; snprintf(fp, sizeof fp, "%s/%s", cwd, aj_at(un, i)->s);
         struct stat st; size_t cl = strlen(rp.root);
-        if (lstat(fp, &st) || !S_ISREG(st.st_mode) || !realpath(fp, real) || strncmp(real, rp.root, cl) || real[cl] != '/' || !(ud[i] = slurp(real, &ul[i], 16u << 20))) snprintf(why, sizeof why, "untracked file %s is missing, not a plain file, outside the folder or over 16 MiB", aj_at(un, i)->s);
+        bool linked = false; /* no part of the path may be a symbolic link, here or (checked below) there */
+        for (char *q = fp + strlen(cwd) + 1; *q && !linked; q++) if (*q == '/') { *q = 0; struct stat ps; if (!lstat(fp, &ps) && S_ISLNK(ps.st_mode)) linked = true; *q = '/'; }
+        if (linked || lstat(fp, &st) || !S_ISREG(st.st_mode) || !realpath(fp, real) || strncmp(real, rp.root, cl) || real[cl] != '/' || !(ud[i] = slurp(real, &ul[i], 16u << 20))) snprintf(why, sizeof why, "untracked file %s is missing, behind a symbolic link, not a plain file, outside the folder or over 16 MiB", aj_at(un, i)->s);
     }
     char hs[65], hu[65], hb[65], hc[65]; aa_sha256_hex(staged.p ? staged.p : "", staged.n, hs); aa_sha256_hex(unstaged.p ? unstaged.p : "", unstaged.n, hu); aa_sha256_hex(bundle ? bundle : "", bn, hb); aa_sha256_hex(conv.p ? conv.p : "", conv.n, hc);
     char dir[160]; snprintf(dir, sizeof dir, MROOT "/incoming/mig-%s", tag);
@@ -336,13 +338,18 @@ CMD(c_session_migrate) {
         aa_buf sc = {0};
         aa_buf_printf(&sc, "set -e; G='git -c core.hooksPath=/dev/null -c core.fsmonitor=false'; D=\"$HOME/%s\"; cd '%s'; $G fetch -q \"$D/bundle\" HEAD:refs/aer/mig-%s; $G worktree add -q -b aer/mig-%s '%s' %s; cd '%s'; "
                       "if [ -s \"$D/staged.patch\" ]; then $G apply --index \"$D/staged.patch\"; fi; if [ -s \"$D/unstaged.patch\" ]; then $G apply \"$D/unstaged.patch\"; fi; ", dir, mp, tag, tag, wt, aa_buf_cstr(&base), wt);
-        for (size_t i = 0; i < nu; i++) aa_buf_printf(&sc, "mkdir -p \"$(dirname '%s')\"; cp \"$D/u/%zu\" '%s'; ", aj_at(un, i)->s, i, aj_at(un, i)->s);
         aa_buf_puts(&sc, "F='--binary --no-color --no-ext-diff --no-textconv --no-renames --full-index --src-prefix=a/ --dst-prefix=b/'; S() { shasum -a 256 2>/dev/null || sha256sum; }; "
-                         "echo HEAD=$($G rev-parse HEAD); echo STAGED=$($G diff $F --cached | S | cut -c1-64); echo UNSTAGED=$($G diff $F | S | cut -c1-64)");
+                         "echo HEAD=$($G rev-parse HEAD); echo STAGED=$($G diff $F --cached | S | cut -c1-64); echo UNSTAGED=$($G diff $F | S | cut -c1-64); ");
+        for (size_t i = 0; i < nu; i++) { /* after the proof; never through a symbolic link inside the new worktree */
+            const char *up_ = aj_at(un, i)->s;
+            for (const char *q = up_; (q = strchr(q, '/')); q++) aa_buf_printf(&sc, "[ ! -L '%.*s' ] || { echo LINKED; exit 9; }; ", (int)(q - up_), up_);
+            aa_buf_printf(&sc, "[ ! -L '%s' ] || { echo LINKED; exit 9; }; mkdir -p \"$(dirname '%s')\"; cp \"$D/u/%zu\" '%s'; ", up_, up_, i, up_);
+        }
+        aa_buf_puts(&sc, "echo COPIED");
         o.n = 0; r = cmd_ssh_run(h, host, aa_buf_cstr(&sc), NULL, 0, &o, err); aa_buf_free(&sc);
         char wh[120], ws[120], wu[120]; snprintf(wh, sizeof wh, "HEAD=%s", aa_buf_cstr(&base)); snprintf(ws, sizeof ws, "STAGED=%s", hs); snprintf(wu, sizeof wu, "UNSTAGED=%s", hu);
         const char *ot = aa_buf_cstr(&o);
-        if (r || !strstr(ot, wh) || !strstr(ot, ws) || !strstr(ot, wu)) {
+        if (r || !strstr(ot, wh) || !strstr(ot, ws) || !strstr(ot, wu) || !strstr(ot, "COPIED")) {
             snprintf(why, sizeof why, "the work rebuilt on the host does not match (commit, staged or unstaged changes)");
             snprintf(line, sizeof line, "cd '%s' && git worktree remove --force '%s' >/dev/null 2>&1; git branch -D aer/mig-%s >/dev/null 2>&1; true", mp, wt, tag);
             aa_buf o2 = {0}; aa_buf e2 = {0}; cmd_ssh_run(h, host, line, NULL, 0, &o2, &e2); aa_buf_free(&o2); aa_buf_free(&e2);

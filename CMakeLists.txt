@@ -54,11 +54,11 @@ else()
   target_link_libraries(aa_core PUBLIC m)
 endif()
 
-# F035: the terminal core is aer-terminal's own (C17), linked from its checkout, not copied
+# F035/F011: the terminal core and pane layout engine are aer-terminal's own (C17), linked from its checkout, not copied
 set(AA_AER_TERMINAL_DIR "${CMAKE_SOURCE_DIR}/../Aer-terminal" CACHE PATH "aer-terminal checkout whose terminal core aer ai links")
 if(EXISTS "${AA_AER_TERMINAL_DIR}/src/core/term.c" AND EXISTS "${AA_AER_TERMINAL_DIR}/include/aer/term.h")
   set(D "${AA_AER_TERMINAL_DIR}/src/core")
-  add_library(aa_vt STATIC ${D}/term.c ${D}/grid.c ${D}/parser.c ${D}/dispatch.c ${D}/wcwidth.c)
+  add_library(aa_vt STATIC ${D}/term.c ${D}/grid.c ${D}/parser.c ${D}/dispatch.c ${D}/wcwidth.c ${AA_AER_TERMINAL_DIR}/src/layout/layout.c)
   target_include_directories(aa_vt PUBLIC "${AA_AER_TERMINAL_DIR}/include" PRIVATE ${D})
   file(STRINGS "${AA_AER_TERMINAL_DIR}/CMakeLists.txt" AER_PROJ REGEX "project\\(aer VERSION [0-9.]+")
   string(REGEX MATCH "[0-9]+\\.[0-9]+(\\.[0-9]+)?" AER_VER "${AER_PROJ}")

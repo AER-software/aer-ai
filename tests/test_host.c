@@ -1278,6 +1278,10 @@ char q2[600];
           snprintf(q96, sizeof q96, "{\"session_id\":\"%s\",\"host_id\":\"hst_w47b\",\"untracked\":[\"notes dir/to do.txt\"]}", MS);
           { aa_caller mob = { "mobile", "phone", NULL, "local-user", "" }; r = call(&mob, "session.migrate", q96); CHECK_STR(errcode(r), "permission_denied"); aj_free(r); }
           r = call(&CLI, "session.migrate", "{\"session_id\":\"x\",\"host_id\":\"hst_w47b\",\"untracked\":[\"../etc/passwd\"]}"); CHECK(!ok(r)); aj_free(r);
+          snprintf(c3, sizeof c3, "cd '%s/lrepo' && ln -s /tmp linkdir", wd); CHECK(system(c3) == 0);
+          { char qx[600]; snprintf(qx, sizeof qx, "{\"session_id\":\"%s\",\"host_id\":\"hst_w47b\",\"untracked\":[\"linkdir/x\"]}", MS);
+            r = call(&CLI, "session.migrate", qx); CHECK_STR(errcode(r), "conflict"); CHECK(strstr(aj_str(aj_get(r, "error"), "message", ""), "symbolic link")); aj_free(r); }
+          snprintf(c3, sizeof c3, "rm '%s/lrepo/linkdir'", wd); CHECK(system(c3) == 0);
           const char *pats[2] = { "cat >", "worktree add" }, *phases[2] = { "transfer", "verify" };
           for (int i = 0; i < 2; i++) { /* the connection drops in a phase: the session stays here, usable */
             snprintf(fp, sizeof fp, "%s/failpat-w47b.example", wd); FILE *x = fopen(fp, "w"); if (x) { fputs(pats[i], x); fclose(x); }
@@ -1313,6 +1317,54 @@ char q2[600];
         snprintf(c3, sizeof c3, "{\"session_id\":\"%s\"}", LS);
         r = call(&CLI, "session.renew_lease", c3); CHECK_STR(errcode(r), "conflict"); aj_free(r); /* a lapsed lease is not revived */
     }
+#ifdef AA_HAVE_AER_VT
+    { /* F011 six mixed panes through aer-terminal's layout engine */
+        aj *r = NULL; char q11[600];
+#define LE(fmt, ...) (snprintf(q11, sizeof q11, "{\"name\":\"ws1\"," fmt "}", __VA_ARGS__), call(&CLI, "layout.edit", q11))
+        const char *kinds[6] = { "chat", "terminal", "note", "diff", "preview", "chat" };
+        for (int i = 0; i < 6; i++) { r = LE("\"op\":\"open\",\"kind\":\"%s\",\"ref\":\"r%d\"", kinds[i], i); CHECK(ok(r)); if (i == 5) CHECK(aj_get(r, "panes")->len == 6); aj_free(r); }
+        { aa_caller ag = { "agent", "x", "s-1", "local-user", "" }; r = call(&ag, "layout.edit", "{\"name\":\"ws1\",\"op\":\"equalize\"}"); CHECK_STR(errcode(r), "permission_denied"); aj_free(r); }
+        /* no two panes overlap, all inside the area */
+        r = call(&CLI, "layout.get", "{\"name\":\"ws1\"}");
+        { const aj *ps = aj_get(r, "panes"); bool fine = ps->len == 6;
+          for (size_t i = 0; i < ps->len; i++) { const aj *p1 = aj_at(ps, i); int x1 = (int)aj_num(p1, "x", 0), y1 = (int)aj_num(p1, "y", 0), w1 = (int)aj_num(p1, "w", 0), h1 = (int)aj_num(p1, "h", 0);
+            if (x1 < 0 || y1 < 0 || x1 + w1 > 1600 || y1 + h1 > 1000 || w1 <= 0 || h1 <= 0) fine = false;
+            for (size_t j = i + 1; j < ps->len; j++) { const aj *p2 = aj_at(ps, j); int x2 = (int)aj_num(p2, "x", 0), y2 = (int)aj_num(p2, "y", 0), w2 = (int)aj_num(p2, "w", 0), h2 = (int)aj_num(p2, "h", 0);
+              if (x1 < x2 + w2 && x2 < x1 + w1 && y1 < y2 + h2 && y2 < y1 + h1) fine = false; } }
+          CHECK(fine); }
+        aj_free(r);
+        r = LE("\"op\":\"arrange\",\"mode\":\"rows\"%s", ""); { bool all = true; for (size_t i = 0; i < 6; i++) if (aj_num(aj_at(aj_get(r, "panes"), i), "w", 0) != 1600) all = false; CHECK(all); } aj_free(r);
+        r = LE("\"op\":\"arrange\",\"mode\":\"columns\"%s", ""); { bool all = true; for (size_t i = 0; i < 6; i++) if (aj_num(aj_at(aj_get(r, "panes"), i), "h", 0) != 1000) all = false; CHECK(all); } aj_free(r);
+        r = LE("\"op\":\"arrange\",\"mode\":\"grid\"%s", ""); { int top = 0; for (size_t i = 0; i < 6; i++) if (aj_num(aj_at(aj_get(r, "panes"), i), "y", 1) == 0) top++; CHECK(top == 3); } aj_free(r);
+        r = LE("\"op\":\"arrange\",\"mode\":\"main_stack\",\"pane\":3%s", "");
+        { const aj *ps = aj_get(r, "panes"); bool main_ok = false; for (size_t i = 0; i < ps->len; i++) { const aj *p1 = aj_at(ps, i); if (aj_num(p1, "pane", 0) == 3) main_ok = aj_num(p1, "x", 1) == 0 && aj_num(p1, "h", 0) == 1000 && aj_num(p1, "w", 0) > 900; } CHECK(main_ok); }
+        aj_free(r);
+        r = LE("\"op\":\"maximize\",\"pane\":5%s", ""); CHECK(aj_bool(r, "maximized", false) && aj_get(r, "panes")->len == 1 && aj_num(aj_at(aj_get(r, "panes"), 0), "w", 0) == 1600); aj_free(r);
+        r = LE("\"op\":\"restore_all\"%s", ""); CHECK(!aj_bool(r, "maximized", true) && aj_get(r, "panes")->len == 6); aj_free(r);
+        r = LE("\"op\":\"arrange\",\"mode\":\"columns\"%s", ""); char cols_tree[2048]; snprintf(cols_tree, sizeof cols_tree, "%s", aj_str(r, "tree", "")); int div = (int)aj_num(aj_at(aj_get(r, "panes"), 0), "w", 0) + 1; aj_free(r);
+        /* a divider drag that is cancelled leaves everything as it was */
+        r = LE("\"op\":\"drag_begin\",\"x\":%d,\"y\":500", div); CHECK(ok(r)); aj_free(r);
+        r = LE("\"op\":\"drag_move\",\"x\":900,\"y\":500%s", ""); CHECK(ok(r) && aj_num(aj_at(aj_get(r, "panes"), 0), "w", 0) > 600); aj_free(r);
+        r = LE("\"op\":\"drag_cancel\"%s", ""); CHECK(ok(r)); CHECK_STR(aj_str(r, "tree", ""), cols_tree); aj_free(r);
+        /* drop to an edge: the preview changes nothing; the drop moves the pane */
+        r = LE("\"op\":\"drop\",\"pane\":6,\"target\":1,\"edge\":\"left\",\"preview\":true%s", ""); CHECK(ok(r) && aj_bool(r, "preview", false)); CHECK(strcmp(aj_str(r, "tree", ""), cols_tree)); aj_free(r);
+        r = call(&CLI, "layout.get", "{\"name\":\"ws1\"}"); CHECK_STR(aj_str(r, "tree", ""), cols_tree); aj_free(r);
+        r = LE("\"op\":\"drop\",\"pane\":6,\"target\":1,\"edge\":\"left\"%s", "");
+        { const aj *ps = aj_get(r, "panes"); int x6 = -1, x1 = -1; for (size_t i = 0; i < ps->len; i++) { if (aj_num(aj_at(ps, i), "pane", 0) == 6) x6 = (int)aj_num(aj_at(ps, i), "x", 0); if (aj_num(aj_at(ps, i), "pane", 0) == 1) x1 = (int)aj_num(aj_at(ps, i), "x", 0); } CHECK(x6 >= 0 && x6 < x1); }
+        aj_free(r);
+        /* stack two panes into one, then tile them out again */
+        r = LE("\"op\":\"stack\",\"pane\":5,\"target\":4%s", ""); CHECK(ok(r) && aj_get(r, "panes")->len == 5);
+        { const aj *ps = aj_get(r, "panes"); for (size_t i = 0; i < ps->len; i++) if (aj_num(aj_at(ps, i), "pane", 0) == 4) CHECK(aj_get(aj_at(ps, i), "items")->len == 2 && aj_num(aj_at(ps, i), "active", 0) == 1); }
+        aj_free(r);
+        r = LE("\"op\":\"tile\",\"pane\":4%s", ""); CHECK(ok(r) && aj_get(r, "panes")->len == 6); aj_free(r);
+        /* close one, then undo: it comes back in place */
+        r = call(&CLI, "layout.get", "{\"name\":\"ws1\"}"); char before_close[2048]; snprintf(before_close, sizeof before_close, "%s", aj_str(r, "tree", "")); aj_free(r);
+        r = LE("\"op\":\"close\",\"pane\":3%s", ""); CHECK(ok(r) && aj_get(r, "panes")->len == 5); aj_free(r);
+        r = LE("\"op\":\"undo\"%s", ""); CHECK(ok(r) && aj_get(r, "panes")->len == 6); CHECK_STR(aj_str(r, "tree", ""), before_close); aj_free(r);
+        r = LE("\"op\":\"drag_cancel\"%s", ""); CHECK_STR(errcode(r), "invalid_argument"); aj_free(r);
+#undef LE
+    }
+#endif
     { /* F070 an eight-column table: edit, reorder rows and columns, move a block selection, undo, Markdown round trip */
         aj *r = call(&CLI, "notes.create", "{\"title\":\"grid\",\"markdown\":\"# Plan\\n\\n| a | b | c | d | e | f | g | h |\\n|---|---|---|---|---|---|---|---|\\n| 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 |\\n| x | y |\\n\\nafter\\n\\n- [ ] task\"}");
         CHECK(ok(r)); char N[48], T[48], P[48], A[48], K[48]; const aj *bl = aj_get(aj_get(r, "note"), "blocks");

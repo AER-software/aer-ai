@@ -8,7 +8,7 @@ make sanitize && make verify && packaging/ios/build.sh
 ```
 Linux: `colima start` then build in the `aer-linux` image with openssh-client installed (F092 test) and ~/Aer-terminal mounted read-only as AA_AER_TERMINAL_DIR (F035; see docs/architecture.md).
 Then, in order: measure the remote model on a real Tailscale link (docs/models/remote-protocol.md) → models for other subsystems → pending features in
-docs/parity.csv (13 pending, 89 partial, 3 blocked, 1 untested-integration, 0 fully verified) → Android (blocked: NDK not installed;
+docs/parity.csv (12 pending, 90 partial, 3 blocked, 1 untested-integration, 0 fully verified) → Android (blocked: NDK not installed;
 installing needs the user's approval).
 
 ## Done (verified on this machine)
@@ -23,6 +23,7 @@ installing needs the user's approval).
   F093 per-user helper install on hosts: verified upload, api negotiation, atomic switch, rollback, uninstall.
   F094 remote folders confirmed by repository identity (shared root commit), used for placement.
   F096 restart-based move of a stopped session to another host: verified checkpoint, one writer, reconciliation after drops.
+  F011 workspace pane layouts on aer-terminal's layout engine (arrangements, drag/cancel, drop preview, stack/tile, undo).
 - Core, host, server, SDK, MCP, CLI, authorization, git hardening (see git log; earlier entries kept below)
 - Since acd4c3d (all tests pass: macOS clang+ASan/UBSan, gcc-14, Linux aarch64 gcc ASan):
   F040 history search/export/redact/purge · F060/F063 git actions (hunks, recovery, exact commit,

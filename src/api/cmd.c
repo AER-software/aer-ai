@@ -133,6 +133,8 @@ static const aa_cmd T[] = {
     { "hosts.map_path", NULL, NULL, "Confirm which folder on a host holds a local repository (same root commit required, not the same name)", "host_id:s*,local_path:s*,remote_path:s*", true, c_hosts_map_path },
     { "session.migrate", NULL, NULL, "Move a stopped session to another machine (restart-based): checkpoint commit, staged, unstaged and chosen untracked files plus a summary, verify them there, then hand over", "session_id:s*,host_id:s*,untracked:a,prompt:s,lease_s:i,fixture_scenario:s", true, c_session_migrate },
     { "session.migrate_status", NULL, NULL, "State of a move; reconciles a hand-over whose answer was lost", "session_id:s*", true, c_session_migrate_status },
+    { "layout.get", NULL, NULL, "A workspace's panes and their rectangles for an area (w, h, gap)", "name:s*,w:i,h:i,gap:i", false, c_layout_get },
+    { "layout.edit", NULL, NULL, "Change a workspace layout: open, close, focus, maximize, restore_all, equalize, arrange (rows, columns, grid, main_stack), resize, drop (preview), stack, tile, drag_begin/move/end/cancel, undo", "name:s*,op:s*,pane:i,target:i,kind:s,ref:s,split:s,mode:s,dir:s,edge:s,delta:n,x:i,y:i,w:i,h:i,gap:i,preview:b", true, c_layout_edit },
     { "workers.place", NULL, NULL, "Start work on a named trusted host (explicit placement) with a lease the host enforces", "host_id:s*,cwd:s,project:s,prompt:s*,agent:s,model_id:s,mode:s,lease_s:i,fixture_scenario:s", true, c_workers_place },
     { "workers.status", NULL, NULL, "Reconcile a worker with its host and renew its lease; unreachable shows when it is fenced", "worker_id:s*", true, c_workers_status },
     { "workers.stop", NULL, NULL, "Stop a worker on its host", "worker_id:s*", true, c_workers_stop },
