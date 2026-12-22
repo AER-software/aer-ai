@@ -1,0 +1,111 @@
+/* F079 simulators beside a session. A person picks a simulator by its id for one session and
+ * names the app under test; that grant is the only device and app the session's tools can reach
+ * (no udid argument exists on actions, so choosing another device revokes the old one). Actions go
+ * through simctl: launch, terminate, open a URL in the app, screenshot (the app is brought forward
+ * first). UI test results are recorded against that app only. Android needs adb and an emulator,
+ * which are reported when missing. */
+#include "cmd_int.h"
+#include <ctype.h>
+#include <limits.h>
+#include <sys/stat.h>
+
+static char simout[1 << 20];
+static int simctl(const char *const *tail, int *code) {
+    const char *argv[16]; size_t n = 0; char xb[PATH_MAX];
+    const char *o = getenv("AER_AI_SIMCTL"); /* tests: a stand-in */
+    if (o && *o) argv[n++] = o;
+    else { if (aa_which("xcrun", NULL, xb, sizeof xb)) return -1; argv[n++] = xb; argv[n++] = "simctl"; }
+    for (; *tail && n < 15; tail++) argv[n++] = *tail;
+    argv[n] = NULL; simout[0] = 0;
+    return aa_run_capture(argv, "/", 60000, simout, sizeof simout, code);
+}
+static bool udid_ok(const char *u) { if (!u || strlen(u) != 36) return false; for (; *u; u++) if (!(isxdigit((unsigned char)*u) || *u == '-')) return false; return true; }
+static bool bundle_ok(const char *b) { if (!b || !*b || strlen(b) > 155 || *b == '-' || *b == '.') return false; for (; *b; b++) if (!(isalnum((unsigned char)*b) || strchr("-.", *b))) return false; return true; }
+static aj *list_devices(aa_buf *err) {
+    const char *t[] = { "list", "devices", "available", "-j", NULL }; int code = 0;
+    if (simctl(t, &code) || code) { aa_buf_puts(err, "simctl is not available (Xcode command line tools with simulators are needed)"); return NULL; }
+    const char *e; aj *j = aj_parse(simout, strlen(simout), &e);
+    if (!j || !aj_get(j, "devices")) { aj_free(j); aa_buf_puts(err, "simctl gave an unreadable device list"); return NULL; }
+    aj *out = aj_new(AJ_ARR);
+    for (const aj *rt = aj_get(j, "devices")->child; rt; rt = rt->next) for (const aj *d = rt->child; d; d = d->next) {
+        if (!udid_ok(aj_str(d, "udid", ""))) continue;
+        aj *x = aj_new(AJ_OBJ); aj_set_str(x, "udid", aj_str(d, "udid", "")); aj_set_str(x, "name", aj_str(d, "name", "")); aj_set_str(x, "state", aj_str(d, "state", ""));
+        const char *dot = strrchr(rt->key ? rt->key : "", '.'); aj_set_str(x, "runtime", dot ? dot + 1 : ""); aj_set_str(x, "platform", "ios");
+        aj_push(out, x);
+    }
+    aj_free(j);
+    return out;
+}
+
+CMD(c_devices_list) {
+    aa_buf e = {0}; aj *d = list_devices(&e);
+    jw_key(w, "simulators"); if (d) jw_value(w, d); else { jw_arr(w); jw_end_arr(w); jw_kstr(w, "ios_unavailable", aa_buf_cstr(&e)); }
+    char ab[PATH_MAX]; bool adb = !aa_which("adb", NULL, ab, sizeof ab);
+    jw_key(w, "android"); jw_obj(w); jw_kbool(w, "available", adb); if (!adb) jw_kstr(w, "needs", "Android SDK platform-tools (adb) and an emulator image; not installed on this computer"); jw_end_obj(w);
+    aj_free(d); aa_buf_free(&e);
+    return 0;
+}
+CMD(c_devices_select) {
+    if (!local_person(c)) FAIL(E_DENIED, "a person chooses which simulator a session may use");
+    const char *sid = sarg(a, "session_id"), *u = sarg(a, "udid"), *app = sarg(a, "app");
+    aj *s = sid ? obj_copy(h, AC_COLL_SESSIONS, sid) : NULL; if (!s || !cmd_visible(h, c, s)) { aj_free(s); FAIL(E_NOT_FOUND, "session not found"); }
+    if (!udid_ok(u) || !bundle_ok(app)) { aj_free(s); FAIL(E_INVALID, "udid (the simulator's id) and app (the bundle id under test) are required"); }
+    aj *d = list_devices(err); if (!d) { aj_free(s); return E_UNAVAILABLE; }
+    bool found = false; for (const aj *x = d->child; x; x = x->next) if (!strcmp(aj_str(x, "udid", ""), u)) found = true;
+    aj_free(d);
+    if (!found) { aj_free(s); FAIL(E_NOT_FOUND, "no available simulator has that id"); }
+    aa_coll *ss = aa_host_coll(h, AC_COLL_SESSIONS); /* one session per simulator */
+    for (size_t i = 0; i < ss->n; i++) if (strcmp(ss->o[i].id, sid) && !strcmp(aj_str(aj_get(ss->o[i].v, "device"), "udid", ""), u)) { char m[120]; snprintf(m, sizeof m, "that simulator is in use by session %s", ss->o[i].id); aj_free(s); FAIL(E_CONFLICT, "%s", m); }
+    char old[48]; snprintf(old, sizeof old, "%s", aj_str(aj_get(s, "device"), "udid", ""));
+    aj *g = aj_new(AJ_OBJ); aj_set_str(g, "udid", u); aj_set_str(g, "app", app); aj_set_num(g, "gen", aj_num(aj_get(s, "device"), "gen", 0) + 1);
+    aj_set(s, "device", g); aa_host_put(h, AC_COLL_SESSIONS, sid, s);
+    aj *ev = aj_new(AJ_OBJ); aj_set_str(ev, "k", "status"); char t[200];
+    if (*old && strcmp(old, u)) snprintf(t, sizeof t, "Simulator access moved: %s revoked, %s granted for %s", old, u, app); else snprintf(t, sizeof t, "Simulator %s granted for %s", u, app);
+    aj_set_str(ev, "t", t); aa_host_event(h, sid, ev);
+    jw_kstr(w, "udid", u); jw_kstr(w, "app", app); if (*old && strcmp(old, u)) jw_kstr(w, "revoked", old);
+    return 0;
+}
+CMD(c_devices_act) {
+    const char *sid = cmd_caller_session(c, a, "session_id"), *act = aj_str(a, "action", "");
+    const aj *s = sid ? obj_get(h, AC_COLL_SESSIONS, sid) : NULL;
+    if (!s || !cmd_visible(h, c, s) || !cmd_agent_controls(h, c, sid)) FAIL(E_NOT_FOUND, "session not found");
+    const aj *g = aj_get(s, "device"); if (!g) FAIL(E_DENIED, "no simulator is granted to this session; a person selects one");
+    char u[48], app[160]; snprintf(u, sizeof u, "%s", aj_str(g, "udid", "")); snprintf(app, sizeof app, "%s", aj_str(g, "app", ""));
+    int code = 0;
+    if (!strcmp(act, "launch") || !strcmp(act, "terminate")) {
+        const char *t[] = { act, u, app, NULL };
+        if (simctl(t, &code) || code) FAIL(E_UNAVAILABLE, "simctl %s failed: %.200s", act, simout);
+    } else if (!strcmp(act, "open_url")) {
+        const char *url = sarg(a, "url"); if (!url || strncmp(url, "https://", 8) || strlen(url) > 2000) FAIL(E_INVALID, "open_url takes an https URL (it opens in the simulator)");
+        const char *t[] = { "openurl", u, url, NULL };
+        if (simctl(t, &code) || code) FAIL(E_UNAVAILABLE, "simctl openurl failed: %.200s", simout);
+    } else if (!strcmp(act, "screenshot")) {
+        const char *t1[] = { "launch", u, app, NULL }; /* the app under test in front, not whatever else is open */
+        if (simctl(t1, &code) || code) FAIL(E_UNAVAILABLE, "could not bring %s forward: %.200s", app, simout);
+        char dir[PATH_MAX], path[PATH_MAX + 80]; snprintf(dir, sizeof dir, "%s/shots", aa_host_dir(h)); mkdir(dir, 0700);
+        snprintf(path, sizeof path, "%s/%s-%lld.png", dir, sid, (long long)aa_now_ms());
+        const char *t2[] = { "io", u, "screenshot", path, NULL };
+        if (simctl(t2, &code) || code) FAIL(E_UNAVAILABLE, "screenshot failed: %.200s", simout);
+        jw_kstr(w, "path", path);
+    } else if (!strcmp(act, "tap") || !strcmp(act, "type")) {
+        FAIL(E_UNAVAILABLE, "taps and typing need a UI test runner (XCUITest) for %s; simctl alone cannot send them", app);
+    } else FAIL(E_INVALID, "action is launch, terminate, open_url, screenshot, tap or type");
+    jw_kstr(w, "udid", u); jw_kstr(w, "app", app);
+    return 0;
+}
+CMD(c_devices_record) {
+    const char *sid = cmd_caller_session(c, a, "session_id");
+    const aj *s0 = sid ? obj_get(h, AC_COLL_SESSIONS, sid) : NULL;
+    if (!s0 || !cmd_visible(h, c, s0) || !cmd_agent_controls(h, c, sid)) FAIL(E_NOT_FOUND, "session not found");
+    const aj *g = aj_get(s0, "device"); if (!g) FAIL(E_DENIED, "no simulator is granted to this session");
+    const char *nm = sarg(a, "name"); if (!nm || !*nm || strlen(nm) > 200) FAIL(E_INVALID, "name: the test's name");
+    if (sarg(a, "app") && strcmp(sarg(a, "app"), aj_str(g, "app", ""))) FAIL(E_DENIED, "results are recorded only for the app under test (%s)", aj_str(g, "app", ""));
+    aj *s = obj_copy(h, AC_COLL_SESSIONS, sid); aj *ts = aj_get(s, "ui_tests"); if (!ts) { aj_set(s, "ui_tests", aj_new(AJ_ARR)); ts = aj_get(s, "ui_tests"); }
+    aj *x = aj_new(AJ_OBJ); aj_set_str(x, "name", nm); aj_set_bool(x, "passed", aj_bool(a, "passed", false)); aj_set_str(x, "app", aj_str(g, "app", "")); aj_set_str(x, "udid", aj_str(g, "udid", ""));
+    if (sarg(a, "details")) { char dt[2001]; snprintf(dt, sizeof dt, "%s", sarg(a, "details")); aj_set_str(x, "details", dt); }
+    aj_set_num(x, "at", (double)aa_host_now(h)); aj_push(ts, x);
+    while (ts->len > 200) aj_free(aj_detach_at(ts, 0));
+    aa_host_put(h, AC_COLL_SESSIONS, sid, s);
+    jw_kbool(w, "recorded", true);
+    return 0;
+}

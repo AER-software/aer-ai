@@ -27,7 +27,9 @@ MCP clients; event sources (HMAC-signed webhooks); scheduled and routed runs.
 
 - F075 preview: http(s) only, no file:, javascript: or data: pages; each worktree gets its own browser profile id so cookies and storage never cross worktrees; the host never launches a browser.
 
-- F078 desktop automation: apps need a person's approval; one lease holder per window; protected and key-looking text stays in memory only and is wiped on use or Stop; only the local person's client executes or controls steps; Stop revokes everything pending.
+- F078 desktop automation: apps need a person's approval; window ownership comes from the local accessibility client, never from a worker; one lease holder per window, workers act only for sessions they control; withdrawing approval revokes leases and waiting steps; protected and key-looking text stays in memory only and is wiped on use or Stop; only the local person's client executes or controls steps; Stop revokes everything pending.
+
+- F079 simulators: a person grants one simulator and one app per session; actions carry no device id, so a new grant revokes the old; results are recorded only for the granted app; screenshots bring that app forward first.
 
 ## Residual risks (accepted, documented)
 - F103: the key detector is pattern-based and can miss keys an observer then reads in session.read.

@@ -1558,9 +1558,17 @@ char q2[600];
         snprintf(q8, sizeof q8, "{\"cwd\":\"%s\",\"agent\":\"fixture\",\"title\":\"w1\",\"worktree\":false}", proj); open_sess(q8, W1);
         snprintf(q8, sizeof q8, "{\"cwd\":\"%s\",\"agent\":\"fixture\",\"title\":\"w2\",\"worktree\":false}", proj); open_sess(q8, W2);
         aa_caller a1 = { "agent", "x", W1, "local-user", "" }, a2 = { "agent", "x", W2, "local-user", "" };
-        r = call(&a1, "desktop.lease", "{\"window_id\":\"win1\",\"app\":\"com.example.notes\"}"); CHECK_STR(errcode(r), "permission_denied"); aj_free(r); /* not approved yet */
+        r = call(&a1, "desktop.lease", "{\"window_id\":\"win1\",\"app\":\"com.example.notes\"}"); CHECK_STR(errcode(r), "not_found"); aj_free(r); /* nothing reported or approved yet */
         r = call(&a1, "desktop.allow", "{\"app\":\"com.example.notes\"}"); CHECK_STR(errcode(r), "permission_denied"); aj_free(r); /* agents never approve */
         r = call(&CLI, "desktop.allow", "{\"app\":\"com.example.notes\"}"); CHECK(ok(r)); aj_free(r);
+        r = call(&a1, "desktop.lease", "{\"window_id\":\"win1\"}"); CHECK_STR(errcode(r), "not_found"); aj_free(r); /* no window reported yet */
+        r = call(&a1, "desktop.windows", "{\"windows\":{\"win1\":\"com.example.notes\"}}"); CHECK_STR(errcode(r), "permission_denied"); aj_free(r);
+        r = call(&CLI, "desktop.windows", "{\"windows\":{\"win1\":\"com.example.notes\",\"win9\":\"com.bank.app\"}}"); CHECK(ok(r)); aj_free(r);
+        r = call(&a1, "desktop.lease", "{\"window_id\":\"win9\",\"app\":\"com.example.notes\"}"); CHECK_STR(errcode(r), "conflict"); aj_free(r); /* claiming another app's window */
+        r = call(&a1, "desktop.lease", "{\"window_id\":\"win9\"}"); CHECK_STR(errcode(r), "permission_denied"); aj_free(r); /* that app is not approved */
+        { snprintf(q8, sizeof q8, "{\"session_id\":\"%s\",\"window_id\":\"win1\"}", W2); r = call(&a1, "desktop.lease", q8); CHECK_STR(errcode(r), "not_found"); aj_free(r); } /* an agent acts only for sessions it controls */
+        r = call(&a1, "desktop.lease", "{\"window_id\":\"win1\"}"); CHECK(ok(r)); aj_free(r);
+        r = call(&a2, "desktop.lease", "{\"window_id\":\"win1\"}"); CHECK_STR(errcode(r), "conflict"); aj_free(r);
         r = call(&a1, "desktop.lease", "{\"window_id\":\"win1\",\"app\":\"com.example.notes\"}"); CHECK(ok(r)); aj_free(r);
         r = call(&a2, "desktop.lease", "{\"window_id\":\"win1\",\"app\":\"com.example.notes\"}"); CHECK_STR(errcode(r), "conflict"); CHECK(strstr(aj_str(aj_get(r, "error"), "message", ""), W1)); aj_free(r);
         r = call(&a2, "desktop.act", "{\"window_id\":\"win1\",\"action\":\"click\",\"x\":5,\"y\":5}"); CHECK_STR(errcode(r), "conflict"); aj_free(r);
@@ -1587,6 +1595,47 @@ char q2[600];
         r = call(&a1, "desktop.lease", "{\"window_id\":\"win1\",\"app\":\"com.example.notes\"}"); CHECK(ok(r)); aj_free(r); /* an unrenewed lease lapses */
         aa_host_set_clock(H, NULL); g_clock_off = 0;
         r = call(&CLI, "desktop.timeline", "{}"); { char *dd = aj_dump(r); CHECK(strstr(dd, "\"revoked\"") && strstr(dd, "\"skipped\"") && strstr(dd, "field filled") && !strstr(dd, "sk-ant-api03")); free(dd); } aj_free(r);
+        r = call(&a1, "desktop.act", "{\"window_id\":\"win1\",\"action\":\"click\",\"x\":3,\"y\":3}"); CHECK_STR(aj_str(r, "state", ""), "pending"); aj_free(r);
+        r = call(&CLI, "desktop.allow", "{\"app\":\"com.example.notes\",\"allow\":false}"); CHECK(ok(r)); aj_free(r);
+        r = call(&CLI, "desktop.next", "{}"); CHECK(!aj_get(r, "step")); aj_free(r); /* withdrawn approval revoked the waiting click */
+        r = call(&a1, "desktop.act", "{\"window_id\":\"win1\",\"action\":\"click\",\"x\":3,\"y\":3}"); CHECK_STR(errcode(r), "conflict"); aj_free(r); /* and the lease */
+    }
+    { /* F079 simulator by id per session: switching revokes, results only for the app under test */
+        char sd[700], q9[900], D1[48], D2[48]; aj *r;
+        snprintf(sd, sizeof sd, "%s/simctl", root);
+        FILE *sf = fopen(sd, "w");
+        fprintf(sf, "#!/bin/sh\necho \"$*\" >> '%s/simctl.log'\ncase \"$1\" in\n"
+                    "list) echo '{\"devices\":{\"com.apple.CoreSimulator.SimRuntime.iOS-26-5\":[{\"udid\":\"8886D1A3-76A3-4287-831C-0FEE26630DF6\",\"name\":\"iPhone 17 Pro\",\"state\":\"Shutdown\",\"isAvailable\":true},{\"udid\":\"11111111-2222-3333-4444-555555555555\",\"name\":\"iPad\",\"state\":\"Booted\",\"isAvailable\":true}]}}' ;;\n"
+                    "launch) echo \"$3: 4242\" ;;\nio) printf 'PNG' > \"$4\" ;;\n*) ;;\nesac\n", root);
+        fclose(sf); chmod(sd, 0755); setenv("AER_AI_SIMCTL", sd, 1);
+        snprintf(q9, sizeof q9, "{\"cwd\":\"%s\",\"agent\":\"fixture\",\"title\":\"d1\",\"worktree\":false}", proj); open_sess(q9, D1);
+        snprintf(q9, sizeof q9, "{\"cwd\":\"%s\",\"agent\":\"fixture\",\"title\":\"d2\",\"worktree\":false}", proj); open_sess(q9, D2);
+        aa_caller ag = { "agent", "x", D1, "local-user", "" };
+        r = call(&CLI, "devices.list", "{}"); CHECK(aj_get(r, "simulators")->len == 2); CHECK(aj_get(aj_get(r, "android"), "available") != NULL); aj_free(r);
+        r = call(&ag, "devices.act", "{\"action\":\"launch\"}"); CHECK_STR(errcode(r), "permission_denied"); aj_free(r); /* nothing granted yet */
+        snprintf(q9, sizeof q9, "{\"session_id\":\"%s\",\"udid\":\"8886D1A3-76A3-4287-831C-0FEE26630DF6\",\"app\":\"com.example.app\"}", D1);
+        r = call(&ag, "devices.select", q9); CHECK_STR(errcode(r), "permission_denied"); aj_free(r); /* agents do not choose devices */
+        r = call(&CLI, "devices.select", q9); CHECK(ok(r)); aj_free(r);
+        snprintf(q9, sizeof q9, "{\"session_id\":\"%s\",\"udid\":\"8886D1A3-76A3-4287-831C-0FEE26630DF6\",\"app\":\"com.example.app\"}", D2);
+        r = call(&CLI, "devices.select", q9); CHECK_STR(errcode(r), "conflict"); aj_free(r); /* one session per simulator */
+        snprintf(q9, sizeof q9, "{\"session_id\":\"%s\",\"udid\":\"99999999-2222-3333-4444-555555555555\",\"app\":\"com.example.app\"}", D2);
+        r = call(&CLI, "devices.select", q9); CHECK_STR(errcode(r), "not_found"); aj_free(r);
+        r = call(&ag, "devices.act", "{\"action\":\"screenshot\"}"); CHECK(ok(r)); { struct stat sst; CHECK(stat(aj_str(r, "path", ""), &sst) == 0); } aj_free(r);
+        r = call(&ag, "devices.act", "{\"action\":\"open_url\",\"url\":\"javascript:x\"}"); CHECK_STR(errcode(r), "invalid_argument"); aj_free(r);
+        r = call(&ag, "devices.act", "{\"action\":\"tap\",\"x\":1,\"y\":1}"); CHECK_STR(errcode(r), "unavailable"); CHECK(strstr(aj_str(aj_get(r, "error"), "message", ""), "XCUITest")); aj_free(r);
+        r = call(&ag, "devices.record_result", "{\"name\":\"login works\",\"passed\":true,\"app\":\"com.other.mail\"}"); CHECK_STR(errcode(r), "permission_denied"); aj_free(r);
+        r = call(&ag, "devices.record_result", "{\"name\":\"login works\",\"passed\":true}"); CHECK(ok(r)); aj_free(r);
+        /* switching devices revokes the earlier one: actions now reach only the new id */
+        snprintf(q9, sizeof q9, "{\"session_id\":\"%s\",\"udid\":\"11111111-2222-3333-4444-555555555555\",\"app\":\"com.example.app\"}", D1);
+        r = call(&CLI, "devices.select", q9); CHECK_STR(aj_str(r, "revoked", ""), "8886D1A3-76A3-4287-831C-0FEE26630DF6"); aj_free(r);
+        snprintf(q9, sizeof q9, "%s/simctl.log", root); unlink(q9);
+        r = call(&ag, "devices.act", "{\"action\":\"terminate\"}"); CHECK(ok(r)); aj_free(r);
+        { char lg[400] = ""; FILE *lf = fopen(q9, "r"); if (lf) { size_t nn = fread(lg, 1, sizeof lg - 1, lf); lg[nn] = 0; fclose(lf); }
+          CHECK(strstr(lg, "terminate 11111111-2222-3333-4444-555555555555 com.example.app") && !strstr(lg, "8886D1A3")); }
+        snprintf(q9, sizeof q9, "{\"session_id\":\"%s\",\"udid\":\"8886D1A3-76A3-4287-831C-0FEE26630DF6\",\"app\":\"com.example.app\"}", D2);
+        r = call(&CLI, "devices.select", q9); CHECK(ok(r)); aj_free(r); /* the released simulator is free for another session */
+        CHECK(transcript_has(D1, "8886D1A3-76A3-4287-831C-0FEE26630DF6 revoked"));
+        unsetenv("AER_AI_SIMCTL");
     }
     { /* F070 an eight-column table: edit, reorder rows and columns, move a block selection, undo, Markdown round trip */
         aj *r = call(&CLI, "notes.create", "{\"title\":\"grid\",\"markdown\":\"# Plan\\n\\n| a | b | c | d | e | f | g | h |\\n|---|---|---|---|---|---|---|---|\\n| 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 |\\n| x | y |\\n\\nafter\\n\\n- [ ] task\"}");
