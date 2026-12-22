@@ -63,7 +63,7 @@ static const aa_cmd T[] = {
     { "session.list", "diri_list_sessions", NULL, "List sessions, most recent first", "include_archived:b,running_only:b,project:s,parent_session_id:s,host:s,limit:i,offset:i,include_snoozed:b,pinned_only:b,hide_settled:b,state:s,query:s,sort:s=recent|order|created,group_by:s=folder|host|parent", false, c_session_list },
     { "session.read", "diri_read_session", NULL, "Recent messages, status and final answer", "session_id:s,last_n:i,include_steps:b,max_chars:i,after:i", false, c_session_read },
     { "session.follow", NULL, NULL, "Events after a cursor (optionally wait for new ones)", "session_id:s*,after:i,limit:i,wait:b,timeout_s:n", false, c_session_follow },
-    { "session.send", "diri_send_message", NULL, "Send a message: starts a turn, or queues/steers while one runs", "session_id:s*,prompt:s*,model_id:s,post_to_parent:b,reply_to_preview:s,steer:b", true, c_session_send },
+    { "session.send", "diri_send_message", NULL, "Send a message: starts a turn, or queues/steers while one runs; attachments [{path, lines} | {quote, source}] (dry_run previews them)", "session_id:s*,prompt:s*,model_id:s,post_to_parent:b,reply_to_preview:s,steer:b,attachments:a,dry_run:b", true, c_session_send },
     { "session.wait", "diri_wait_for_session", NULL, "Wait until a session finishes its turn (any of several)", "session_id:s,session_ids:a,timeout_s:n,poll_ms:i", false, c_session_wait },
     { "session.stop", NULL, NULL, "Stop the running turn (and tagged child work); queued messages pause", "session_id:s*", true, c_session_stop },
     { "session.close", "diri_close_session", NULL, "Stop and close a session; results are kept", "session_id:s*,force:b", true, c_session_close },

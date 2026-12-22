@@ -501,11 +501,39 @@ int main(void) {
         r = call(&CLI, "settings.revert", "{\"layer\":\"user\",\"key\":\"discovery.external\"}"); aj_free(r);
         unsetenv("CLAUDE_CONFIG_DIR"); unsetenv("CODEX_HOME");
     }
+    { /* F025 attachments: eight files and a quote, line ranges, images by path; oversize, traversal and uploads refused */
+        char ad[700], c2[1800], qq[4000], AS[48];
+        snprintf(ad, sizeof ad, "%s/att25", root);
+        snprintf(c2, sizeof c2, "mkdir -p '%s/sub' && cd '%s' && for i in 1 2 3 4 5 6 7 8; do echo \"content $i\" > f$i.txt; done && printf 'l1\\nl2\\nl3\\nl4\\nl5\\n' > five.txt && "
+                 "printf '\\211PNG\\r\\n' > pic.png && head -c 300000 /dev/zero | tr '\\0' 'x' > big.txt && printf 'a\\n```\\nb\\n' > fenced.md && ln -s /etc/hosts sub/link", ad, ad); CHECK(system(c2) == 0);
+        snprintf(qq, sizeof qq, "{\"cwd\":\"%s\",\"agent\":\"fixture\",\"title\":\"att\",\"worktree\":false}", ad); open_sess(qq, AS);
+        aa_buf L = {0}; for (int i = 1; i <= 8; i++) aa_buf_printf(&L, "{\"path\":\"f%d.txt\"},", i);
+        snprintf(qq, sizeof qq, "{\"session_id\":\"%s\",\"prompt\":\"look\",\"dry_run\":true,\"attachments\":[%s{\"quote\":\"selected text\\nline two\",\"source\":\"README\"}]}", AS, aa_buf_cstr(&L));
+        aj *r = call(&CLI, "session.send", qq);
+        CHECK(ok(r) && aj_bool(r, "dry_run", false) && aj_get(r, "attachments")->len == 9 && aj_num(aj_at(aj_get(r, "attachments"), 0), "bytes", 0) == 10 && !strcmp(aj_str(aj_at(aj_get(r, "attachments"), 0), "destination", ""), "inline in the message")); aj_free(r);
+        CHECK(!transcript_has(AS, "content 1")); /* a preview sends nothing */
+        snprintf(qq, sizeof qq, "{\"session_id\":\"%s\",\"prompt\":\"look\",\"attachments\":[%s{\"quote\":\"selected text\\nline two\",\"source\":\"README\"},{\"path\":\"five.txt\",\"lines\":\"2-3\"},{\"path\":\"pic.png\"},{\"path\":\"fenced.md\"}]}", AS, aa_buf_cstr(&L));
+        aa_buf_free(&L);
+        r = call(&CLI, "session.send", qq); CHECK(ok(r) && aj_num(r, "attachments", 0) == 12); aj_free(r);
+        CHECK(pump_until(AS, "succeeded"));
+        CHECK(transcript_has(AS, "File f8.txt:") && transcript_has(AS, "content 8") && transcript_has(AS, "Quoted from README:\\n> selected text\\n> line two"));
+        CHECK(transcript_has(AS, "File five.txt, lines 2-3:\\n```\\nl2\\nl3\\n```") && transcript_has(AS, "Attached image (read it from this path)") && transcript_has(AS, "````\\na\\n```\\nb\\n````"));
+        static const char *const badl[][2] = { { "{\"path\":\"big.txt\"}", "invalid_argument" }, { "{\"path\":\"sub/link\"}", "permission_denied" }, { "{\"path\":\"../att25/../\"}", "permission_denied" },
+            { "{\"path\":\"nope.txt\"}", "not_found" }, { "{\"data\":\"aGk=\",\"name\":\"x.txt\"}", "invalid_argument" }, { "{\"path\":\"five.txt\",\"lines\":\"9-12\"}", "invalid_argument" } };
+        for (size_t i = 0; i < sizeof badl / sizeof *badl; i++) {
+            snprintf(qq, sizeof qq, "{\"session_id\":\"%s\",\"prompt\":\"x\",\"attachments\":[%s]}", AS, badl[i][0]);
+            r = call(&CLI, "session.send", qq); if (strcmp(errcode(r), badl[i][1])) fprintf(stderr, "  attachment case %zu: %s\n", i, aj_str(aj_get(r, "error"), "message", "ok")); CHECK_STR(errcode(r), badl[i][1]); aj_free(r);
+        }
+        r = call(&CLI, "session.send", "{\"session_id\":\"x\",\"prompt\":\"x\",\"attachments\":[{\"path\":\"a\"}]}"); CHECK_STR(errcode(r), "not_found"); aj_free(r);
+        { aa_buf m = {0}; for (int i = 0; i < 17; i++) aa_buf_printf(&m, "%s{\"quote\":\"q\"}", i ? "," : ""); snprintf(qq, sizeof qq, "{\"session_id\":\"%s\",\"prompt\":\"x\",\"attachments\":[%s]}", AS, aa_buf_cstr(&m)); aa_buf_free(&m);
+          r = call(&CLI, "session.send", qq); CHECK_STR(errcode(r), "invalid_argument"); aj_free(r); }
+    }
     { /* F087 bots: no keys stored, memory edits compared then applied, export/import, revoked connector left out */
         char qq[2400], BT[48], SRC[48];
         snprintf(qq, sizeof qq, "{\"kind\":\"folder\",\"path\":\"%s\",\"name\":\"docs87\"}", proj);
         aj *r = call(&CLI, "sources.connect", qq); CHECK(ok(r)); snprintf(SRC, sizeof SRC, "%s", aj_str(r, "source_id", "")); aj_free(r);
         r = call(&CLI, "bots.save", "{\"name\":\"triage\",\"agent\":\"fixture\",\"api_key\":\"x\"}"); CHECK_STR(errcode(r), "invalid_argument"); aj_free(r);
+        { aa_caller mob = { "mobile", "phone", NULL, "local-user", "" }; r = call(&mob, "bots.save", "{\"name\":\"x\",\"agent\":\"fixture\"}"); CHECK_STR(errcode(r), "permission_denied"); aj_free(r); }
         r = call(&CLI, "bots.save", "{\"name\":\"triage\",\"agent\":\"fixture\",\"instructions\":\"use sk-ant-api03-abcdefghijklmnop\"}"); CHECK_STR(errcode(r), "invalid_argument"); aj_free(r);
         r = call(&CLI, "bots.save", "{\"name\":\"triage\",\"agent\":\"fixture\",\"instructions\":\"use ghp_0123456789abcdefghijABCDEFGHIJ0123456789\"}"); CHECK_STR(errcode(r), "invalid_argument"); aj_free(r);
         snprintf(qq, sizeof qq, "{\"name\":\"triage\",\"agent\":\"fixture\",\"project\":\"%s\",\"instructions\":\"Sort new issues.\",\"memory\":\"likes small PRs\\nteam is EU\",\"tools\":[\"%s\"],\"schedule\":\"0 9 * * 1-5\"}", proj, SRC);
@@ -569,6 +597,13 @@ int main(void) {
         r = call(&CLI, "terminal.search", qq); CHECK(aj_num(r, "total_matches", 1) == 0); aj_free(r);
         snprintf(qq, sizeof qq, "{\"session_id\":\"%s\",\"query\":\"[redacted]\"}", TS);
         r = call(&CLI, "terminal.search", qq); CHECK(aj_num(r, "total_matches", 0) == 1 && aj_num(r, "lines_scanned", 0) == 1000000); aj_free(r);
+        { /* a needle longer than one read buffer's carry-over (5 KiB) is still found */
+          aa_buf big = {0}; aa_buf_puts(&big, "pre "); for (int i = 0; i < 5000; i++) aa_buf_putc(&big, 'Q'); aa_buf_puts(&big, "END post\n");
+          aj *ev = aj_new(AJ_OBJ); aj_set_str(ev, "k", "pty"); aj_set_str(ev, "t", aa_buf_cstr(&big)); aa_host_event(H, TS, ev);
+          aj *ra = aj_new(AJ_OBJ); aj_set_str(ra, "session_id", TS); aj_set_str(ra, "text", aa_buf_cstr(&big) + 4); char *rq = aj_dump(ra); aj_free(ra); aa_buf_free(&big);
+          r = call(&CLI, "session.redact", rq); free(rq); CHECK(ok(r)); aj_free(r);
+          snprintf(qq, sizeof qq, "{\"session_id\":\"%s\",\"query\":\"QQQQEND\"}", TS);
+          r = call(&CLI, "terminal.search", qq); CHECK(aj_num(r, "total_matches", 1) == 0); aj_free(r); }
         { char lp[1200]; aa_host_term_path(H, TS, 0, lp, sizeof lp); struct stat tst; CHECK(stat(lp, &tst) == 0);
           snprintf(qq, sizeof qq, "{\"session_id\":\"%s\"}", TS); r = call(&CLI, "session.purge", qq); CHECK(ok(r)); aj_free(r);
           CHECK(stat(lp, &tst) != 0); }

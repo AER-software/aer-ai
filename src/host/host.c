@@ -239,14 +239,15 @@ void aa_host_term_drop(aa_host *h, const char *sid) {
 int aa_host_term_redact(aa_host *h, const char *sid, const char *needle, const char *with) {
     if (!sid_safe(sid)) return 0;
     size_t nl = strlen(needle), wl = strlen(with); int total = 0;
-    if (!nl || nl > 4096) return 0;
+    if (!nl) return 0;
+    if (nl > (1u << 20)) return -1; /* fail closed: the caller reports that nothing was changed */
     for (int which = 0; which < 2; which++) {
         char lp[PATH_MAX], tp[PATH_MAX]; aa_host_term_path(h, sid, which, lp, sizeof lp); snprintf(tp, sizeof tp, "%s.redact", lp);
         FILE *in = fopen(lp, "rb"); if (!in) continue;
         int fd = open(tp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC | O_NOFOLLOW, 0600);
         FILE *out = fd >= 0 ? fdopen(fd, "wb") : NULL;
         if (!out) { if (fd >= 0) close(fd); fclose(in); return -1; }
-        enum { CH = 65536 }; char *buf = malloc(CH + 4096); size_t have = 0, k; int n = 0; bool bad = !buf;
+        enum { CH = 65536 }; char *buf = malloc(CH + nl); size_t have = 0, k; int n = 0; bool bad = !buf; /* carry-over < nl */
         while (!bad && (k = fread(buf + have, 1, CH, in)) > 0) {
             have += k;
             size_t i = 0, safe = have >= nl ? have - (nl - 1) : 0; /* bytes that cannot start a match spanning into the next read */

@@ -378,7 +378,28 @@ CMD(c_session_follow) {
     return 0;
 }
 
+static int send_core(ARGS);
+/* F025: attachments are checked and expanded before anything is sent; dry_run shows where they go */
 CMD(c_session_send) {
+    const aj *att = aj_get(a, "attachments");
+    if (!att && !aj_bool(a, "dry_run", false)) return send_core(h, c, a, w, err);
+    const char *sid = sarg(a, "session_id");
+    aj *s0 = sid ? controlled_session(h, c, sid) : NULL;
+    if (!s0) FAIL(E_NOT_FOUND, "session not found");
+    aa_buf extra = {0};
+    int r = cmd_attachments(h, c, s0, att, &extra, aj_bool(a, "dry_run", false) ? w : NULL, err);
+    if (r || aj_bool(a, "dry_run", false)) {
+        if (!r) { jw_kbool(w, "dry_run", true); jw_kstr(w, "agent", aj_str(s0, "agent", "")); jw_kint(w, "message_bytes", (long long)(strlen(aj_str(a, "prompt", "")) + extra.n)); }
+        aa_buf_free(&extra); return r;
+    }
+    aj *na = aj_clone(a); aa_buf full = {0};
+    aa_buf_printf(&full, "%s", aj_str(a, "prompt", "")); aa_buf_put(&full, extra.p ? extra.p : "", extra.n);
+    aj_set_str(na, "prompt", aa_buf_cstr(&full)); aa_buf_free(&full); aa_buf_free(&extra);
+    r = send_core(h, c, na, w, err); aj_free(na);
+    if (!r) jw_kint(w, "attachments", (long long)att->len);
+    return r;
+}
+static int send_core(ARGS) {
     const char *sid = sarg(a, "session_id"), *prompt = sarg(a, "prompt");
     aj *s0 = sid ? controlled_session(h, c, sid) : NULL;
     if (!s0) FAIL(E_NOT_FOUND, "session not found");
@@ -1040,13 +1061,14 @@ static bool live_state(const char *st) { return !strcmp(st, "running") || !strnc
 /* replaces every occurrence of `needle` inside string values (keys untouched); returns count */
 static int redact_value(aj *v, const char *needle) {
     int n = 0;
-    if (v->t == AJ_STR && v->s && strstr(v->s, needle)) {
-        aa_buf b = {0}; size_t nl = strlen(needle);
-        for (const char *p = v->s, *q; (q = strstr(p, needle)); p = q + nl) {
-            aa_buf_put(&b, p, (size_t)(q - p)); aa_buf_puts(&b, "[redacted]"); n++;
-            if (!strstr(q + nl, needle)) { aa_buf_puts(&b, q + nl); break; }
+    if (v->t == AJ_STR && v->s) { /* over the whole length: strings may hold NUL bytes */
+        size_t nl = strlen(needle), len = v->sn, i = 0, last = 0; aa_buf b = {0}; int m = 0;
+        while (nl && i + nl <= len) {
+            if (v->s[i] == needle[0] && !memcmp(v->s + i, needle, nl)) { aa_buf_put(&b, v->s + last, i - last); aa_buf_puts(&b, "[redacted]"); m++; i += nl; last = i; }
+            else i++;
         }
-        free(v->s); v->s = aa_buf_take(&b);
+        if (m) { aa_buf_put(&b, v->s + last, len - last); free(v->s); v->sn = b.n; v->s = aa_buf_take(&b); n += m; }
+        else aa_buf_free(&b);
     }
     for (aj *ch = v->child; ch; ch = ch->next) n += redact_value(ch, needle);
     return n;
@@ -1057,7 +1079,7 @@ CMD(c_session_redact) {
     const char *sid = sarg(a, "session_id"), *needle = aj_str(a, "text", "");
     aj *s = sid ? visible_session(h, c, sid) : NULL;
     if (!s) FAIL(E_NOT_FOUND, "session not found");
-    if (strlen(needle) < 4) FAIL(E_INVALID, "text to redact must be at least 4 characters");
+    if (strlen(needle) < 4 || strlen(needle) > (1u << 20)) FAIL(E_INVALID, "text to redact must be 4 characters to 1 MiB");
     aa_transcript *t = aa_host_transcript(h, sid);
     int n = 0;
     for (size_t k = 0; t && k < t->n; k++) {

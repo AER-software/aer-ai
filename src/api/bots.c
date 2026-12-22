@@ -5,7 +5,6 @@
 #include "cmd_int.h"
 
 static bool local_person(const aa_caller *c) { return c && !c->session_id && c->kind && (!strcmp(c->kind, "cli") || !strcmp(c->kind, "ui") || !strcmp(c->kind, "sdk")); }
-static bool person(const aa_caller *c) { return !(c && c->session_id); }
 static aj *bot_get(aa_host *h, const aa_caller *c, const char *id) {
     char k[96]; snprintf(k, sizeof k, "bot:%s", id ? id : "");
     aj *b = obj_get(h, AC_COLL_SETTINGS, k);
@@ -35,7 +34,7 @@ static int check_secrets(const aj *v, aa_buf *err) {
 static const char *const FIELDS[] = { "name", "agent", "model_id", "project", "instructions", "memory", "schedule", NULL };
 
 CMD(c_bots_save) {
-    if (!person(c)) FAIL(E_DENIED, "bots are set up by people");
+    if (!local_person(c)) FAIL(E_DENIED, "bots are set up by a person at this computer (others propose memory changes)");
     int r = check_secrets(a, err); if (r) return r;
     const char *id = sarg(a, "bot_id"); char bid[48];
     aj *b0 = id ? bot_get(h, c, id) : NULL;
@@ -149,7 +148,7 @@ CMD(c_bots_export) {
     return 0;
 }
 CMD(c_bots_import) {
-    if (!person(c)) FAIL(E_DENIED, "bots are set up by people");
+    if (!local_person(c)) FAIL(E_DENIED, "bots are set up by a person at this computer");
     const char *t = sarg(a, "text");
     if (!t || strncmp(t, "---\n", 4) || strlen(t) > 256 * 1024) FAIL(E_INVALID, "text: an exported bot (starts with ---)");
     const char *end = strstr(t + 4, "\n---\n"); if (!end) FAIL(E_INVALID, "the header is not closed");
