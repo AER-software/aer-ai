@@ -46,6 +46,40 @@ static aj *remote_call(aa_host *h, const char *host_id, const char *cmd, const a
     return j;
 }
 
+/* F094: the root commits identify a repository; a folder of the same name elsewhere is not proof */
+static int roots(const char *out, size_t n, char set[8][41]) {
+    int k = 0;
+    for (size_t i = 0; i + 40 <= n && k < 8; ) {
+        size_t j = i; while (j < n && isxdigit((unsigned char)out[j])) j++;
+        if (j - i == 40) { memcpy(set[k], out + i, 40); set[k][40] = 0; k++; }
+        while (j < n && out[j] != '\n') j++;
+        i = j + 1;
+    }
+    return k;
+}
+CMD(c_hosts_map_path) {
+    if (!local_person(c)) FAIL(E_DENIED, "a person at this computer maps folders to hosts");
+    const char *id = sarg(a, "host_id"), *lp = sarg(a, "local_path"), *rp = sarg(a, "remote_path");
+    char real[PATH_MAX]; if (!lp || !realpath(lp, real)) FAIL(E_INVALID, "local_path not found");
+    if (!rp || rp[0] != '/' || strstr(rp, "/..") || strpbrk(rp, "'\n")) FAIL(E_INVALID, "remote_path: the absolute folder on the host (confirm it; aer does not guess from the name)");
+    aa_buf lo = {0}; const char *ga[] = { "rev-list", "--max-parents=0", "HEAD", NULL };
+    if (aa_git(real, ga, &lo, 20000)) { aa_buf_free(&lo); FAIL(E_INVALID, "local_path is not a git repository with commits"); }
+    char ls[8][41], rs[8][41]; int ln = roots(lo.p ? lo.p : "", lo.n, ls); aa_buf_free(&lo);
+    aa_strv v = {0}; int rc = cmd_host_ssh_argv(h, id, &v, err); if (rc) { aa_strv_free(&v); return rc; }
+    char line[PATH_MAX + 200]; snprintf(line, sizeof line, "git -c core.fsmonitor=false -c core.hooksPath=/dev/null -C '%s' rev-list --max-parents=0 HEAD", rp);
+    aa_strv_push(&v, line);
+    static char out[8192]; int code = -1;
+    int r = aa_run_capture((const char *const *)v.v, NULL, 30000, out, sizeof out, &code); aa_strv_free(&v);
+    if (r || code) FAIL(E_CONFLICT, "%s is not a git repository on that host (or the host is unreachable)", rp);
+    int rn = roots(out, strlen(out), rs); bool same = false;
+    for (int i = 0; i < ln; i++) for (int j = 0; j < rn; j++) if (!strcmp(ls[i], rs[j])) same = true;
+    if (!same) FAIL(E_CONFLICT, "%s on that host is a different repository (no shared root commit); a matching folder name is not enough", rp);
+    aj *x = obj_copy(h, AC_COLL_HOSTS, id); aj *m = aj_get(x, "path_map"); if (!m) { aj_set(x, "path_map", aj_new(AJ_OBJ)); m = aj_get(x, "path_map"); }
+    aj_set_str(m, real, rp); aa_host_put(h, AC_COLL_HOSTS, id, x);
+    jw_kstr(w, "local_path", real); jw_kstr(w, "remote_path", rp); jw_kstr(w, "identity", ls[0]);
+    return 0;
+}
+
 static bool settled(const char *st) { return !strcmp(st, "succeeded") || !strcmp(st, "failed") || !strcmp(st, "cancelled") || !strcmp(st, "interrupted") || !strcmp(st, "spawn_failed") || !strcmp(st, "timeout"); }
 #define MARGIN_MS(ls) ((int64_t)(ls) * 100 + 5000) /* 10% of the lease plus 5 s, for clock rate and delivery */
 
@@ -75,7 +109,7 @@ static int place(aa_host *h, const char *wid, aj *rec, const char *host_id, aa_b
 }
 static void out_rec(aa_host *h, aa_jw *w, const char *id, const aj *rec) {
     jw_key(w, "worker"); jw_obj(w); jw_kstr(w, "id", id);
-    static const char *const F[] = { "host", "remote_session", "state", "remote_state", "why", NULL };
+    static const char *const F[] = { "host", "cwd", "remote_session", "state", "remote_state", "why", NULL };
     for (int i = 0; F[i]; i++) if (sarg(rec, F[i])) jw_kstr(w, F[i], aj_str(rec, F[i], ""));
     jw_kint(w, "epoch", (long long)aj_num(rec, "epoch", 1));
     int64_t left = (int64_t)aj_num(rec, "lease_deadline", 0) + MARGIN_MS(aj_num(rec, "lease_s", 300)) - aa_host_now(h);
@@ -85,12 +119,18 @@ static void out_rec(aa_host *h, aa_jw *w, const char *id, const aj *rec) {
 
 CMD(c_workers_place) {
     if (!local_person(c)) FAIL(E_DENIED, "a person at this computer places workers on other hosts");
-    if (!sarg(a, "host_id") || !sarg(a, "cwd") || !sarg(a, "prompt")) FAIL(E_INVALID, "host_id, cwd and prompt are required (placement is explicit)");
+    if (!sarg(a, "host_id") || (!sarg(a, "cwd") && !sarg(a, "project")) || !sarg(a, "prompt")) FAIL(E_INVALID, "host_id, cwd (or a mapped project) and prompt are required (placement is explicit)");
+    const char *mapped = NULL;
+    if (sarg(a, "project")) { /* a local project runs only in its confirmed remote copy */
+        char real[PATH_MAX]; const aj *x = obj_get(h, AC_COLL_HOSTS, sarg(a, "host_id"));
+        if (!x || !realpath(sarg(a, "project"), real) || !(mapped = sarg(aj_get(x, "path_map"), real))) FAIL(E_CONFLICT, "this project has no confirmed folder on that host; confirm one with hosts.map_path");
+    }
     int ls = AJ_INT(int, a, "lease_s", 300); if (ls < 30 || ls > 3600) FAIL(E_INVALID, "lease_s is 30-3600");
     char wid[48]; aa_host_new_id(h, "wrk", wid);
     aj *rec = aj_new(AJ_OBJ); aj_set_num(rec, "epoch", 1); aj_set_num(rec, "lease_s", ls); aj_set_str(rec, "org", c && c->org ? c->org : "");
     static const char *const KEEP[] = { "cwd", "prompt", "agent", "model_id", "mode", "fixture_scenario", NULL };
     for (int i = 0; KEEP[i]; i++) if (sarg(a, KEEP[i])) aj_set_str(rec, KEEP[i], sarg(a, KEEP[i]));
+    if (mapped) aj_set_str(rec, "cwd", mapped);
     int r = place(h, wid, rec, sarg(a, "host_id"), err); if (r) { aj_free(rec); return r; }
     char k[64]; snprintf(k, sizeof k, "worker:%s", wid); aa_host_put(h, AC_COLL_SETTINGS, k, aj_clone(rec));
     out_rec(h, w, wid, rec); aj_free(rec);

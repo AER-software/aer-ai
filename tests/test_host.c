@@ -1253,6 +1253,22 @@ char q2[600];
           r = call(&CLI, "hosts.helper_uninstall", "{\"host_id\":\"hst_w47b\",\"confirm_name\":\"w47a.example\"}"); CHECK_STR(errcode(r), "conflict"); aj_free(r);
           r = call(&CLI, "hosts.helper_uninstall", "{\"host_id\":\"hst_w47b\",\"confirm_name\":\"w47b.example\"}"); CHECK(ok(r)); aj_free(r);
           snprintf(hp, sizeof hp, "%s/home-w47b.example/.local/share/aer-ai", wd); CHECK(stat(hp, &hs) != 0); }
+        { /* F094 repository identity, not the folder name, decides where a project runs on a host */
+          char q94[1600];
+          snprintf(c3, sizeof c3, "cd '%s' && git init -q -b main lrepo && cd lrepo && echo a > a && git add a && git -c user.email=t@t -c user.name=t commit -qm one && cd .. && "
+                   "git clone -q lrepo rproj/app && mkdir -p rproj/x && cd rproj/x && git init -q -b main lrepo && cd lrepo && echo z > z && git add z && git -c user.email=t@t -c user.name=t commit -qm other", wd);
+          CHECK(system(c3) == 0);
+          snprintf(q94, sizeof q94, "{\"host_id\":\"hst_w47b\",\"project\":\"%s/lrepo\",\"prompt\":\"p\",\"agent\":\"fixture\"}", wd);
+          r = call(&CLI, "workers.place", q94); CHECK_STR(errcode(r), "conflict"); aj_free(r); /* no confirmed folder yet */
+          snprintf(q94, sizeof q94, "{\"host_id\":\"hst_w47b\",\"local_path\":\"%s/lrepo\",\"remote_path\":\"%s/rproj/x/lrepo\"}", wd, wd);
+          r = call(&CLI, "hosts.map_path", q94); CHECK_STR(errcode(r), "conflict"); CHECK(strstr(aj_str(aj_get(r, "error"), "message", ""), "different repository")); aj_free(r);
+          snprintf(q94, sizeof q94, "{\"host_id\":\"hst_w47b\",\"local_path\":\"%s/lrepo\",\"remote_path\":\"%s/rproj/app\"}", wd, wd);
+          r = call(&CLI, "hosts.map_path", q94); CHECK(ok(r)); aj_free(r);
+          snprintf(q94, sizeof q94, "{\"host_id\":\"hst_w47b\",\"project\":\"%s/lrepo\",\"prompt\":\"p\",\"agent\":\"fixture\"}", wd);
+          r = call(&CLI, "workers.place", q94); CHECK(ok(r));
+          { char want[800]; snprintf(want, sizeof want, "%s/rproj/app", wd); CHECK_STR(aj_str(aj_get(r, "worker"), "cwd", ""), want); CHECK_STR(aj_str(aj_get(r, "worker"), "host", ""), "hst_w47b"); }
+          aj_free(r); }
+        for (int i = 0; i < 2; i++) { snprintf(c3, sizeof c3, "AER_AI_STATE='%s/r-%s' '%s/aer-ai' host stop >/dev/null 2>&1", wd, hosts[i], bdir); if (system(c3)) {} }
         unsetenv("AER_AI_SSH");
         /* the remote side: a worker whose lease is not renewed stops itself */
         snprintf(c3, sizeof c3, "{\"cwd\":\"%s\",\"agent\":\"fixture\",\"prompt\":\"x\",\"fixture_scenario\":\"hang\",\"lease_s\":30,\"worktree\":false}", proj);
