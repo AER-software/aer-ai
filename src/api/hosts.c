@@ -199,7 +199,9 @@ int cmd_host_ssh_argv(aa_host *h, const char *id, aa_strv *v, aa_buf *err) {
     if (!strcmp(st, "key_changed")) { aa_buf_puts(err, "blocked: the host key changed since you trusted it"); return E_CONFLICT; }
     if (strcmp(st, "trusted")) { aa_buf_puts(err, "verify and trust the host's key first"); return E_CONFLICT; }
     char kh[PATH_MAX + 32], port[8]; snprintf(kh, sizeof kh, "UserKnownHostsFile=%s/ssh_known_hosts", aa_host_dir(h)); snprintf(port, sizeof port, "%d", port_of(x));
-    char sshp[PATH_MAX]; if (aa_which("ssh", NULL, sshp, sizeof sshp)) { aa_buf_puts(err, "ssh (OpenSSH) is not installed"); return E_UNAVAILABLE; }
+    char sshp[PATH_MAX]; const char *ov = getenv("AER_AI_SSH"); /* test stand-in, like AER_AI_GH */
+    if (ov && *ov) snprintf(sshp, sizeof sshp, "%s", ov);
+    else if (aa_which("ssh", NULL, sshp, sizeof sshp)) { aa_buf_puts(err, "ssh (OpenSSH) is not installed"); return E_UNAVAILABLE; }
     const char *base[] = { sshp, "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", "-o", kh, "-o", "GlobalKnownHostsFile=/dev/null", "-o", "ForwardAgent=no", "-o", "ForwardX11=no", "-o", "ConnectTimeout=10", "-p", port, NULL };
     for (int i = 0; base[i]; i++) aa_strv_push(v, base[i]);
     if (sarg(x, "user")) { aa_strv_push(v, "-l"); aa_strv_push(v, aj_str(x, "user", "")); }

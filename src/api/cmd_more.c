@@ -200,12 +200,14 @@ static aj *md_to_blocks(aa_host *h, const char *md) {
                 if (*q == '\\' && q[1] == '|') { aa_buf_putc(&cell, '|'); q++; continue; }
                 if (!strncmp(q, "<br>", 4)) { aa_buf_putc(&cell, '\n'); q += 3; continue; }
                 if (*q != '|') { aa_buf_putc(&cell, *q); continue; }
+                if (row->len >= 64) break; /* tables are at most 64 columns by 1000 rows */
                 const char *cs = aa_buf_cstr(&cell); while (*cs == ' ') cs++;
                 size_t cl = strlen(cs); while (cl && cs[cl - 1] == ' ') cl--;
                 aj *v = aj_new(AJ_STR); v->s = malloc(cl + 1); memcpy(v->s, cs, cl); v->s[cl] = 0; v->sn = cl; aj_push(row, v);
                 cell.n = 0;
             }
             aa_buf_free(&cell);
+            if (last && !strcmp(aj_str(last, "type", ""), "table") && aj_get(last, "rows")->len >= 1000) { aj_free(row); continue; }
             if (last && !strcmp(aj_str(last, "type", ""), "table")) aj_push(aj_get(last, "rows"), row);
             else { block_new(h, arr, "table", "", ind); aj *t = aj_at(arr, arr->len - 1); aj_set(t, "rows", aj_new(AJ_ARR)); aj_push(aj_get(t, "rows"), row); }
         } else block_new(h, arr, "paragraph", l, ind);
@@ -495,6 +497,7 @@ CMD(c_notes_table) {
     if (aj_get(a, "base_rev") && aj_num(a, "base_rev", 0) != aj_num(t, "rev", 1)) { aj_free(n); FAIL(E_CONFLICT, "the table changed since revision %d; read it again", AJ_INT(int, a, "base_rev", 0)); }
     aj *rows = aj_get(t, "rows"); if (!rows) { aj_set(t, "rows", aj_new(AJ_ARR)); rows = aj_get(t, "rows"); }
     size_t W = 0; for (aj *r = rows->child; r; r = r->next) if (r->len > W) W = r->len;
+    if (W > 64 || rows->len > 1000) { aj_free(n); FAIL(E_INVALID, "this table is larger than 64 columns by 1000 rows"); }
     for (aj *r = rows->child; r; r = r->next) while (r->len < W) aj_push(r, aj_new_str(""));
     long row = AJ_INT(long, a, "row", -1), col = AJ_INT(long, a, "col", -1), to = AJ_INT(long, a, "to", -1);
     size_t R = rows->len;

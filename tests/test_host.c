@@ -45,6 +45,8 @@ static char *state_of(const char *sid, char *buf, size_t n) {
     return buf;
 }
 /* runs the host loop until the session reaches `want` (prefix match) or 15 s pass */
+static int64_t g_clock_off;
+static int64_t off_clock(void) { return aa_now_ms() + g_clock_off; }
 static bool pump_until(const char *sid, const char *want) {
     char st[32];
     int64_t end = aa_mono_ms() + 15000;
@@ -1188,6 +1190,55 @@ char q2[600];
 #undef PTY
     }
 #endif
+    { /* F047 workers on other aer hosts over ssh: explicit placement, data policy, lease fencing, no duplicate */
+        char wd[700], c3[2400], q47[1200], bdir[700], W1[48];
+        snprintf(wd, sizeof wd, "%s/w47", root); mkdir(wd, 0700);
+        snprintf(bdir, sizeof bdir, "%s", getenv("AA_FAKE_AGENT") ? getenv("AA_FAKE_AGENT") : ""); { char *sl = strrchr(bdir, '/'); if (sl) *sl = 0; }
+        snprintf(c3, sizeof c3, "mkdir -p '%s/rproj' '%s/other' && printf '#!/bin/sh\\nD=%s\\nfor a; do p=\"$l\"; l=\"$a\"; done\\n[ -f \"$D/down-$p\" ] && exit 255\\necho \"$p $l\" >> \"$D/ssh.log\"\\nPATH=%s:\"$PATH\" AER_AI_STATE=\"$D/r-$p\" exec /bin/sh -c \"$l\"\\n' > '%s/ssh' && chmod +x '%s/ssh'", wd, wd, wd, bdir, wd, wd);
+        CHECK(system(c3) == 0);
+        snprintf(c3, sizeof c3, "%s/ssh", wd); setenv("AER_AI_SSH", c3, 1);
+        const char *hosts[2] = { "w47a.example", "w47b.example" };
+        for (int i = 0; i < 2; i++) { aj *x = aj_new(AJ_OBJ); aj_set_str(x, "address", hosts[i]); aj_set_str(x, "status", "trusted"); aj_set_num(x, "port", 22); aa_host_put(H, AC_COLL_HOSTS, i ? "hst_w47b" : "hst_w47a", x); }
+        snprintf(q47, sizeof q47, "{\"host_id\":\"hst_w47a\",\"cwd\":\"%s/rproj\",\"prompt\":\"long job\",\"agent\":\"fixture\",\"fixture_scenario\":\"hang\",\"lease_s\":60}", wd);
+        aj *r = call(&CLI, "workers.place", q47); CHECK_STR(errcode(r), "permission_denied"); aj_free(r); /* the host does not take workers yet */
+        for (int i = 0; i < 2; i++) { snprintf(c3, sizeof c3, "{\"host_id\":\"%s\",\"allow\":true,\"projects\":[\"%s/rproj\"]}", i ? "hst_w47b" : "hst_w47a", wd); r = call(&CLI, "hosts.set_workers", c3); CHECK(ok(r)); aj_free(r); }
+        snprintf(c3, sizeof c3, "{\"host_id\":\"hst_w47a\",\"cwd\":\"%s/other\",\"prompt\":\"x\",\"agent\":\"fixture\"}", wd);
+        r = call(&CLI, "workers.place", c3); CHECK_STR(errcode(r), "permission_denied"); aj_free(r); /* outside the data policy */
+        { aa_caller mob = { "mobile", "phone", NULL, "local-user", "" }; r = call(&mob, "workers.place", q47); CHECK_STR(errcode(r), "permission_denied"); aj_free(r); }
+        r = call(&CLI, "workers.place", q47); CHECK(ok(r)); snprintf(W1, sizeof W1, "%s", aj_str(aj_get(r, "worker"), "id", ""));
+        CHECK(!strcmp(aj_str(aj_get(r, "worker"), "state", ""), "running") && *aj_str(aj_get(r, "worker"), "remote_session", "")); aj_free(r);
+        snprintf(q47, sizeof q47, "{\"worker_id\":\"%s\"}", W1);
+        r = call(&CLI, "workers.status", q47); CHECK(ok(r) && !strcmp(aj_str(aj_get(r, "worker"), "state", ""), "running")); aj_free(r);
+        r = call(&CLI, "workers.replace", q47); CHECK_STR(errcode(r), "conflict"); aj_free(r); /* reachable and running: no duplicate */
+        /* the host drops off the network */
+        snprintf(c3, sizeof c3, "touch '%s/down-w47a.example'", wd); CHECK(system(c3) == 0);
+        r = call(&CLI, "workers.status", q47); CHECK(ok(r) && !strcmp(aj_str(aj_get(r, "worker"), "state", ""), "unreachable") && aj_num(aj_get(r, "worker"), "fenced_in_s", 0) > 60); aj_free(r);
+        snprintf(c3, sizeof c3, "{\"worker_id\":\"%s\",\"host_id\":\"hst_w47b\"}", W1);
+        r = call(&CLI, "workers.replace", c3); CHECK_STR(errcode(r), "conflict"); CHECK(strstr(aj_str(aj_get(r, "error"), "message", ""), "lease lapses")); aj_free(r);
+        aa_host_set_clock(H, off_clock); g_clock_off = 50 * 1000;
+        r = call(&CLI, "workers.replace", c3); CHECK_STR(errcode(r), "conflict"); aj_free(r); /* not yet: lease plus margin */
+        g_clock_off = 72 * 1000;
+        r = call(&CLI, "workers.replace", c3); CHECK(ok(r)); CHECK_STR(aj_str(r, "because", ""), "fenced");
+        CHECK(aj_num(aj_get(r, "worker"), "epoch", 0) == 2 && !strcmp(aj_str(aj_get(r, "worker"), "host", ""), "hst_w47b")); aj_free(r);
+        aa_host_set_clock(H, NULL); g_clock_off = 0;
+        /* reconciled path: stop it, see it settle, then it may start again */
+        r = call(&CLI, "workers.stop", q47); CHECK(ok(r)); aj_free(r);
+        bool settled_ = false;
+        for (int i = 0; i < 50 && !settled_; i++) { r = call(&CLI, "workers.status", q47); settled_ = !strcmp(aj_str(aj_get(r, "worker"), "state", ""), "done"); aj_free(r); if (!settled_) usleep(200000); }
+        CHECK(settled_);
+        r = call(&CLI, "workers.replace", q47); CHECK(ok(r)); CHECK_STR(aj_str(r, "because", ""), "reconciled"); CHECK(aj_num(aj_get(r, "worker"), "epoch", 0) == 3); aj_free(r);
+        r = call(&CLI, "workers.stop", q47); aj_free(r);
+        for (int i = 0; i < 2; i++) { snprintf(c3, sizeof c3, "AER_AI_STATE='%s/r-%s' '%s/aer-ai' host stop >/dev/null 2>&1", wd, hosts[i], bdir); if (system(c3)) {} }
+        unsetenv("AER_AI_SSH");
+        /* the remote side: a worker whose lease is not renewed stops itself */
+        snprintf(c3, sizeof c3, "{\"cwd\":\"%s\",\"agent\":\"fixture\",\"prompt\":\"x\",\"fixture_scenario\":\"hang\",\"lease_s\":30,\"worktree\":false}", proj);
+        r = call(&CLI, "session.open", c3); CHECK(ok(r)); char LS[48]; snprintf(LS, sizeof LS, "%s", aj_str(aj_get(r, "session"), "id", aj_str(r, "session_id", ""))); aj_free(r);
+        CHECK(pump_until(LS, "running"));
+        { aj *sx = aj_clone(obj_get_s(H, LS)); aj_set_num(sx, "lease_until", (double)(aa_now_ms() - 1)); aa_host_put(H, AC_COLL_SESSIONS, LS, sx); }
+        CHECK(pump_until(LS, "cancelled") && aj_bool(obj_get_s(H, LS), "lease_expired", false));
+        snprintf(c3, sizeof c3, "{\"session_id\":\"%s\"}", LS);
+        r = call(&CLI, "session.renew_lease", c3); CHECK_STR(errcode(r), "conflict"); aj_free(r); /* a lapsed lease is not revived */
+    }
     { /* F070 an eight-column table: edit, reorder rows and columns, move a block selection, undo, Markdown round trip */
         aj *r = call(&CLI, "notes.create", "{\"title\":\"grid\",\"markdown\":\"# Plan\\n\\n| a | b | c | d | e | f | g | h |\\n|---|---|---|---|---|---|---|---|\\n| 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 |\\n| x | y |\\n\\nafter\\n\\n- [ ] task\"}");
         CHECK(ok(r)); char N[48], T[48], P[48], A[48], K[48]; const aj *bl = aj_get(aj_get(r, "note"), "blocks");

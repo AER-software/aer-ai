@@ -4,6 +4,7 @@
 #include "api/cmd.h"
 #include "git/git.h"
 #include <limits.h>
+#include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -57,7 +58,7 @@ int cmd_account_check(aa_host *h, const char *agent, const char *name, aa_buf *e
 CMD(c_hosts_set_wake); CMD(c_hosts_wake); CMD(c_hosts_shutdown);
 CMD(c_files_list); CMD(c_files_read); CMD(c_files_write); CMD(c_files_replace); CMD(c_files_create); CMD(c_files_rename); CMD(c_files_trash); CMD(c_files_restore); CMD(c_files_search); CMD(c_files_quick_open);
 CMD(c_diff_view);
-int cmd_remote_safe(const char *wt, aa_buf *err); /* refuses transport settings from a checkout's own git config */ CMD(c_forge_checks); CMD(c_forge_route_failure); CMD(c_forge_pr_preview); CMD(c_forge_pr_submit); CMD(c_forge_merge); CMD(c_deliver_start); CMD(c_deliver_status); CMD(c_issues_list); CMD(c_issues_open_work); CMD(c_issues_assign); CMD(c_terminal_drop_paths); CMD(c_terminal_screen); CMD(c_terminal_select); CMD(c_terminal_links); CMD(c_terminal_paste); CMD(c_terminal_clipboard); CMD(c_notes_block_types); CMD(c_notes_undo); CMD(c_notes_move_blocks); CMD(c_notes_table);
+int cmd_remote_safe(const char *wt, aa_buf *err); /* refuses transport settings from a checkout's own git config */ CMD(c_forge_checks); CMD(c_forge_route_failure); CMD(c_forge_pr_preview); CMD(c_forge_pr_submit); CMD(c_forge_merge); CMD(c_deliver_start); CMD(c_deliver_status); CMD(c_issues_list); CMD(c_issues_open_work); CMD(c_issues_assign); CMD(c_terminal_drop_paths); CMD(c_terminal_screen); CMD(c_terminal_select); CMD(c_terminal_links); CMD(c_terminal_paste); CMD(c_terminal_clipboard); CMD(c_notes_block_types); CMD(c_notes_undo); CMD(c_notes_move_blocks); CMD(c_notes_table); CMD(c_session_renew_lease); CMD(c_hosts_set_workers); CMD(c_workers_place); CMD(c_workers_status); CMD(c_workers_stop); CMD(c_workers_replace);
 bool cmd_fd_path(int fd, char out[PATH_MAX]); /* where an open descriptor really points */
 CMD(c_coord_start); CMD(c_coord_status);
 CMD(c_session_steps); CMD(c_session_step);

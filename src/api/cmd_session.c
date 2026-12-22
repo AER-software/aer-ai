@@ -189,6 +189,10 @@ int cmd_open_session(aa_host *h, const aa_caller *c, const aj *a, char sid[48], 
     aj_set_str(s, "title", sarg(a, "title") ? sarg(a, "title") : sarg(a, "prompt") ? sarg(a, "prompt") : "New session");
     aj_set_str(s, "parent", parent ? parent : "");
     aj_set_str(s, "host", sarg(a, "host") ? sarg(a, "host") : "local");
+    if (aj_get(a, "lease_s")) { /* F047: a worker placed from another host stops itself unless its lease is renewed */
+        int ls = AJ_INT(int, a, "lease_s", 0); if (ls < 30 || ls > 3600) { aj_free(s); FAIL(E_INVALID, "lease_s is 30-3600"); }
+        aj_set_num(s, "lease_s", ls); aj_set_num(s, "lease_until", (double)(aa_now_ms() + (int64_t)ls * 1000));
+    }
     aj_set_str(s, "state", "succeeded"); /* idle: no attempt yet; a prompt starts attempt 1 */
     aj_set_num(s, "attempt", 0); aj_set_num(s, "gen", 0);
     aj_set_num(s, "created", (double)aa_host_now(h));

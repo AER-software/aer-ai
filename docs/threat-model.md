@@ -139,3 +139,7 @@ MCP clients; event sources (HMAC-signed webhooks); scheduled and routed runs.
   person's per-session allowance. Pastes drop ESC, so pasted text cannot end bracketed paste and
   inject keystrokes; un-bracketed multi-line pastes need confirmation. Only http/https links are
   offered. Dropped paths are single-quoted and control characters are refused.
+- **Workers on other hosts (F047).** Only trusted hosts (pinned keys) that a person opened to
+  workers, and only in the remote folders they listed. Runs hold leases their own host enforces, so a
+  lost controller cannot leave a duplicate running past the lease; a replacement waits for a settled
+  state or for the lease plus a margin. The remote command line is single-quoted JSON.

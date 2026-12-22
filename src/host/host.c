@@ -1010,7 +1010,7 @@ int aa_host_pollfds(aa_host *h, struct pollfd *pf, int max, int *timeout_ms) {
     for (size_t i = 0; i < h->nruns; i++) if (h->runs[i]->cancel_requested) { if (*timeout_ms < 0 || *timeout_ms > 50) *timeout_ms = 50; }
     if (cmd_jobs_active() && (*timeout_ms < 0 || *timeout_ms > 200)) *timeout_ms = 200; /* F052 jobs: reap and drain output */
     if (cmd_triggers_active(h) && (*timeout_ms < 0 || *timeout_ms > 1000)) *timeout_ms = 1000; /* F085 polling */
-    if (*timeout_ms < 0 || *timeout_ms > 1000) { aa_coll *ss = &h->c[AC_COLL_SESSIONS]; for (size_t i = 0; i < ss->n; i++) if (aj_num(ss->o[i].v, "limit_until", 0) > 0) { *timeout_ms = 1000; break; } } /* F031 resume timers */
+    if (*timeout_ms < 0 || *timeout_ms > 1000) { aa_coll *ss = &h->c[AC_COLL_SESSIONS]; for (size_t i = 0; i < ss->n; i++) if (aj_num(ss->o[i].v, "limit_until", 0) > 0 || aj_num(ss->o[i].v, "lease_until", 0) > 0) { *timeout_ms = 1000; break; } } /* F031 resume timers, F047 leases */
     int n = 0;
     if (h->bg_out && n < max) { pf[n] = (struct pollfd){ h->bg_r, POLLIN, 0 }; g_who[n++] = NULL; }
     for (size_t i = 0; i < h->nruns && n + 2 <= max; i++) {
@@ -1083,6 +1083,16 @@ static void limits_tick(aa_host *h) {
     int64_t now = aa_now_ms(); if (now < g_limit_next) return;
     g_limit_next = now + 1000;
     aa_coll *ss = &h->c[AC_COLL_SESSIONS];
+    for (size_t i = 0; i < ss->n; i++) { /* F047: an unrenewed worker lease stops the run (the placing host may already run it elsewhere) */
+        int64_t lu = (int64_t)aj_num(ss->o[i].v, "lease_until", 0);
+        if (!lu || lu > now || !aa_host_find_run(h, ss->o[i].id)) continue;
+        char sid[48]; snprintf(sid, sizeof sid, "%s", ss->o[i].id);
+        aj *s = sess_copy(h, sid); if (!s) continue;
+        aj_set_num(s, "lease_until", 0); aj_set_bool(s, "lease_expired", true); sess_save(h, sid, s);
+        aa_host_stop_run(h, sid);
+        aj *ev = aj_new(AJ_OBJ); aj_set_str(ev, "k", "error"); aj_set_str(ev, "t", "Stopped: the host that placed this worker stopped renewing its lease (it may run elsewhere now)"); aa_host_event(h, sid, ev);
+        ss = &h->c[AC_COLL_SESSIONS];
+    }
     for (size_t i = 0; i < ss->n; i++) {
         int64_t until = (int64_t)aj_num(ss->o[i].v, "limit_until", 0);
         if (!until || until > now || aj_bool(ss->o[i].v, "archived", false)) continue;

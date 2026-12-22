@@ -3,7 +3,7 @@
  * The same spec validates input on every surface and is emitted as JSON Schema for MCP. */
 #include "cmd_int.h"
 
-#define SESS_OPEN "kind:s=chat|claude|codex|gemini|agy|pi|opencode|cursor|amp|terminal|shell|browser|note|workspace,url:s,note_id:s,model_id:s,model:s,effort:s,agent:s,mode:s=plan|ask|auto|full,cwd:s,project:s,group_idx:i,title:s,prompt:s,parent_session_id:s,worktree:b,isolate:b,branch:s,base:s,copy:a,include_untracked:b,include_secrets:b,include_deps:b,carry_changes:b,deny_tools:a,split:s=none|left|right|bottom,host:s,result_schema:o,fixture_scenario:s,fixture_args:a,exe:s,provider_id:s,account:s"
+#define SESS_OPEN "kind:s=chat|claude|codex|gemini|agy|pi|opencode|cursor|amp|terminal|shell|browser|note|workspace,url:s,note_id:s,model_id:s,model:s,effort:s,agent:s,mode:s=plan|ask|auto|full,cwd:s,project:s,group_idx:i,title:s,prompt:s,parent_session_id:s,worktree:b,isolate:b,branch:s,base:s,copy:a,include_untracked:b,include_secrets:b,include_deps:b,carry_changes:b,deny_tools:a,split:s=none|left|right|bottom,host:s,result_schema:o,fixture_scenario:s,fixture_args:a,exe:s,provider_id:s,account:s,lease_s:i"
 
 static const aa_cmd T[] = {
     { "version", NULL, NULL, "Version and API level", "", false, c_version },
@@ -125,6 +125,12 @@ static const aa_cmd T[] = {
     { "session.follow", NULL, NULL, "Events after a cursor (optionally wait for new ones)", "session_id:s*,after:i,limit:i,wait:b,timeout_s:n", false, c_session_follow },
     { "session.send", "diri_send_message", NULL, "Send a message: starts a turn, or queues/steers while one runs; attachments [{path, lines} | {quote, source}] (dry_run previews them)", "session_id:s*,prompt:s*,model_id:s,post_to_parent:b,reply_to_preview:s,steer:b,attachments:a,dry_run:b", true, c_session_send },
     { "session.wait", "diri_wait_for_session", NULL, "Wait until a session finishes its turn (any of several)", "session_id:s,session_ids:a,timeout_s:n,poll_ms:i", false, c_session_wait },
+    { "session.renew_lease", NULL, NULL, "Renew a placed worker's lease (it stops itself when the lease lapses)", "session_id:s*,lease_s:i", true, c_session_renew_lease },
+    { "hosts.set_workers", NULL, NULL, "Allow or refuse workers on a trusted host, and the remote folders they may use", "host_id:s*,allow:b*,projects:a,aer_path:s", true, c_hosts_set_workers },
+    { "workers.place", NULL, NULL, "Start work on a named trusted host (explicit placement) with a lease the host enforces", "host_id:s*,cwd:s*,prompt:s*,agent:s,model_id:s,mode:s,lease_s:i,fixture_scenario:s", true, c_workers_place },
+    { "workers.status", NULL, NULL, "Reconcile a worker with its host and renew its lease; unreachable shows when it is fenced", "worker_id:s*", true, c_workers_status },
+    { "workers.stop", NULL, NULL, "Stop a worker on its host", "worker_id:s*", true, c_workers_stop },
+    { "workers.replace", NULL, NULL, "Start the work again (optionally elsewhere) only once the old run is reconciled or fenced", "worker_id:s*,host_id:s", true, c_workers_replace },
     { "session.stop", NULL, NULL, "Stop the running turn (and tagged child work); queued messages pause", "session_id:s*", true, c_session_stop },
     { "session.close", "diri_close_session", NULL, "Stop and close a session; results are kept", "session_id:s*,force:b", true, c_session_close },
     { "session.tag", "diri_tag_agent", NULL, "Ask another agent; its answer returns to this chat", "agent:s*,prompt:s*,parent_session_id:s,cwd:s,split:s=none|left|right|bottom,wait:b,timeout_s:n,mode:s,fixture_scenario:s,fixture_args:a", true, c_session_tag },
