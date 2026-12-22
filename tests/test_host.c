@@ -475,6 +475,16 @@ int main(void) {
             tend = aa_mono_ms() + 2500; while (aa_mono_ms() < tend) aa_host_step(H, 50);
             r = call(&CLI, "events.log", "{\"source\":\"trigF\",\"limit\":50}"); CHECK(aj_get(r, "events") && aj_get(r, "events")->len == 1); aj_free(r);
         }
+        { /* a watched folder swapped for a symlink elsewhere is not followed */
+            char sw[640]; snprintf(sw, sizeof sw, "%s/swap", tf);
+            snprintf(cmd, sizeof cmd, "mkdir -p '%s'", sw); CHECK(system(cmd) == 0);
+            snprintf(q, sizeof q, "{\"kind\":\"folder\",\"path\":\"%s\",\"name\":\"trigS\",\"debounce_ms\":100}", sw);
+            r = call(&CLI, "sources.connect", q); CHECK(ok(r)); aj_free(r);
+            tend = aa_mono_ms() + 1500; while (aa_mono_ms() < tend) aa_host_step(H, 50);
+            snprintf(cmd, sizeof cmd, "rmdir '%s' && mkdir -p '%s/elsewhere' && ln -s '%s/elsewhere' '%s' && echo x > '%s/elsewhere/f'", sw, root, root, sw, root); CHECK(system(cmd) == 0);
+            tend = aa_mono_ms() + 2500; while (aa_mono_ms() < tend) aa_host_step(H, 50);
+            r = call(&CLI, "events.log", "{\"source\":\"trigS\",\"limit\":50}"); CHECK(aj_get(r, "events") && aj_get(r, "events")->len == 0); aj_free(r);
+        }
         snprintf(cmd, sizeof cmd, "rm -rf '%s'", tf); (void)system(cmd);
         aa_coll *srcs = aa_host_coll(H, AC_COLL_SOURCES); /* stop polling for the remaining tests */
         while (srcs->n) { char sid2[48]; snprintf(sid2, sizeof sid2, "%s", srcs->o[0].id); aa_host_del(H, AC_COLL_SOURCES, sid2); srcs = aa_host_coll(H, AC_COLL_SOURCES); }

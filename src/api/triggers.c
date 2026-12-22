@@ -76,6 +76,8 @@ static bool own_run_inside(aa_host *h, const char *path) {
     }
     return false;
 }
+/* the stored path was resolved at connect time; a folder swapped for a symlink since then is not followed */
+static bool path_same(const char *path) { char r[PATH_MAX]; return *path && realpath(path, r) && !strcmp(r, path); }
 static void fire(aa_host *h, const char *src_id, const char *event, aj *payload) {
     aj *a = aj_new(AJ_OBJ);
     aj_set_str(a, "source", src_id); aj_set_str(a, "event", event); aj_set(a, "payload", payload);
@@ -89,6 +91,7 @@ static void tick_folder(aa_host *h, const char *id, const aj *s, trig *t, int64_
     if (now < t->next_poll || g_budget <= 0) return;
     t->next_poll = now + 1000;
     const char *path = aj_str(s, "path", "");
+    if (!path_same(path)) return;
     char skip[PATH_MAX]; if (!realpath(aa_host_dir(h), skip)) skip[0] = 0;
     uint64_t fp = 1469598103934665603ULL; int n = 0;
     scan(path, "", aj_get(s, "ignore"), skip[0] ? skip : NULL, &fp, &n, 0);
@@ -109,6 +112,7 @@ static void tick_git(aa_host *h, const char *id, const aj *s, trig *t, int64_t n
     if (now < t->next_poll) return;
     t->next_poll = now + 2000;
     const char *path = aj_str(s, "path", "");
+    if (!path_same(path)) return;
     aa_buf o = {0}; const char *args[] = { "rev-parse", "HEAD", "--symbolic-full-name", "HEAD", NULL };
     if (aa_git(path, args, &o, 5000)) { aa_buf_free(&o); return; }
     char cur[160]; snprintf(cur, sizeof cur, "%.*s", (int)(o.n > 159 ? 159 : o.n), o.p ? o.p : "");

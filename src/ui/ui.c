@@ -440,28 +440,28 @@ static void changes_panel(aa_ui *u, aa_canvas *cv, double x, double y, double w,
     double yy = y, rh = u->touch ? 44 : 28;
     if (u->pv_diff) { /* review step */
         tx(cv, x, yy + cv->ascent, u->pv_empty ? "Nothing is staged." : "This commit will contain exactly:", AA_FONT_BOLD, u->th.text);
-        double bx = x + w - (u->touch ? 200 : 170);
-        if (!u->pv_empty) bx += button(u, cv, bx, yy - 4, "Commit", true, H_COMMIT, 0) + 8;
-        button(u, cv, bx, yy - 4, "Back", false, H_REVIEW, 1);
-        yy += rh + 4;
+        double bw = ms(cv, "Back", AA_FONT_UI) + 24, cw = ms(cv, "Commit", AA_FONT_UI) + 24;
+        button(u, cv, x + w - bw, yy, "Back", false, H_REVIEW, 1);
+        if (!u->pv_empty) button(u, cv, x + w - bw - 8 - cw, yy, "Commit", true, H_COMMIT, 0);
+        yy += rh + 12;
         static char clean[65536]; cpy_clean(clean, sizeof clean, u->pv_diff, true);
         wrap(cv, x, yy, w, clean, strlen(clean), AA_FONT_MONO, u->th.muted, true);
-        if (!u->pv_empty) { yy = y + h - cv->line - 4; tx_fit(cv, x, yy + cv->ascent, w, "The message is the text in the box below.", AA_FONT_UI, u->th.muted); }
         cv->unclip(cv->ctx);
         return;
     }
     char hd[96]; snprintf(hd, sizeof hd, "%d changed file%s%s", u->nfiles, u->nfiles == 1 ? "" : "s", u->files_more ? " (first 64)" : "");
-    tx(cv, x, yy + cv->ascent, u->nfiles ? hd : "No changes.", AA_FONT_UI, u->th.muted);
+    tx(cv, x, yy + cv->ascent + 4, u->nfiles ? hd : "No changes.", AA_FONT_UI, u->th.muted);
     bool any_staged = false; for (int i = 0; i < u->nfiles; i++) any_staged |= u->files[i].staged;
-    if (any_staged) button(u, cv, x + w - (u->touch ? 160 : 130), yy - 4, "Review commit", true, H_REVIEW, 0);
-    yy += rh + 4;
+    if (any_staged) button(u, cv, x + w - ms(cv, "Review commit", AA_FONT_UI) - 24, yy, "Review commit", true, H_REVIEW, 0);
+    yy += rh + 12;
+    /* fixed columns: Unstage at the right edge, Stage left of it */
+    double uw = ms(cv, "Unstage", AA_FONT_UI) + 24, sw = ms(cv, "Stage", AA_FONT_UI) + 24;
     for (int i = 0; i < u->nfiles && yy < y + h; i++) {
         const char *mark = u->files[i].conflict ? "!" : u->files[i].untracked ? "?" : u->files[i].staged && u->files[i].unstaged ? "±" : u->files[i].staged ? "+" : "~";
         tx(cv, x, yy + cv->ascent + 4, mark, AA_FONT_MONO, u->files[i].conflict ? u->th.red : u->files[i].staged ? u->th.green : u->th.muted);
-        tx_fit(cv, x + 20, yy + cv->ascent + 4, w - 20 - 200, u->files[i].path, AA_FONT_MONO, u->th.text);
-        double bx = x + w - (u->touch ? 190 : 160);
-        if (u->files[i].unstaged || u->files[i].untracked) bx += button(u, cv, bx, yy, "Stage", false, H_FSTAGE, i) + 6;
-        if (u->files[i].staged) button(u, cv, bx, yy, "Unstage", false, H_FUNSTAGE, i);
+        tx_fit(cv, x + 20, yy + cv->ascent + 4, w - 20 - uw - sw - 24, u->files[i].path, AA_FONT_MONO, u->th.text);
+        if (u->files[i].unstaged || u->files[i].untracked) button(u, cv, x + w - uw - 8 - sw, yy, "Stage", false, H_FSTAGE, i);
+        if (u->files[i].staged) button(u, cv, x + w - uw, yy, "Unstage", false, H_FUNSTAGE, i);
         yy += rh + 4;
     }
     cv->unclip(cv->ctx);
@@ -550,7 +550,7 @@ static void workspace_main(aa_ui *u, aa_canvas *cv, double x, double y, double w
     cv->seg(cv->ctx, x, yy, x + w, yy, 1, u->th.border);
     double ch = cv->line * 2 + 24;
     double bottom = y + h - 16 - ch;
-    composer(u, cv, x + pad, bottom, w - 2 * pad, ch, !strcmp(s->state, "waiting_reply") ? "Type an answer…" : "Message the agent… (Return sends; while running it queues)");
+    composer(u, cv, x + pad, bottom, w - 2 * pad, ch, u->pv_diff && !u->pv_empty ? "Commit message… (then press Commit above)" : !strcmp(s->state, "waiting_reply") ? "Type an answer…" : "Message the agent… (Return sends; while running it queues)");
     bottom -= 12;
     dec_t *d = dec_for(u, s->id);
     if (d) {
