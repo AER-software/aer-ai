@@ -36,7 +36,7 @@ typedef struct {
 } dec_t;
 
 enum { V_WORK, V_INBOX, V_NEW, V_PAIR, V_CANVAS };
-enum { H_WM = 100, H_TAB = 1, H_SESSION, H_ALLOW, H_DENY, H_CHOICE, H_NEW, H_SEND, H_PROJECT, H_AGENT, H_MODE, H_BACK, H_STOP, H_INPUT, H_CHANGES, H_FSTAGE, H_FUNSTAGE, H_REVIEW, H_COMMIT, H_PALBG, H_PALBOX, H_PALROW, H_TILE };
+enum { H_WM = 100, H_TAB = 1, H_SESSION, H_ALLOW, H_DENY, H_CHOICE, H_NEW, H_SEND, H_PROJECT, H_AGENT, H_MODE, H_BACK, H_STOP, H_INPUT, H_CHANGES, H_FSTAGE, H_FUNSTAGE, H_REVIEW, H_COMMIT, H_PALBG, H_PALBOX, H_PALROW, H_TILE, H_PANE };
 typedef struct { double x, y, w, h; int kind, idx; char ref[48]; int rev; } hit_t; /* ref/rev: the object drawn */
 
 #define MAXS 512
@@ -69,6 +69,8 @@ struct aa_ui {
     char dscope[48]; /* F003: whose draft the composer holds ("" none, "new", or a session id) */ /* commit preview: exactly what Commit will contain */
     /* F012 canvas: world top-left, zoom, and the tiles the host sent for this viewport */
     double cvx, cvy, cvz; bool cv_fit; int ntl, cv_total; struct { char id[48], title[128], state[24]; double x, y; bool match; } tl[256];
+    /* F011 the workspace layout "main" (aer-terminal's layout engine on the host): rects in thousandths of the area */
+    int npn, lfocus; struct { int id, x, y, w, h; char kind[16], ref[200]; } pn[16];
     double W, H;
 };
 
@@ -172,6 +174,19 @@ void aa_ui_refresh(aa_ui *u) {
             aj_free(av);
         }
     }
+    if (u->view == V_WORK && !u->compact) { /* F011: the panes, and the focused pane's session becomes the selection when focus moved */
+        aj *lv = call(u, "layout.get", "{\"name\":\"main\",\"w\":1000,\"h\":1000,\"gap\":0}", false);
+        int prevf = u->lfocus; u->npn = 0; u->lfocus = lv ? (int)aj_num(lv, "focus", -1) : -1;
+        for (const aj *x = lv && aj_get(lv, "panes") ? aj_get(lv, "panes")->child : NULL; x && u->npn < 16; x = x->next) {
+            const aj *its = aj_get(x, "items"); const aj *it = its && its->len ? aj_at(its, (size_t)aj_num(x, "active", 0) < its->len ? (size_t)aj_num(x, "active", 0) : 0) : NULL;
+            u->pn[u->npn].id = (int)aj_num(x, "pane", 0); u->pn[u->npn].x = (int)aj_num(x, "x", 0); u->pn[u->npn].y = (int)aj_num(x, "y", 0);
+            u->pn[u->npn].w = (int)aj_num(x, "w", 0); u->pn[u->npn].h = (int)aj_num(x, "h", 0);
+            cpy(u->pn[u->npn].kind, sizeof u->pn[0].kind, aj_str(it, "kind", "")); cpy(u->pn[u->npn].ref, sizeof u->pn[0].ref, aj_str(it, "ref", ""));
+            if (u->lfocus == u->pn[u->npn].id && u->lfocus != prevf && !strcmp(u->pn[u->npn].kind, "chat") && *u->pn[u->npn].ref) cpy(u->sel, sizeof u->sel, u->pn[u->npn].ref);
+            u->npn++;
+        }
+        aj_free(lv);
+    }
     v = call(u, "inbox", "{\"sessions\":false}", false);
     if (v) {
         char prev_ids[MAXD][48]; int64_t prev_seen[MAXD]; int prev_n = u->nds;
@@ -244,7 +259,7 @@ aa_ui *aa_ui_new_remote(const char *url, const char *token, bool dark, bool comp
     if (!u) return NULL;
     u->remote = true; u->on_paired = on_paired; u->pctx = ctx;
     cpy(u->url, sizeof u->url, url); cpy(u->token, sizeof u->token, token);
-    u->dark = dark; u->compact = compact; u->touch = touch; u->hover = u->pressed = -1; u->mode_sel = 1; u->focus_seq = u->focus_hl = -1;
+    u->dark = dark; u->compact = compact; u->touch = touch; u->hover = u->pressed = -1; u->mode_sel = 1; u->focus_seq = u->focus_hl = -1; u->lfocus = -2;
     aa_theme_init(&u->th, dark);
     u->view = u->url[0] && u->token[0] ? V_WORK : V_PAIR;
     if (u->view == V_WORK) aa_ui_refresh(u);
@@ -257,7 +272,7 @@ aa_ui *aa_ui_new(const char *state_dir, bool dark, bool compact, bool touch) {
     aa_ui *u = calloc(1, sizeof *u);
     if (!u) return NULL;
     cpy(u->dir, sizeof u->dir, state_dir);
-    u->dark = dark; u->compact = compact; u->touch = touch; u->hover = u->pressed = -1; u->mode_sel = 1; u->focus_seq = u->focus_hl = -1;
+    u->dark = dark; u->compact = compact; u->touch = touch; u->hover = u->pressed = -1; u->mode_sel = 1; u->focus_seq = u->focus_hl = -1; u->lfocus = -2;
     aa_theme_init(&u->th, dark);
     aa_ui_refresh(u);
     return u;
@@ -717,6 +732,29 @@ static void do_pair(aa_ui *u) {
 }
 
 static void canvas_view(aa_ui *u, aa_canvas *cv, double x, double y, double w, double h);
+/* F011: every pane at the rectangle the host's layout gave; the focused one is the full workspace, the others a summary to click into */
+static void panes_draw(aa_ui *u, aa_canvas *cv, double x, double y, double w, double h) {
+    cv->fill(cv->ctx, x, y, w, h, 0, u->th.bg);
+    for (int i = 0; i < u->npn; i++) {
+        double px = x + w * u->pn[i].x / 1000.0, py = y + h * u->pn[i].y / 1000.0, pw = w * u->pn[i].w / 1000.0, ph = h * u->pn[i].h / 1000.0;
+        bool foc = u->pn[i].id == u->lfocus;
+        if (foc) {
+            cv->clip(cv->ctx, px, py, pw, ph);
+            if (!strcmp(u->pn[i].kind, "chat")) workspace_main(u, cv, px, py, pw, ph);
+            else { tx(cv, px + 16, py + 16 + cv->ascent, u->pn[i].kind, AA_FONT_BOLD, u->th.text); tx_fit(cv, px + 16, py + 16 + cv->line + cv->ascent, pw - 32, u->pn[i].ref, AA_FONT_UI, u->th.muted); }
+            cv->unclip(cv->ctx);
+        } else {
+            cv->fill(cv->ctx, px, py, pw, ph, 0, hovered(u, H_PANE, i) ? u->th.raised : u->th.surface);
+            const sess_t *ps = NULL; for (int k = 0; k < u->nss; k++) if (!strcmp(u->ss[k].id, u->pn[i].ref)) ps = &u->ss[k];
+            cv->clip(cv->ctx, px, py, pw, ph);
+            if (ps) { glyph(u, cv, px + 20, py + 16 + cv->line / 2, ps->state); tx_fit(cv, px + 34, py + 16 + cv->ascent, pw - 48, ps->title[0] ? ps->title : ps->id, AA_FONT_UI, u->th.text); tx_fit(cv, px + 34, py + 16 + cv->line + cv->ascent, pw - 48, state_label(ps->state), AA_FONT_UI, u->th.muted); }
+            else { char lab[240]; snprintf(lab, sizeof lab, "%s · %s", u->pn[i].kind, u->pn[i].ref); tx_fit(cv, px + 16, py + 16 + cv->ascent, pw - 32, lab, AA_FONT_UI, u->th.muted); }
+            cv->unclip(cv->ctx);
+            hit(u, px, py, pw, ph, H_PANE, i);
+        }
+        cv->stroke(cv->ctx, px + 0.5, py + 0.5, pw - 1, ph - 1, 0, foc ? 1.5 : 1, foc ? u->th.accent : u->th.border);
+    }
+}
 static void draw_views(aa_ui *u, aa_canvas *cv, double w, double h) {
     u->nhits = 0; u->W = w; u->H = h; u->stale = false; u->shown_drawn = false;
     cv->fill(cv->ctx, 0, 0, w, h, 0, u->th.bg);
@@ -734,7 +772,8 @@ static void draw_views(aa_ui *u, aa_canvas *cv, double w, double h) {
     double lw = w < 720 ? 220 : 260;
     session_list(u, cv, 0, top, lw, bh);
     cv->seg(cv->ctx, lw + 0.5, top, lw + 0.5, h, 1, u->th.border);
-    workspace_main(u, cv, lw + 1, top, w - lw - 1, bh);
+    if (u->npn >= 2) panes_draw(u, cv, lw + 1, top, w - lw - 1, bh);
+    else workspace_main(u, cv, lw + 1, top, w - lw - 1, bh);
 }
 
 /* F008 palette overlay: on top of everything, takes the clicks it covers */
@@ -1003,6 +1042,7 @@ static bool activate(aa_ui *u, const hit_t *t) {
     switch (t->kind) {
     case H_TAB: u->view = t->idx; u->detail = false; aa_ui_refresh(u); if (u->view == V_CANVAS) canvas_fetch(u); return true;
     case H_TILE: go_session(u, t->ref); return true;
+    case H_PANE: if (t->idx < u->npn) { char a[96]; snprintf(a, sizeof a, "{\"name\":\"main\",\"op\":\"focus\",\"pane\":%d}", u->pn[t->idx].id); aj_free(call(u, "layout.edit", a, true)); u->tr_scroll = 0; aa_ui_refresh(u); } return true;
     case H_NEW: u->view = V_NEW; u->nproj = 0; aa_ui_refresh(u); return true;
     case H_SESSION: cpy(u->sel, sizeof u->sel, t->ref); u->detail = true; u->tr_scroll = 0; review(u, false); aa_ui_refresh(u); return true;
     case H_ALLOW: { dec_t *d = dec_checked(u, t->ref, t->rev); if (d && !d->cut) resolve(u, d, true); return true; }
@@ -1171,6 +1211,7 @@ size_t aa_ui_describe(aa_ui *u, char *out, size_t n) {
     size_t k = 0;
     #define AP(...) do { int w_ = snprintf(out + k, n > k ? n - k : 0, __VA_ARGS__); if (w_ > 0) k += (size_t)w_; if (k >= n) k = n ? n - 1 : 0; } while (0)
     if (u->view == V_PAIR) AP("Pair with a computer. Field: %.*s. ", (int)u->in_len, u->input);
+    if (u->view == V_WORK && u->npn >= 2) AP("Layout: %d panes. ", u->npn);
     if (u->view == V_CANVAS) AP("Canvas: %d of %d sessions in view at %d%%. ", u->ntl, u->cv_total, (int)(u->cvz * 100 + 0.5));
     AP("%d sessions, %d need you. ", u->nss, u->nds);
     sess_t *s = sel_sess(u);

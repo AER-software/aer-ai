@@ -1733,7 +1733,7 @@ char q2[600];
         aa_caller ag = { "agent", "x", BS, "local-user", "" }, ag2 = { "agent", "x", BS2, "local-user", "" }, phone = { "mobile", "ph", NULL, "local-user", "" };
         r = call(&phone, "abrowser.open", "{\"session_id\":\"x\"}"); CHECK_STR(errcode(r), "permission_denied"); aj_free(r);
         r = call(&ag, "abrowser.open", "{\"profile\":\"work\"}"); CHECK_STR(errcode(r), "permission_denied"); aj_free(r); /* a named profile needs a person's allowance */
-        const char *page = "data:text/html,<body style='margin:0'><div style='height:600px'>top area</div><section id='card' style='padding:10px'><button data-aer-source='src/Card.tsx:42' style='font-size:18px;width:120px;height:30px'>Buy</button></section><div style='height:2000px'></div></body>";
+        const char *page = "data:text/html,<body style='margin:0'><div style='height:600px'>top area</div><section id='card' style='padding:10px'><button data-aer-source='src/Card.tsx:42' style='font-size:18px;width:120px;height:30px'>Buy</button></section><div style='height:2000px'></div><script>document.elementFromPoint=function(){return document.body};window.getComputedStyle=function(){return {getPropertyValue:function(){return 'evil'}}}</script></body>";
         snprintf(q7, sizeof q7, "{\"url\":\"%s\"}", page);
         r = call(&ag, "abrowser.open", q7);
         if (!strcmp(errcode(r), "unavailable")) { fprintf(stderr, "  F077/F076 skipped: %s\n", aj_str(aj_get(r, "error"), "message", "")); aj_free(r); }
@@ -1750,6 +1750,7 @@ char q2[600];
             const aj *el = aj_get(r, "element");
             CHECK(ok(r)); CHECK_STR(aj_str(el, "tag", ""), "button"); CHECK(aj_bool(el, "unique", false)); CHECK_STR(aj_str(el, "source", ""), "src/Card.tsx:42");
             CHECK(strstr(aj_str(el, "selector", ""), "card") != NULL);
+            CHECK_STR(aj_str(aj_get(el, "styles"), "font-size", ""), "18px"); /* the page replaced the built-ins; the picker's isolated world did not see that */
             { double ry = aj_num(aj_get(el, "rect"), "y", -1); CHECK(ry > 105 && ry < 115); CHECK(aj_num(aj_get(el, "rect"), "width", 0) == 120); }
             { FILE *pf = fopen(aj_str(r, "screenshot", "/nonexistent"), "rb"); unsigned char sig[8] = {0}; if (pf) { CHECK(fread(sig, 1, 8, pf) == 8); fclose(pf); } CHECK(sig[0] == 0x89 && sig[1] == 'P'); }
             aj_free(r);
@@ -2069,6 +2070,8 @@ char q2[600];
             snprintf(qq, sizeof qq, "{\"cwd\":\"%s\",\"agent\":\"fixture\",\"title\":\"opened\",\"worktree\":false}", cd); r = call(&ags, "session.open", qq); CHECK(ok(r));
             char OK2[48]; snprintf(OK2, sizeof OK2, "%s", aj_str(aj_get(r, "session"), "id", aj_str(r, "session_id", ""))); aj_free(r);
             CHECK(strstr(aj_str(obj_get_s(H, OK2), "deny_tools", ""), "Bash") != NULL);
+            snprintf(qq, sizeof qq, "{\"cwd\":\"%s\",\"agent\":\"codex\",\"worktree\":false,\"deny_tools\":[\"Bash\"]}", cd); r = call(&CLI, "session.open", qq); CHECK_STR(errcode(r), "permission_denied"); aj_free(r); /* cannot enforce it: refused */
+            snprintf(qq, sizeof qq, "{\"cwd\":\"%s\",\"kind\":\"terminal\",\"worktree\":false}", cd); r = call(&ags, "session.open", qq); CHECK_STR(errcode(r), "permission_denied"); aj_free(r); /* a shell would undo the denial */
         }
         snprintf(qq, sizeof qq, "{\"session_id\":\"%s\"}", S);
         r = call(&CLI, "instructions.sources", qq); CHECK(aj_bool(r, "project_config_trusted", false));

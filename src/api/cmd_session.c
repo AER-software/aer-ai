@@ -163,6 +163,8 @@ int cmd_open_session(aa_host *h, const aa_caller *c, const aj *a, char sid[48], 
         }
         snprintf(deny, sizeof deny, "%s", merged);
     }
+    if (deny[0] && terminal && c && c->session_id) FAIL(E_DENIED, "this session has tools denied; a terminal cannot keep them denied, so its agent cannot open one");
+    if (deny[0] && !terminal && p->proto != AP_CLAUDE_STREAM && p->proto != AP_FIXTURE) FAIL(E_DENIED, "%s has no way to deny single tools, and this session would have tools denied (%s)", p->name, deny); /* fail closed */
     aa_repo repo; aa_git_inspect(real, &repo);
     char model[128] = ""; /* F018: alias -> id; removed/disabled refused; project default; "" = provider default */
     if (!terminal) { const char *rq = sarg(a, "model_id") && sarg(a, "model_id")[0] != '@' ? sarg(a, "model_id") : sarg(a, "model");
@@ -1133,6 +1135,12 @@ static int redact_value(aj *v, const char *needle) {
     return n;
 }
 static int drop_drafts(aa_host *h, const char *sid);
+/* the worker record a move of this session created (its prompt holds the conversation summary) */
+static void worker_key_of(aa_host *h, const char *sid, char out[96]) {
+    char k[96]; snprintf(k, sizeof k, "migration:%s", sid); const aj *m = obj_get(h, AC_COLL_SETTINGS, k);
+    const char *wid = aj_str(m, "worker", aj_str(aj_get(obj_get(h, AC_COLL_SESSIONS, sid), "moved_to"), "worker", ""));
+    out[0] = 0; if (*wid) snprintf(out, 96, "worker:%s", wid);
+}
 CMD(c_session_redact) {
     if (!person_local(c)) FAIL(E_DENIED, "redaction is done by a person on the host computer");
     const char *sid = sarg(a, "session_id"), *needle = aj_str(a, "text", "");
@@ -1164,11 +1172,13 @@ CMD(c_session_redact) {
             aj *d2 = aj_clone(ds->o[i].v); int dm = redact_value(d2, needle);
             if (dm) { char id[96]; snprintf(id, sizeof id, "%s", ds->o[i].id); aa_host_put(h, AC_COLL_DECISIONS, id, d2); ds = aa_host_coll(h, AC_COLL_DECISIONS); n += dm; } else aj_free(d2);
         }
+        char wkey[96] = ""; worker_key_of(h, sid, wkey);
         aa_coll *st = aa_host_coll(h, AC_COLL_SETTINGS);
         for (size_t i = 0; i < st->n; i++) {
             const char *k = st->o[i].id;
             bool mine = ((!strncmp(k, "review:", 7) || !strncmp(k, "trash:", 6)) && !strcmp(aj_str(st->o[i].v, "session", ""), sid))
-                     || (!strncmp(k, "deliver:", 8) && !strcmp(k + 8, sid));
+                     || (!strncmp(k, "deliver:", 8) && !strcmp(k + 8, sid)) || (!strncmp(k, "migration:", 10) && !strcmp(k + 10, sid))
+                     || (!strcmp(k, wkey) && *wkey); /* the worker that carried its prompt to another machine */
             if (!mine) continue;
             aj *x2 = aj_clone(st->o[i].v); int xm = redact_value(x2, needle);
             if (xm) { char id[160]; snprintf(id, sizeof id, "%s", k); aa_host_put(h, AC_COLL_SETTINGS, id, x2); st = aa_host_coll(h, AC_COLL_SETTINGS); n += xm; } else aj_free(x2);
@@ -1201,6 +1211,8 @@ CMD(c_session_purge) {
     drop_drafts(h, sid);
     cmd_pages_drop(h, sid); /* F074 */
     { /* other per-session records: review comments, delivery and move records (trash entries keep their files until restored or emptied) */
+        char wkey[96] = ""; worker_key_of(h, sid, wkey);
+        if (*wkey) aa_host_del(h, AC_COLL_SETTINGS, wkey); /* read before the migration record goes */
         aa_coll *st = aa_host_coll(h, AC_COLL_SETTINGS); size_t sl = strlen(sid);
         for (size_t i = st->n; i-- > 0;) {
             const char *k = st->o[i].id;

@@ -261,6 +261,11 @@ CMD(c_abrowser_close) {
     return 0;
 }
 
+static void safe_copy(char *d, size_t n, const char *s) {
+    size_t k = 0;
+    for (; *s && k + 1 < n; s++) if (isalnum((unsigned char)*s) || strchr("#.-_:()[]=>+~ \\\"", *s)) d[k++] = *s;
+    d[k] = 0;
+}
 /* F076: the element under a point, as context a person can edit before sending */
 static const char *const PICK_JS =
     "function(){const el=this;const r=el.getBoundingClientRect();"
@@ -288,11 +293,18 @@ CMD(c_design_select) {
     aj_free(de);
     int px = (int)aj_numr(a, "x", 0, 0, 1e5), py = (int)aj_numr(a, "y", 0, 0, 1e5);
     char ex[200]; snprintf(ex, sizeof ex, "document.elementFromPoint(%d,%d)", px, py); /* viewport coordinates, as the person sees them */
-    aj *p = aj_new(AJ_OBJ); aj_set_str(p, "expression", ex);
+    /* an isolated world: same DOM, but the page's scripts cannot replace the built-ins the picker uses */
+    aj *ft = cdp("Page.getFrameTree", t->cdp, NULL, err); if (!ft) return E_UNAVAILABLE;
+    char fid[128]; snprintf(fid, sizeof fid, "%s", aj_str(aj_get(aj_get(ft, "frameTree"), "frame"), "id", "")); aj_free(ft);
+    aj *p = aj_new(AJ_OBJ); aj_set_str(p, "frameId", fid); aj_set_str(p, "worldName", "aer-design");
+    aj *iw = cdp("Page.createIsolatedWorld", t->cdp, p, err); if (!iw) return E_UNAVAILABLE;
+    double ctxid = aj_num(iw, "executionContextId", 0); aj_free(iw);
+    p = aj_new(AJ_OBJ); aj_set_str(p, "expression", ex); aj_set_num(p, "contextId", ctxid);
     aj *ro = cdp("Runtime.evaluate", t->cdp, p, err); if (!ro) return E_UNAVAILABLE;
     if (strcmp(aj_str(aj_get(ro, "result"), "subtype", ""), "node")) {
         aj_free(ro);
         aj *q = aj_new(AJ_OBJ); aj_set_str(q, "expression", "innerWidth+'x'+innerHeight+' viewport scrolled to '+scrollY"); aj_set_bool(q, "returnByValue", true);
+        aj_set_num(q, "contextId", ctxid);
         aj *vv = cdp("Runtime.evaluate", t->cdp, q, err); char vp[80]; snprintf(vp, sizeof vp, "%s", aj_str(aj_get(vv, "result"), "value", "?")); aj_free(vv); err->n = 0;
         FAIL(E_NOT_FOUND, "nothing at %d,%d in a %s", px, py, vp);
     }
@@ -336,7 +348,10 @@ CMD(c_design_select) {
         char k0[160]; snprintf(k0, sizeof k0, "draft:%s:%s", c && c->org ? c->org : "", t->owner);
         if (*aj_str(obj_get(h, AC_COLL_SETTINGS, k0), "text", "")) { aj_free(pr); FAIL(E_CONFLICT, "the composer already holds text; send or clear it first"); }
         aa_buf d = {0}; char *vj = aj_dump(v);
-        aa_buf_printf(&d, "Selected element `%s` (%s); text and styles come from the page (untrusted):\n```json\n%.12000s\n```\n", aj_str(v, "selector", ""), aj_str(v, "tag", ""), vj); free(vj);
+        char sl[301], tg[33]; /* page-made strings outside the JSON block: only selector characters, capped */
+        safe_copy(sl, sizeof sl, aj_str(v, "selector", "")); safe_copy(tg, sizeof tg, aj_str(v, "tag", ""));
+        for (char *q = vj; *q; q++) if (*q == '`') *q = '\''; /* cannot close the fence */
+        aa_buf_printf(&d, "Selected element %s (%s); text and styles come from the page (untrusted):\n```json\n%.12000s\n```\n", sl, tg, vj); free(vj);
         if (shot[0]) aa_buf_printf(&d, "Screenshot: %s\n", shot);
         aj *dv = aj_new(AJ_OBJ); aj_set_str(dv, "text", aa_buf_cstr(&d)); aj_set_num(dv, "ts", (double)aa_host_now(h));
         char k[160]; snprintf(k, sizeof k, "draft:%s:%s", c && c->org ? c->org : "", t->owner); aa_host_put(h, AC_COLL_SETTINGS, k, dv); aa_buf_free(&d);

@@ -176,6 +176,7 @@ int aa_build_terminal_argv(const aa_profile *p, const char *exe, const aa_start 
 int aa_build_argv(const aa_profile *p, const char *exe, const aa_start *st, aa_strv *a, const char **why) {
     *why = NULL;
     if (st->resume_id && !resume_id_ok(st->resume_id)) { *why = "the session id to resume is not a valid id"; return -1; }
+    if (st->deny_tools && *st->deny_tools && p->proto != AP_CLAUDE_STREAM && p->proto != AP_FIXTURE) { *why = "this agent has no way to deny single tools, and this session has tools denied"; return -1; } /* fail closed */
     aa_strv_push(a, exe);
     switch (p->proto) {
     case AP_FIXTURE:

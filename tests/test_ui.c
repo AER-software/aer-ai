@@ -285,6 +285,21 @@ int main(void) {
         CHECK(click(u, "Linked")); draw(u, 1100, 720);
         aa_ui_describe(u, d, sizeof d); CHECK(strstr(d, "Selected: Linked") != NULL && !strstr(d, "Canvas:"));
     }
+    { /* F011 the client draws the host's layout: two panes side by side, the focused one is the workspace, clicking the other focuses it */
+        char sa[48], sb[48], q[300]; char *o = NULL;
+        open_sess(proj, "Left pane", "echo", "", sa); open_sess(proj, "Right pane", "echo", "", sb);
+        snprintf(q, sizeof q, "{\"name\":\"main\",\"op\":\"open\",\"kind\":\"chat\",\"ref\":\"%s\"}", sa); CHECK(aer_ai_call(cl, "layout.edit", q, 10, &o) == AER_AI_OK); aer_ai_free(o); o = NULL;
+        snprintf(q, sizeof q, "{\"name\":\"main\",\"op\":\"open\",\"kind\":\"chat\",\"ref\":\"%s\",\"split\":\"right\"}", sb); CHECK(aer_ai_call(cl, "layout.edit", q, 10, &o) == AER_AI_OK); aer_ai_free(o); o = NULL;
+        aa_ui_refresh(u); draw(u, 1100, 720);
+        char d[512]; aa_ui_describe(u, d, sizeof d);
+        CHECK(strstr(d, "Layout: 2 panes") != NULL && strstr(d, "Selected: Right pane") != NULL); /* the newly opened pane has focus */
+        const rec *lp = find("Left pane"), *rp = find("Right pane"); /* the session list also draws titles: use the rightmost copies */
+        double lx = -1, rx = -1; for (int i = 0; i < nR; i++) { if (!strcmp(R[i].s, "Left pane") && R[i].x > lx) lx = R[i].x; if (!strcmp(R[i].s, "Right pane") && R[i].x > rx) rx = R[i].x; }
+        CHECK(lp && rp && lx > 260 && rx > lx + 200); /* both drawn in the main area, left then right */
+        aa_ui_pointer(u, AA_PTR_DOWN, lx + 3, 90); aa_ui_pointer(u, AA_PTR_UP, lx + 3, 90); draw(u, 1100, 720);
+        aa_ui_describe(u, d, sizeof d); CHECK(strstr(d, "Selected: Left pane") != NULL);
+        CHECK(aer_ai_call(cl, "layout.get", "{\"name\":\"main\"}", 10, &o) == AER_AI_OK); CHECK(o && strstr(o, "\"focus\":1") ); aer_ai_free(o); o = NULL; /* the host's focus moved */
+    }
 
     aa_ui_free(u);
     char *o = NULL; aer_ai_call(cl, "host.stop", "{}", 10, &o); aer_ai_free(o);
