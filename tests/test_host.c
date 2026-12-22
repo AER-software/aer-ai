@@ -501,6 +501,36 @@ int main(void) {
         r = call(&CLI, "settings.revert", "{\"layer\":\"user\",\"key\":\"discovery.external\"}"); aj_free(r);
         unsetenv("CLAUDE_CONFIG_DIR"); unsetenv("CODEX_HOME");
     }
+    { /* F050 multi-repo task: two repos on different bases, separate diffs and failures, commits never atomic */
+        char ra[700], rb[700], c2[2400], qq[3000], T[48];
+        snprintf(ra, sizeof ra, "%s/task50a", root); snprintf(rb, sizeof rb, "%s/task50b", root);
+        snprintf(c2, sizeof c2, "for d in '%s' '%s'; do mkdir -p \"$d\" && cd \"$d\" && git init -q -b main && git config user.email t@t && git config user.name t && echo v1 > f.txt && git add . && git commit -qm one && echo v2 > f.txt && git commit -qam two; done", ra, rb); CHECK(system(c2) == 0);
+        snprintf(qq, sizeof qq, "{\"title\":\"api change\",\"label\":\"feat\",\"prompt\":\"rename it\",\"agent\":\"fixture\",\"repos\":["
+            "{\"cwd\":\"%s\",\"base\":\"HEAD~1\",\"fixture_scenario\":\"edit\",\"fixture_args\":[\"--file\",\"f.txt\",\"--content\",\"A\\n\"]},"
+            "{\"cwd\":\"%s\",\"fixture_scenario\":\"crash\"}]}", ra, rb);
+        aj *r = call(&CLI, "task.open", qq); CHECK(ok(r) && aj_get(r, "repos")->len == 2);
+        snprintf(T, sizeof T, "%s", aj_str(r, "task_id", "")); char SA[48], SB[48];
+        snprintf(SA, 48, "%s", aj_str(aj_at(aj_get(r, "repos"), 0), "session_id", "")); snprintf(SB, 48, "%s", aj_str(aj_at(aj_get(r, "repos"), 1), "session_id", ""));
+        CHECK(strcmp(aj_str(aj_at(aj_get(r, "repos"), 0), "base", ""), aj_str(aj_at(aj_get(r, "repos"), 1), "base", "x"))); aj_free(r);
+        CHECK(pump_until(SA, "waiting_approval"));
+        { char dd[48]; int rv = 1; pending_decision(SA, dd, &rv); snprintf(qq, sizeof qq, "{\"decision_id\":\"%s\",\"allow\":true,\"revision\":%d}", dd, rv); r = call(&CLI, "decision.resolve", qq); CHECK(ok(r)); aj_free(r); }
+        CHECK(pump_until(SA, "succeeded") && pump_until(SB, "failed"));
+        CHECK(transcript_has(SA, "task50b") && transcript_has(SA, "never atomic")); /* the agent is told about the other repo */
+        snprintf(qq, sizeof qq, "{\"task_id\":\"%s\"}", T);
+        { aa_caller other = { "cli", "cli", NULL, "someone-else", "other-org" }; r = call(&other, "task.status", qq); CHECK_STR(errcode(r), "not_found"); aj_free(r); }
+        r = call(&CLI, "task.status", qq);
+        CHECK(ok(r) && !strcmp(aj_str(r, "state", ""), "partly_failed") && !aj_bool(r, "atomic", true));
+        { const aj *A = aj_at(aj_get(r, "repos"), 0), *B = aj_at(aj_get(r, "repos"), 1);
+          CHECK(strstr(aj_str(A, "diff_stat", ""), "f.txt") && !strcmp(aj_str(B, "state", ""), "failed") && *aj_str(B, "error", "") && !*aj_str(B, "diff_stat", "")); }
+        aj_free(r);
+        snprintf(qq, sizeof qq, "{\"session_id\":\"%s\",\"path\":\"f.txt\"}", SA); r = call(&CLI, "git.stage", qq); CHECK(ok(r)); aj_free(r);
+        snprintf(qq, sizeof qq, "{\"session_id\":\"%s\"}", SA); r = call(&CLI, "git.commit_preview", qq); char pva[40]; snprintf(pva, sizeof pva, "%s", aj_str(r, "preview_id", "")); aj_free(r);
+        snprintf(qq, sizeof qq, "{\"task_id\":\"%s\",\"message\":\"rename\",\"previews\":{\"%s\":\"%s\",\"%s\":\"0000\"}}", T, SA, pva, SB);
+        r = call(&CLI, "task.commit", qq);
+        CHECK(ok(r) && !aj_bool(r, "atomic", true) && aj_num(r, "committed", 0) == 1 && aj_num(r, "failed", 0) == 1 && strstr(aj_str(r, "note", ""), "never atomic")); aj_free(r);
+        snprintf(c2, sizeof c2, "cd '%s' && git log -1 --format=%%s | grep -qx rename && git rev-parse HEAD~1 | grep -q $(git -C '%s' rev-parse main~1)", aj_str(obj_get_s(H, SA), "worktree", ""), ra); CHECK(system(c2) == 0); /* on A's own base */
+        snprintf(c2, sizeof c2, "cd '%s' && git log -1 --format=%%s | grep -qx two", aj_str(obj_get_s(H, SB), "worktree", "")); CHECK(system(c2) == 0); /* B: no commit */
+    }
     { /* F046 race: three candidates edit one line differently; take one, the others stay recoverable; conflicting combine -> review */
         char rr[700], c2[2000], qq[3000], R[48];
         snprintf(rr, sizeof rr, "%s/race46", root);
@@ -518,6 +548,7 @@ int main(void) {
         CHECK(pump_until(S1, "succeeded") && pump_until(S2, "succeeded") && pump_until(S3, "succeeded"));
         CHECK(strcmp(aj_str(obj_get_s(H, S1), "worktree", ""), aj_str(obj_get_s(H, S2), "worktree", "x"))); /* isolated */
         snprintf(qq, sizeof qq, "{\"race_id\":\"%s\"}", R);
+        { aa_caller other = { "cli", "cli", NULL, "someone-else", "other-org" }; r = call(&other, "race.compare", qq); CHECK_STR(errcode(r), "not_found"); aj_free(r); }
         r = call(&CLI, "race.compare", qq); CHECK(ok(r) && aj_get(r, "candidates")->len == 3);
         { bool all = true; for (const aj *x = aj_get(r, "candidates")->child; x; x = x->next) if (!strstr(aj_str(x, "diff_stat", ""), "f.txt") || !aj_get(x, "files") || aj_get(x, "files")->len != 1 || !aj_bool(x, "result_ok", false)) all = false; CHECK(all); }
         aj_free(r);

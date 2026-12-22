@@ -40,6 +40,7 @@ int cmd_wt_carry(const char *root, const char *dest, aa_buf *err);
 void cmd_triggers_tick(aa_host *h, int64_t now);
 bool cmd_triggers_active(aa_host *h);
 CMD(c_sessions_discover); CMD(c_sessions_import);
+CMD(c_task_open); CMD(c_task_status); CMD(c_task_commit);
 CMD(c_race_start); CMD(c_race_compare); CMD(c_race_take); CMD(c_race_combine);
 CMD(c_ports_list); CMD(c_ports_claim); CMD(c_ports_release);
 int cmd_port_claim(aa_host *h, const char *owner, const char *name, const char *session, int want, int n, bool insist, aa_buf *err);

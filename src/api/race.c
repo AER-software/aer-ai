@@ -9,7 +9,14 @@
 
 static bool local_person(const aa_caller *c) { return c && !c->session_id && c->kind && (!strcmp(c->kind, "cli") || !strcmp(c->kind, "ui") || !strcmp(c->kind, "sdk")); }
 static void trim(aa_buf *b) { while (b->n && (b->p[b->n - 1] == '\n' || b->p[b->n - 1] == ' ')) b->n--; if (b->p) b->p[b->n] = 0; }
-static aj *race_get(aa_host *h, const char *id) { char k[80]; snprintf(k, sizeof k, "race:%s", id ? id : ""); return obj_get(h, AC_COLL_SETTINGS, k); }
+static aj *race_get_raw(aa_host *h, const char *id) { char k[80]; snprintf(k, sizeof k, "race:%s", id ? id : ""); return obj_get(h, AC_COLL_SETTINGS, k); }
+static bool vis(aa_host *h, const aa_caller *c, const char *sid) { aj *s = sid ? obj_get(h, AC_COLL_SESSIONS, sid) : NULL; return s && cmd_visible(h, c, s); }
+/* a race exists for a caller only if every candidate is visible to them (same org and principal rules as sessions) */
+static aj *race_get(aa_host *h, const aa_caller *c, const char *id) {
+    aj *rec = race_get_raw(h, id); if (!rec) return NULL;
+    for (const aj *x = aj_get(rec, "sessions") ? aj_get(rec, "sessions")->child : NULL; x; x = x->next) if (!vis(h, c, x->s)) return NULL;
+    return rec;
+}
 
 CMD(c_race_start) {
     const char *cwd = sarg(a, "cwd"), *prompt = sarg(a, "prompt");
@@ -44,7 +51,7 @@ CMD(c_race_start) {
     }
     char k[80]; snprintf(k, sizeof k, "race:%s", rid); aa_host_put(h, AC_COLL_SETTINGS, k, rec);
     jw_kstr(w, "race_id", rid); jw_kstr(w, "base", base);
-    jw_key(w, "sessions"); jw_value(w, aj_get(race_get(h, rid), "sessions"));
+    jw_key(w, "sessions"); jw_value(w, aj_get(race_get_raw(h, rid), "sessions"));
     return 0;
 }
 
@@ -65,7 +72,7 @@ static int snap(aa_host *h, const aj *rec, const char *rid, int i, const char *s
 }
 
 CMD(c_race_compare) {
-    const char *rid = sarg(a, "race_id"); aj *rec = race_get(h, rid);
+    const char *rid = sarg(a, "race_id"); aj *rec = race_get(h, c, rid);
     if (!rec) FAIL(E_NOT_FOUND, "race not found");
     const char *root = aj_str(rec, "repo_root", ""), *base = aj_str(rec, "base", "");
     jw_kstr(w, "race_id", rid); jw_kstr(w, "base", base); jw_kstr(w, "state", aj_str(rec, "state", ""));
@@ -101,7 +108,7 @@ CMD(c_race_compare) {
 
 CMD(c_race_take) {
     if (!local_person(c)) FAIL(E_DENIED, "taking a candidate changes the root checkout: a person at this computer only");
-    const char *rid = sarg(a, "race_id"), *sid = sarg(a, "session_id"); aj *rec = race_get(h, rid);
+    const char *rid = sarg(a, "race_id"), *sid = sarg(a, "session_id"); aj *rec = race_get(h, c, rid);
     if (!rec) FAIL(E_NOT_FOUND, "race not found");
     const char *root = aj_str(rec, "repo_root", ""), *base = aj_str(rec, "base", "");
     int pick = 0, i = 0; for (const aj *x = aj_get(rec, "sessions")->child; x; x = x->next) { i++; if (sid && !strcmp(x->s, sid)) pick = i; }
@@ -132,7 +139,7 @@ CMD(c_race_take) {
 
 CMD(c_race_combine) {
     if (!local_person(c)) FAIL(E_DENIED, "a person at this computer only");
-    const char *rid = sarg(a, "race_id"); aj *rec = race_get(h, rid);
+    const char *rid = sarg(a, "race_id"); aj *rec = race_get(h, c, rid);
     const aj *ids = aj_get(a, "session_ids");
     if (!rec) FAIL(E_NOT_FOUND, "race not found");
     if (!ids || ids->t != AJ_ARR || ids->len < 2) FAIL(E_INVALID, "session_ids: two or more candidates");
