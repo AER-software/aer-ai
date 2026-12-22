@@ -176,6 +176,29 @@ int main(void) {
         CHECK(system(cmd) == 0); /* one file committed, the other left alone */
         CHECK(click(u, "Transcript")); draw(u, 1100, 720);
     }
+    { /* F003: drafts stay with their session across switches and a restart; a sent message leaves none */
+        char da[48], db[48]; open_sess(proj, "Draft A", "echo", "", da); open_sess(proj, "Draft B", "echo", "", db);
+        CHECK(wait_state(da, "succeeded") && wait_state(db, "succeeded"));
+        char lk[96];
+        snprintf(lk, sizeof lk, "aerai://session/%s", da); CHECK(aa_ui_open_link(u, lk));
+        aa_ui_text(u, "half-written for A"); draw(u, 1100, 720); CHECK(find("half-written for A") != NULL);
+        snprintf(lk, sizeof lk, "aerai://session/%s", db); CHECK(aa_ui_open_link(u, lk)); draw(u, 1100, 720);
+        CHECK(find("half-written for A") == NULL);
+        aa_ui_text(u, "B text"); draw(u, 1100, 720);
+        snprintf(lk, sizeof lk, "aerai://session/%s", da); CHECK(aa_ui_open_link(u, lk)); draw(u, 1100, 720);
+        CHECK(find("half-written for A") != NULL && find("B text") == NULL);
+        CHECK(click(u, "+")); draw(u, 1100, 720); CHECK(find("half-written for A") == NULL); /* the new-session form has its own */
+        aa_ui_free(u); /* quit: A and B were kept when left */
+        u = aa_ui_new(st, true, false, false); CHECK(u != NULL);
+        snprintf(lk, sizeof lk, "aerai://session/%s", db); CHECK(aa_ui_open_link(u, lk)); draw(u, 1100, 720);
+        CHECK(find("B text") != NULL); /* restored after a restart */
+        aa_ui_key(u, AA_KEY_ENTER, 0); /* send it */
+        snprintf(lk, sizeof lk, "aerai://session/%s", da); CHECK(aa_ui_open_link(u, lk));
+        snprintf(lk, sizeof lk, "aerai://session/%s", db); CHECK(aa_ui_open_link(u, lk)); draw(u, 1100, 720);
+        { int nb = 0; for (int i = 0; i < nR; i++) nb += !strcmp(R[i].s, "B text"); CHECK(nb <= 1); } /* transcript only, not the composer */
+        { char *o = NULL; char qa[96]; snprintf(qa, sizeof qa, "{\"scope\":\"%s\"}", db);
+          CHECK(aer_ai_call(cl, "draft.get", qa, 10, &o) == AER_AI_OK && o && strstr(o, "\"text\":\"\"")); aer_ai_free(o); }
+    }
     { /* F068 direct links navigate only; unknown or unseen targets change nothing */
         char s5[48]; open_sess(proj, "Linked", "echo", "", s5);
         aa_ui_refresh(u);

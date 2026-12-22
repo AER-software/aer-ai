@@ -70,6 +70,8 @@ static const aa_cmd T[] = {
     { "events.ingest", NULL, NULL, "Deliver an external event (authenticated sources verify HMAC)", "source:s*,event:s*,delivery_id:s,conversation:s,payload:o,body:s,signature:s,timestamp_ms:n", true, c_events_ingest },
     { "worktree.copy_preview", NULL, NULL, "What a new worktree would get copied: paths, bytes and why others are left out", "cwd:s*,copy:a,include_untracked:b,include_secrets:b,include_deps:b", false, c_wt_copy_preview },
     { "open.editor", NULL, NULL, "Open a file of a session in your editor at a line, or reveal it (people only)", "session_id:s*,path:s*,line:i,editor:s=code|cursor|windsurf|zed|subl|idea|fleet|xed,reveal:b,dry_run:b", true, c_open_editor },
+    { "draft.set", NULL, NULL, "Keep the unsent text of a session (or \"new\") across switches and restarts", "scope:s*,text:s", true, c_draft_set },
+    { "draft.get", NULL, NULL, "The kept unsent text of a scope", "scope:s*", false, c_draft_get },
     { "git.status", NULL, NULL, "Branch, upstream and changed files of a session's checkout", "session_id:s*", false, c_git_status },
     { "git.hunks", NULL, NULL, "Hunks of one file (unstaged, or staged) with ids", "session_id:s*,path:s*,staged:b", false, c_git_hunks },
     { "git.stage", NULL, NULL, "Stage a file, or one hunk by id", "session_id:s*,path:s*,hunk_id:s", true, c_git_stage },

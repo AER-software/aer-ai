@@ -25,7 +25,8 @@ typedef struct {
     aa_proc proc; bool running; int64_t run_started; aa_buf tail;
 } trig;
 static trig g_t[MAX_TRIG];
-static int g_budget; /* entries all folder scans may visit in one tick */
+static int g_budget;
+static double g_root_ino, g_root_dev; static bool g_root_bad; /* identity of the folder being scanned */ /* entries all folder scans may visit in one tick */
 static aa_host *g_for;
 
 static trig *slot(const char *id) {
@@ -45,6 +46,10 @@ static void scan(const char *root, const char *rel, const aj *ign, const char *s
     char full[PATH_MAX]; snprintf(full, sizeof full, "%s%s%s", root, *rel ? "/" : "", rel);
     if (skip && !strcmp(full, skip)) return;
     DIR *d = opendir(full); if (!d) return;
+    if (depth == 0 && g_root_ino > 0) { /* the folder actually opened must be the one connected (no swap race) */
+        struct stat rs;
+        if (fstat(dirfd(d), &rs) || (double)rs.st_ino != g_root_ino || (double)rs.st_dev != g_root_dev) { closedir(d); g_root_bad = true; return; }
+    }
     struct dirent *e;
     while ((e = readdir(d)) && *n < SCAN_MAX && g_budget > 0) {
         if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..") || !strcmp(e->d_name, ".git")) continue;
@@ -94,7 +99,9 @@ static void tick_folder(aa_host *h, const char *id, const aj *s, trig *t, int64_
     if (!path_same(path)) return;
     char skip[PATH_MAX]; if (!realpath(aa_host_dir(h), skip)) skip[0] = 0;
     uint64_t fp = 1469598103934665603ULL; int n = 0;
+    g_root_ino = aj_num(s, "ino", 0); g_root_dev = aj_num(s, "dev", 0); g_root_bad = false;
     scan(path, "", aj_get(s, "ignore"), skip[0] ? skip : NULL, &fp, &n, 0);
+    if (g_root_bad) return;
     if (g_budget <= 0) return; /* incomplete scan: not a valid fingerprint; next tick resumes the rotation */
     if (!t->init) { t->init = true; t->fp = fp; return; }
     if (own_run_inside(h, path)) { t->fp = fp; t->pending_since = 0; return; }

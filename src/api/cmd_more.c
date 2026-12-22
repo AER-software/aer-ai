@@ -5,6 +5,7 @@
 #include "platform/digest.h"
 #include "sched/cron.h"
 #include <dirent.h>
+#include <ctype.h>
 #include <limits.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
@@ -652,6 +653,7 @@ CMD(c_source_connect) {
     char id[48]; aa_host_new_id(h, "src", id);
     aj *s = aj_new(AJ_OBJ);
     aj_set_str(s, "kind", kind); aj_set_str(s, "path", real);
+    { struct stat sst; if (*real && !stat(real, &sst)) { aj_set_num(s, "dev", (double)sst.st_dev); aj_set_num(s, "ino", (double)sst.st_ino); } } /* triggers.c checks the opened folder is this one */
     aj_set_str(s, "pattern", aj_str(a, "pattern", ""));
     const char *base = strrchr(real, '/');
     aj_set_str(s, "name", sarg(a, "name") ? sarg(a, "name") : *real ? (base ? base + 1 : real) : kind);
@@ -1080,5 +1082,30 @@ CMD(c_device_revoke) {
     if (!obj_get(h, AC_COLL_DEVICES, id)) FAIL(E_NOT_FOUND, "no device '%s'", id);
     if (aa_host_del(h, AC_COLL_DEVICES, id)) FAIL(E_INTERNAL, "could not remove the device");
     jw_kstr(w, "revoked", id);
+    return 0;
+}
+
+/* F003 drafts: the person's unsent text per scope (a session id, or "new"), kept in the store so
+ * a restart restores it. Agents have no access. */
+static bool draft_scope_ok(const char *s) { if (!s || !*s || strlen(s) > 47) return false; for (; *s; s++) if (!isalnum((unsigned char)*s) && *s != '_' && *s != '-') return false; return true; }
+CMD(c_draft_set) {
+    if (c && c->session_id) FAIL(E_DENIED, "drafts belong to people");
+    const char *sc = sarg(a, "scope"), *t = aj_str(a, "text", "");
+    if (!draft_scope_ok(sc)) FAIL(E_INVALID, "bad scope");
+    if (strlen(t) > 16384) FAIL(E_INVALID, "a draft is at most 16 KB");
+    char id[64]; snprintf(id, sizeof id, "draft:%s", sc);
+    if (!*t) { if (obj_get(h, AC_COLL_SETTINGS, id)) aa_host_del(h, AC_COLL_SETTINGS, id); jw_kbool(w, "cleared", true); return 0; }
+    if (!strcmp(aj_str(obj_get(h, AC_COLL_SETTINGS, id), "text", "\x01"), t)) { jw_kbool(w, "unchanged", true); return 0; }
+    aj *v = aj_new(AJ_OBJ); aj_set_str(v, "text", t); aj_set_num(v, "ts", (double)aa_host_now(h));
+    aa_host_put(h, AC_COLL_SETTINGS, id, v);
+    jw_kbool(w, "saved", true);
+    return 0;
+}
+CMD(c_draft_get) {
+    if (c && c->session_id) FAIL(E_DENIED, "drafts belong to people");
+    const char *sc = sarg(a, "scope");
+    if (!draft_scope_ok(sc)) FAIL(E_INVALID, "bad scope");
+    char id[64]; snprintf(id, sizeof id, "draft:%s", sc);
+    jw_kstr(w, "text", aj_str(obj_get(h, AC_COLL_SETTINGS, id), "text", ""));
     return 0;
 }

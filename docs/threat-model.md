@@ -53,3 +53,12 @@ MCP clients; event sources (HMAC-signed webhooks); scheduled and routed runs.
 - **Agent CLIs' own permission systems.** For PTY-only agents without an approval protocol, ask
   and plan modes are refused rather than emulated.
 - **External side effects.** A decision guarantees one local use, not exactly-once at a provider.
+
+- **Local trigger sources (F085).** Command sources run a program every interval outside approvals,
+  so only a person at the host may create them (agents and paired devices are refused) and the tick
+  runs only sources marked as set up that way. Agents may watch only inside their own session
+  folder. Each folder scan checks that the opened folder has the device and inode recorded at
+  connect, so a folder swapped for a symlink is not scanned. Scans share a 40k-entry budget per
+  tick, and the start rotates between sources. Residual risk: a git source path swapped between the
+  check and the `git rev-parse` call would reveal another repository's HEAD hash and branch name to
+  the event log; no file content is read.

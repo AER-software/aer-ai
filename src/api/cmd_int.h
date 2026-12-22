@@ -36,7 +36,7 @@ CMD(c_wt_copy_preview);
 #include "git/wtcopy.h"
 int cmd_wt_plan(const aa_caller *c, const aj *a, const char *root, aa_wt_plan *p, aa_buf *err);
 int cmd_wt_carry(const char *root, const char *dest, aa_buf *err);
- CMD(c_open_editor);
+ CMD(c_open_editor); CMD(c_draft_set); CMD(c_draft_get);
 void cmd_triggers_tick(aa_host *h, int64_t now);
 bool cmd_triggers_active(aa_host *h);
 CMD(c_events_ingest); CMD(c_git_status); CMD(c_git_hunks); CMD(c_git_stage); CMD(c_git_unstage); CMD(c_git_discard); CMD(c_git_restore_discard); CMD(c_git_commit_preview); CMD(c_git_commit); CMD(c_git_switch); CMD(c_git_fetch); CMD(c_git_pull); CMD(c_git_push_preview); CMD(c_git_push);

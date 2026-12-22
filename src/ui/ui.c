@@ -57,7 +57,8 @@ struct aa_ui {
     char shown_dec[48]; int shown_rev; int64_t shown_since; /* approval panel drawn in the last frame */
     hit_t hits[400]; int nhits, hover, pressed;
     bool changes; struct { char path[256]; bool staged, unstaged, untracked, conflict; } files[64]; int nfiles; bool files_more;
-    char pv_id[24]; char *pv_diff; bool pv_empty; /* commit preview: exactly what Commit will contain */
+    char pv_id[24]; char *pv_diff; bool pv_empty;
+    char dscope[48]; /* F003: whose draft the composer holds ("" none, "new", or a session id) */ /* commit preview: exactly what Commit will contain */
     double W, H;
 };
 
@@ -112,6 +113,29 @@ static bool cpy_shown(char *d, size_t n, const char *s) { return cpy_clean(d, n,
 static sess_t *sel_sess(aa_ui *u) { for (int i = 0; i < u->nss; i++) if (!strcmp(u->ss[i].id, u->sel)) return &u->ss[i]; return NULL; }
 static dec_t *dec_for(aa_ui *u, const char *sid) { for (int i = 0; i < u->nds; i++) if (!strcmp(u->ds[i].session, sid)) return &u->ds[i]; return NULL; }
 
+/* F003: on leaving a scope its text is kept on the host (empty clears it); on arriving, its kept
+ * text comes back. Changing project, agent or mode inside one scope never touches the text. */
+static void draft_save(aa_ui *u) {
+    if (!u->dscope[0]) return;
+    aa_buf a = {0}; aa_buf_puts(&a, "{\"scope\":"); jesc(&a, u->dscope); aa_buf_puts(&a, ",\"text\":"); aa_json_escape(&a, u->input, u->in_len); aa_buf_putc(&a, '}');
+    aj_free(call(u, "draft.set", a.p, false)); aa_buf_free(&a);
+}
+static void sync_draft(aa_ui *u) {
+    char want[48] = "";
+    if (u->view == V_NEW) cpy(want, sizeof want, "new");
+    else if (u->view == V_WORK && u->sel[0]) cpy(want, sizeof want, u->sel);
+    if (!strcmp(want, u->dscope)) return;
+    draft_save(u);
+    cpy(u->dscope, sizeof u->dscope, want);
+    u->in_len = u->caret = 0; u->input[0] = 0;
+    if (!want[0]) return;
+    aa_buf a = {0}; aa_buf_puts(&a, "{\"scope\":"); jesc(&a, want); aa_buf_putc(&a, '}');
+    aj *r = call(u, "draft.get", a.p, false); aa_buf_free(&a);
+    const char *t = aj_str(r, "text", "");
+    size_t n = strlen(t); if (n >= sizeof u->input) n = sizeof u->input - 1;
+    memcpy(u->input, t, n); u->input[n] = 0; u->in_len = u->caret = n;
+    aj_free(r);
+}
 void aa_ui_refresh(aa_ui *u) {
     u->stale = true;
     if (u->view == V_PAIR) return;
@@ -191,6 +215,7 @@ void aa_ui_refresh(aa_ui *u) {
             if (!strcmp(aj_str(aj_get(x, "probe"), "status", aj_str(x, "status", "")), "ready")) cpy(u->agents[u->nag++], 32, aj_str(x, "id", ""));
         aj_free(ag);
     }
+    sync_draft(u);
 }
 
 aa_ui *aa_ui_new_remote(const char *url, const char *token, bool dark, bool compact, bool touch, aa_ui_paired_fn on_paired, void *ctx) {
@@ -216,7 +241,7 @@ aa_ui *aa_ui_new(const char *state_dir, bool dark, bool compact, bool touch) {
     aa_ui_refresh(u);
     return u;
 }
-void aa_ui_free(aa_ui *u) { if (!u) return; aj_free(u->events); free(u->pv_diff); aer_ai_disconnect(u->cl); memset(u->token, 0, sizeof u->token); free(u); }
+void aa_ui_free(aa_ui *u) { if (!u) return; if (u->connected && u->view != V_PAIR) draft_save(u); aj_free(u->events); free(u->pv_diff); aer_ai_disconnect(u->cl); memset(u->token, 0, sizeof u->token); free(u); }
 bool aa_ui_connected(const aa_ui *u) { return u->connected; }
 const char *aa_ui_status(const aa_ui *u) { return u->status; }
 void aa_ui_set_dark(aa_ui *u, bool dark) { u->dark = dark; aa_theme_init(&u->th, dark); }
@@ -708,7 +733,7 @@ static void submit(aa_ui *u) {
         aa_buf_puts(&a, "{\"cwd\":"); jesc(&a, u->projects[u->proj_sel]); aa_buf_puts(&a, ",\"agent\":"); jesc(&a, u->agents[u->ag_sel]);
         aa_buf_printf(&a, ",\"mode\":\"%s\",\"prompt\":", modes[u->mode_sel]); jesc(&a, u->input); aa_buf_putc(&a, '}');
         aj *r = call(u, "session.open", a.p, true);
-        if (r && aj_bool(r, "ok", false)) { cpy(u->sel, sizeof u->sel, aj_str(aj_get(r, "session"), "id", "")); u->view = V_WORK; u->detail = true; u->in_len = u->caret = 0; }
+        if (r && aj_bool(r, "ok", false)) { cpy(u->sel, sizeof u->sel, aj_str(aj_get(r, "session"), "id", "")); u->in_len = u->caret = 0; draft_save(u); u->view = V_WORK; u->detail = true; }
         aj_free(r);
     } else {
         sess_t *s = sel_sess(u); if (!s) { aa_buf_free(&a); return; }
@@ -716,7 +741,7 @@ static void submit(aa_ui *u) {
         if (d && !strcmp(d->kind, "question")) { answer(u, d, u->input); u->in_len = u->caret = 0; aa_buf_free(&a); return; }
         aa_buf_puts(&a, "{\"session_id\":"); jesc(&a, s->id); aa_buf_puts(&a, ",\"prompt\":"); jesc(&a, u->input); aa_buf_putc(&a, '}');
         aj *r = call(u, "session.send", a.p, true);
-        if (r && aj_bool(r, "ok", false)) u->in_len = u->caret = 0;
+        if (r && aj_bool(r, "ok", false)) { u->in_len = u->caret = 0; draft_save(u); } /* sent: the kept draft goes too */
         aj_free(r);
     }
     aa_buf_free(&a);
