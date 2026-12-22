@@ -169,7 +169,12 @@ static void key_press(app *a, uint32_t key) {
         { XKB_KEY_Left, AA_KEY_LEFT }, { XKB_KEY_Right, AA_KEY_RIGHT }, { XKB_KEY_Up, AA_KEY_UP }, { XKB_KEY_Down, AA_KEY_DOWN }, { XKB_KEY_Tab, AA_KEY_TAB },
         { XKB_KEY_Escape, AA_KEY_ESCAPE }, { XKB_KEY_Home, AA_KEY_HOME }, { XKB_KEY_End, AA_KEY_END }, { XKB_KEY_Prior, AA_KEY_PAGEUP }, { XKB_KEY_Next, AA_KEY_PAGEDOWN } };
     for (size_t i = 0; i < sizeof map / sizeof *map; i++) if (map[i].s == sym) { if (aa_ui_key(a->ui, map[i].k, mods)) a->dirty = true; return; }
-    if (mods & AA_MOD_CTRL) { if (sym == XKB_KEY_q || sym == XKB_KEY_w) a->closed = true; return; }
+    if (mods & AA_MOD_CTRL) {
+        char k8[8]; int kn = xkb_keysym_to_utf8(xkb_keysym_to_lower(sym), k8, sizeof k8);
+        if (kn > 1 && aa_ui_shortcut(a->ui, k8, mods)) { a->dirty = true; return; }
+        if (sym == XKB_KEY_q || sym == XKB_KEY_w) a->closed = true;
+        return;
+    }
     char u8[16]; int n = xkb_state_key_get_utf8(a->xst, kc, u8, sizeof u8);
     if (n > 0 && (unsigned char)u8[0] >= 0x20 && u8[0] != 0x7f && aa_ui_text(a->ui, u8)) a->dirty = true;
 }

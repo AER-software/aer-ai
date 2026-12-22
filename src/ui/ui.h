@@ -60,6 +60,12 @@ bool aa_ui_pointer(aa_ui *u, aa_ptr kind, double x, double y);
 bool aa_ui_scroll(aa_ui *u, double x, double y, double dy);
 bool aa_ui_key(aa_ui *u, aa_key k, int mods);
 bool aa_ui_text(aa_ui *u, const char *utf8); /* committed text input */
+/* F008: Cmd/Ctrl + key (palette k, new n, inbox i, changes g by default). true if it was a binding. */
+bool aa_ui_shortcut(aa_ui *u, const char *key, int mods);
+/* rebind an action (palette, new, inbox, changes) to a letter; "" disables. 0 ok, 1 collision
+ * (status says with what), -1 unknown action. */
+int aa_ui_bind(aa_ui *u, const char *action, const char *key);
+void aa_ui_bind_reset(aa_ui *u);
 /* Client-side window controls (Linux/Wayland): draws − □ × on the right of the title bar. */
 enum { AA_WM_NONE, AA_WM_MINIMIZE, AA_WM_MAXIMIZE, AA_WM_CLOSE };
 void aa_ui_set_window_controls(aa_ui *u, bool on);

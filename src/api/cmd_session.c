@@ -956,7 +956,7 @@ CMD(c_history_search) {
         size_t at;
         const char *title = aj_str(s, "title", "");
         if (ci_find(title, q, prefix, &at)) {
-            jw_obj(w); jw_kstr(w, "session_id", sid); jw_kstr(w, "where", "title"); jw_kint(w, "created", ts); snippet(w, title, at, strlen(q)); jw_end_obj(w); n++;
+            jw_obj(w); jw_kstr(w, "session_id", sid); jw_kstr(w, "title", title); jw_kstr(w, "where", "title"); jw_kint(w, "created", ts); snippet(w, title, at, strlen(q)); jw_end_obj(w); n++;
             continue;
         }
         aa_transcript *t = aa_host_transcript(h, sid);
@@ -964,7 +964,7 @@ CMD(c_history_search) {
             const char *e; aj *ev = aj_parse(t->e[k].json, strlen(t->e[k].json), &e);
             const char *tx = ev_text(ev, t->e[k].json);
             if (ci_find(tx, q, prefix, &at)) {
-                jw_obj(w); jw_kstr(w, "session_id", sid); jw_kstr(w, "where", "transcript"); jw_kint(w, "seq", t->e[k].seq);
+                jw_obj(w); jw_kstr(w, "session_id", sid); jw_kstr(w, "title", title); jw_kstr(w, "where", "transcript"); jw_kint(w, "seq", t->e[k].seq);
                 jw_kint(w, "created", ts); snippet(w, tx, at, strlen(q)); jw_end_obj(w); n++;
                 aj_free(ev); break; /* one hit per session; open the transcript for more */
             }

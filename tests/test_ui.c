@@ -199,6 +199,36 @@ int main(void) {
         { char *o = NULL; char qa[96]; snprintf(qa, sizeof qa, "{\"scope\":\"%s\"}", db);
           CHECK(aer_ai_call(cl, "draft.get", qa, 10, &o) == AER_AI_OK && o && strstr(o, "\"text\":\"\"")); aer_ai_free(o); }
     }
+    { /* F008 palette, keyboard only: find a phrase in an archived session, jump to the turn, switch back, recover focus */
+        char ar[48], cur[48]; open_sess(proj, "Archived talk", "echo", "", ar); open_sess(proj, "Current work", "echo", "", cur);
+        CHECK(wait_state(ar, "succeeded") && wait_state(cur, "succeeded"));
+        char *o = NULL; char q[256];
+        snprintf(q, sizeof q, "{\"session_id\":\"%s\",\"prompt\":\"zebra moonlight sonata\"}", ar);
+        CHECK(aer_ai_call(cl, "session.send", q, 10, &o) == AER_AI_OK); aer_ai_free(o); o = NULL;
+        for (int i = 0; i < 300 && strcmp(state_of(ar), "succeeded"); i++) usleep(20000);
+        snprintf(q, sizeof q, "{\"session_id\":\"%s\",\"archived\":true}", ar);
+        CHECK(aer_ai_call(cl, "session.update", q, 10, &o) == AER_AI_OK); aer_ai_free(o); o = NULL;
+        char lk[96]; snprintf(lk, sizeof lk, "aerai://session/%s", cur); CHECK(aa_ui_open_link(u, lk)); draw(u, 1100, 720);
+        CHECK(aa_ui_shortcut(u, "k", AA_MOD_CMD)); draw(u, 1100, 720);
+        CHECK(find("Search actions, sessions and history") != NULL);
+        aa_ui_text(u, "moonlight"); draw(u, 1100, 720);
+        CHECK(find("Found") != NULL); /* no action matches "moonlight": the first row is the history hit */
+        aa_ui_key(u, AA_KEY_ENTER, 0); draw(u, 1100, 720); draw(u, 1100, 720);
+        CHECK(find("Archived talk") != NULL && find("You asked: zebra moonlight sonata") != NULL);
+        CHECK(find("Search actions") == NULL); /* closed */
+        CHECK(aa_ui_shortcut(u, "k", AA_MOD_CMD)); aa_ui_text(u, "back"); draw(u, 1100, 720);
+        aa_ui_key(u, AA_KEY_ENTER, 0); draw(u, 1100, 720);
+
+        CHECK(find("Current work") != NULL && find("You asked: zebra moonlight sonata") == NULL);
+        CHECK(aa_ui_shortcut(u, "k", AA_MOD_CMD)); aa_ui_text(u, "zzz"); aa_ui_key(u, AA_KEY_ESCAPE, 0); draw(u, 1100, 720);
+        CHECK(find("Search actions") == NULL && find("Current work") != NULL); /* Escape: back where it was */
+        CHECK(aa_ui_bind(u, "new", "k") == 1 && strstr(aa_ui_status(u), "palette"));
+        CHECK(aa_ui_bind(u, "new", "q") == 1);
+        CHECK(aa_ui_bind(u, "nope", "y") == -1);
+        CHECK(aa_ui_bind(u, "new", "") == 0 && !aa_ui_shortcut(u, "n", AA_MOD_CMD)); /* disabled */
+        CHECK(aa_ui_bind(u, "new", "y") == 0 && aa_ui_shortcut(u, "y", AA_MOD_CMD)); draw(u, 1100, 720);
+        aa_ui_bind_reset(u); CHECK(!aa_ui_shortcut(u, "y", AA_MOD_CMD) && aa_ui_shortcut(u, "i", AA_MOD_CTRL));
+    }
     { /* F068 direct links navigate only; unknown or unseen targets change nothing */
         char s5[48]; open_sess(proj, "Linked", "echo", "", s5);
         aa_ui_refresh(u);

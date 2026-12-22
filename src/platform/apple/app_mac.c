@@ -72,6 +72,8 @@ static void key_down(id self, SEL _c, id ev) {
     for (size_t i = 0; i < sizeof map / sizeof *map; i++) if (map[i].c == code) { if (aa_ui_key(g_ui, map[i].k, mods)) redraw(); return; }
     const char *t = cstr(MSG(id (*)(id, SEL), ev, S("characters")));
     if (mods & AA_MOD_CMD) {
+        const char *ci = cstr(MSG(id (*)(id, SEL), ev, S("charactersIgnoringModifiers")));
+        if (aa_ui_shortcut(g_ui, ci, mods)) { redraw(); return; }
         if (!strcmp(t, "v")) { paste(); redraw(); }
         else if (!strcmp(t, "q")) MSG(void (*)(id, SEL, id), MSG(id (*)(id, SEL), C("NSApplication"), S("sharedApplication")), S("terminate:"), nil);
         else if (!strcmp(t, "w")) MSG(void (*)(id, SEL, id), MSG(id (*)(id, SEL), self, S("window")), S("performClose:"), nil);
@@ -125,6 +127,8 @@ int main(int argc, char **argv) {
         int r = aa_cg_snapshot(u, sw, sh, 2, snap);
         for (int i = 1; i < argc; i++) if (!strcmp(argv[i], "--click") && i + 1 < argc) {
             double x, y; if (sscanf(argv[++i], "%lf,%lf", &x, &y) == 2) { aa_ui_pointer(u, AA_PTR_DOWN, x, y); aa_ui_pointer(u, AA_PTR_UP, x, y); r = aa_cg_snapshot(u, sw, sh, 2, snap); }
+        } else if (!strcmp(argv[i], "--shortcut") && i + 1 < argc) { aa_ui_shortcut(u, argv[++i], AA_MOD_CMD); r = aa_cg_snapshot(u, sw, sh, 2, snap);
+        } else if (!strcmp(argv[i], "--type") && i + 1 < argc) { aa_ui_text(u, argv[++i]); r = aa_cg_snapshot(u, sw, sh, 2, snap);
         }
         if (getenv("AER_AI_DESCRIBE")) { char b[2048]; aa_ui_describe(u, b, sizeof b); puts(b); }
         aa_ui_free(u);

@@ -35,7 +35,7 @@ typedef struct {
 } dec_t;
 
 enum { V_WORK, V_INBOX, V_NEW, V_PAIR };
-enum { H_WM = 100, H_TAB = 1, H_SESSION, H_ALLOW, H_DENY, H_CHOICE, H_NEW, H_SEND, H_PROJECT, H_AGENT, H_MODE, H_BACK, H_STOP, H_INPUT, H_CHANGES, H_FSTAGE, H_FUNSTAGE, H_REVIEW, H_COMMIT };
+enum { H_WM = 100, H_TAB = 1, H_SESSION, H_ALLOW, H_DENY, H_CHOICE, H_NEW, H_SEND, H_PROJECT, H_AGENT, H_MODE, H_BACK, H_STOP, H_INPUT, H_CHANGES, H_FSTAGE, H_FUNSTAGE, H_REVIEW, H_COMMIT, H_PALBG, H_PALBOX, H_PALROW };
 typedef struct { double x, y, w, h; int kind, idx; char ref[48]; int rev; } hit_t; /* ref/rev: the object drawn */
 
 #define MAXS 512
@@ -58,6 +58,13 @@ struct aa_ui {
     hit_t hits[400]; int nhits, hover, pressed;
     bool changes; struct { char path[256]; bool staged, unstaged, untracked, conflict; } files[64]; int nfiles; bool files_more;
     char pv_id[24]; char *pv_diff; bool pv_empty;
+    /* F008 palette */
+    bool pal; char pq[128]; size_t pql; int psel, npr;
+    struct { int kind, idx; char label[160], sub[160], ref[48]; long long seq; } pr[24];
+    char prev_sel[48]; /* the session before the last jump ("Back") */
+    char rest_sel[48]; int rest_view; bool rest_detail; /* where Escape returns to */
+    long long focus_seq, focus_hl; /* jump target in the transcript; highlighted turn */
+    struct { char action[16], key[8]; } binds[8]; int nbinds;
     char dscope[48]; /* F003: whose draft the composer holds ("" none, "new", or a session id) */ /* commit preview: exactly what Commit will contain */
     double W, H;
 };
@@ -150,6 +157,17 @@ void aa_ui_refresh(aa_ui *u) {
         }
         aj_free(v);
         if (!u->sel[0] && u->nss && !u->compact) cpy(u->sel, sizeof u->sel, u->ss[0].id);
+        if (u->sel[0] && !sel_sess(u) && u->nss < MAXS) { /* an archived session opened from the palette or a link */
+            aj *av = call(u, "session.list", "{\"include_archived\":true}", false);
+            for (aj *s = aj_get(av, "sessions") ? aj_get(av, "sessions")->child : NULL; s; s = s->next) if (!strcmp(aj_str(s, "id", ""), u->sel)) {
+                sess_t *x = &u->ss[u->nss++];
+                cpy(x->id, sizeof x->id, u->sel); cpy(x->title, sizeof x->title, aj_str(s, "title", "")); cpy(x->agent, sizeof x->agent, aj_str(s, "agent", ""));
+                cpy(x->state, sizeof x->state, aj_str(s, "state", "")); cpy(x->cwd, sizeof x->cwd, aj_str(s, "cwd", "")); cpy(x->branch, sizeof x->branch, aj_str(s, "branch", ""));
+                cpy(x->mode, sizeof x->mode, aj_str(s, "mode", "")); x->needs = false;
+                break;
+            }
+            aj_free(av);
+        }
     }
     v = call(u, "inbox", "{\"sessions\":false}", false);
     if (v) {
@@ -223,7 +241,7 @@ aa_ui *aa_ui_new_remote(const char *url, const char *token, bool dark, bool comp
     if (!u) return NULL;
     u->remote = true; u->on_paired = on_paired; u->pctx = ctx;
     cpy(u->url, sizeof u->url, url); cpy(u->token, sizeof u->token, token);
-    u->dark = dark; u->compact = compact; u->touch = touch; u->hover = u->pressed = -1; u->mode_sel = 1;
+    u->dark = dark; u->compact = compact; u->touch = touch; u->hover = u->pressed = -1; u->mode_sel = 1; u->focus_seq = u->focus_hl = -1;
     aa_theme_init(&u->th, dark);
     u->view = u->url[0] && u->token[0] ? V_WORK : V_PAIR;
     if (u->view == V_WORK) aa_ui_refresh(u);
@@ -236,7 +254,7 @@ aa_ui *aa_ui_new(const char *state_dir, bool dark, bool compact, bool touch) {
     aa_ui *u = calloc(1, sizeof *u);
     if (!u) return NULL;
     cpy(u->dir, sizeof u->dir, state_dir);
-    u->dark = dark; u->compact = compact; u->touch = touch; u->hover = u->pressed = -1; u->mode_sel = 1;
+    u->dark = dark; u->compact = compact; u->touch = touch; u->hover = u->pressed = -1; u->mode_sel = 1; u->focus_seq = u->focus_hl = -1;
     aa_theme_init(&u->th, dark);
     aa_ui_refresh(u);
     return u;
@@ -524,8 +542,9 @@ static void transcript(aa_ui *u, aa_canvas *cv, double x, double y, double w, do
     cv->clip(cv->ctx, x, y, w, h);
     double yb = y + h + u->tr_scroll; /* draw bottom-up; only visible events are measured */
     int n = u->events ? (int)u->events->len : 0;
-    for (int i = n - 1; i >= 0 && yb > y; i--) {
+    for (int i = n - 1; i >= 0 && (yb > y || u->focus_seq >= 0); i--) {
         const aj *e = aj_at(u->events, (size_t)i);
+        long long eseq = (long long)aj_num(e, "seq", -2);
         char buf[4200]; int font, tone;
         const char *t = ev_text(e, buf, sizeof buf, &font, &tone);
         if (!t || !*t) continue;
@@ -537,6 +556,11 @@ static void transcript(aa_ui *u, aa_canvas *cv, double x, double y, double w, do
         double iw = user ? w * 0.75 : w;
         double eh = wrap(cv, 0, 0, iw - (user ? 24 : 0), t, len, font, col, false) + (cut ? cv->line : 0);
         double top = yb - eh - (user ? 16 : 6);
+        if (eseq == u->focus_seq) { /* jump: bring this turn into view on the next frame */
+            if (top < y) { u->tr_scroll += (y - top) + 24; u->stale = true; }
+            u->focus_seq = -1;
+        }
+        if (eseq == u->focus_hl && top < y + h && yb > y) cv->fill(cv->ctx, x - 12, top, 3, eh + (user ? 12 : 0), 1.5, u->th.accent);
         if (top < y + h && yb > y) {
             if (user) {
                 double bx = x + w - iw;
@@ -549,6 +573,7 @@ static void transcript(aa_ui *u, aa_canvas *cv, double x, double y, double w, do
         }
         yb = top - 6;
     }
+    if (u->focus_seq >= 0) { snprintf(u->status, sizeof u->status, "That turn is older than the part of the transcript loaded here; use Export for the full text."); u->focus_seq = -1; }
     if (!n) tx(cv, x, y + 16 + cv->ascent, "No messages yet.", AA_FONT_UI, u->th.muted);
     cv->unclip(cv->ctx);
 }
@@ -680,7 +705,7 @@ static void do_pair(aa_ui *u) {
     aa_ui_refresh(u);
 }
 
-void aa_ui_draw(aa_ui *u, aa_canvas *cv, double w, double h) {
+static void draw_views(aa_ui *u, aa_canvas *cv, double w, double h) {
     u->nhits = 0; u->W = w; u->H = h; u->stale = false; u->shown_drawn = false;
     cv->fill(cv->ctx, 0, 0, w, h, 0, u->th.bg);
     if (u->view == V_PAIR) { pair_view(u, cv, 0, 0, w, h); return; }
@@ -697,6 +722,38 @@ void aa_ui_draw(aa_ui *u, aa_canvas *cv, double w, double h) {
     session_list(u, cv, 0, top, lw, bh);
     cv->seg(cv->ctx, lw + 0.5, top, lw + 0.5, h, 1, u->th.border);
     workspace_main(u, cv, lw + 1, top, w - lw - 1, bh);
+}
+
+/* F008 palette overlay: on top of everything, takes the clicks it covers */
+static void palette_draw(aa_ui *u, aa_canvas *cv, double w, double h) {
+    double pw = w - 48 < 640 ? w - 48 : 640, px = (w - pw) / 2, py = u->compact ? 56 : 80, rh = u->touch ? 44 : 30;
+    double ph = 44 + (u->npr ? u->npr : 1) * rh + 12; if (py + ph > h - 16) ph = h - 16 - py;
+    cv->fill(cv->ctx, 0, 0, w, h, 0, (aa_rgba){ 0, 0, 0, 0.35 });
+    cv->fill(cv->ctx, px, py, pw, ph, 10, u->th.surface);
+    cv->stroke(cv->ctx, px + 0.5, py + 0.5, pw - 1, ph - 1, 10, 1, u->th.border);
+    hit(u, 0, 0, w, h, H_PALBG, 0);
+    hit(u, px, py, pw, ph, H_PALBOX, 0);
+    if (u->pql) { char q[160]; snprintf(q, sizeof q, "%.*s", (int)u->pql, u->pq); tx_fit(cv, px + 16, py + 14 + cv->ascent, pw - 32, q, AA_FONT_UI, u->th.text); }
+    else tx_fit(cv, px + 16, py + 14 + cv->ascent, pw - 32, "Search actions, sessions and history…", AA_FONT_UI, u->th.muted);
+    cv->seg(cv->ctx, px, py + 44, px + pw, py + 44, 1, u->th.border);
+    cv->clip(cv->ctx, px, py + 45, pw, ph - 46);
+    double yy = py + 50;
+    if (!u->npr) tx(cv, px + 16, yy + cv->ascent + 4, "Nothing matches.", AA_FONT_UI, u->th.muted);
+    for (int i = 0; i < u->npr && yy < py + ph; i++, yy += rh) {
+        bool cur = i == u->psel;
+        if (cur) { cv->fill(cv->ctx, px + 6, yy, pw - 12, rh - 2, 6, u->th.raised); cv->fill(cv->ctx, px + 6, yy + 6, 3, rh - 14, 1.5, u->th.accent); }
+        static const char *const kinds[] = { "Action", "Session", "Found" };
+        double kw = ms(cv, "Session", AA_FONT_UI) + 16;
+        tx(cv, px + 16, yy + (rh - cv->line) / 2 + cv->ascent, kinds[u->pr[i].kind], AA_FONT_UI, u->th.muted);
+        char row[340]; snprintf(row, sizeof row, "%s%s%s", u->pr[i].label, u->pr[i].sub[0] ? "  ·  " : "", u->pr[i].sub);
+        tx_fit(cv, px + 16 + kw, yy + (rh - cv->line) / 2 + cv->ascent, pw - 40 - kw, row, AA_FONT_UI, u->th.text);
+        hit(u, px + 6, yy, pw - 12, rh - 2, H_PALROW, i);
+    }
+    cv->unclip(cv->ctx);
+}
+void aa_ui_draw(aa_ui *u, aa_canvas *cv, double w, double h) {
+    draw_views(u, cv, w, h);
+    if (u->pal && u->view != V_PAIR) palette_draw(u, cv, w, h);
 }
 
 /* ---------- actions ---------- */
@@ -748,6 +805,115 @@ static void submit(aa_ui *u) {
     u->tr_scroll = 0;
     aa_ui_refresh(u);
 }
+static size_t prev_cp(const char *s, size_t i);
+/* ---------- F008 palette and shortcuts ---------- */
+enum { PK_ACTION, PK_SESSION, PK_HIT };
+enum { A_NEW, A_INBOX, A_SESSIONS, A_CHANGES, A_BACK, A_STOP, A__N };
+static const char *const ACTIONS[A__N] = { "New session", "Inbox", "Sessions", "Show changes / transcript", "Back to the previous session", "Stop this session" };
+static const char *const BIND_ACTIONS[] = { "palette", "new", "inbox", "changes", NULL };
+static const char *const BIND_DEFAULT[] = { "k", "n", "i", "g", NULL };
+static const char *const RESERVED[] = { "q", "w", "v", "c", "x", "a", "z", NULL }; /* the platform's own Cmd/Ctrl keys */
+static bool ci_has(const char *hay, const char *n, size_t nl) {
+    if (!nl) return true;
+    for (const char *p = hay; *p; p++) { size_t i = 0; while (i < nl && p[i] && tolower((unsigned char)p[i]) == tolower((unsigned char)n[i])) i++; if (i == nl) return true; }
+    return false;
+}
+static void pal_add(aa_ui *u, int kind, int idx, const char *label, const char *sub, const char *ref, long long seq) {
+    if (u->npr >= 24) return;
+    u->pr[u->npr].kind = kind; u->pr[u->npr].idx = idx; u->pr[u->npr].seq = seq;
+    cpy_shown(u->pr[u->npr].label, sizeof u->pr[0].label, label); cpy_shown(u->pr[u->npr].sub, sizeof u->pr[0].sub, sub ? sub : "");
+    cpy(u->pr[u->npr].ref, sizeof u->pr[0].ref, ref ? ref : "");
+    u->npr++;
+}
+static void pal_update(aa_ui *u) {
+    u->npr = 0; u->psel = 0;
+    for (int i = 0; i < A__N; i++) if (ci_has(ACTIONS[i], u->pq, u->pql)) pal_add(u, PK_ACTION, i, ACTIONS[i], NULL, NULL, -1);
+    int ns = 0;
+    for (int i = 0; i < u->nss && ns < 8; i++) if (u->pql && ci_has(u->ss[i].title, u->pq, u->pql)) { pal_add(u, PK_SESSION, i, u->ss[i].title, u->ss[i].agent, u->ss[i].id, -1); ns++; }
+    if (u->pql >= 3) { /* history, archived included: a phrase from any turn */
+        aa_buf a = {0}; aa_buf_puts(&a, "{\"query\":"); aa_json_escape(&a, u->pq, u->pql); aa_buf_puts(&a, ",\"include_archived\":true,\"limit\":10}");
+        aj *r = call(u, "history.search", a.p, false); aa_buf_free(&a);
+        for (aj *x = r && aj_get(r, "results") ? aj_get(r, "results")->child : NULL; x; x = x->next) {
+            if (strcmp(aj_str(x, "where", ""), "transcript")) continue;
+            pal_add(u, PK_HIT, 0, aj_str(x, "snippet", ""), aj_str(x, "title", ""), aj_str(x, "session_id", ""), (long long)aj_num(x, "seq", -1));
+        }
+        aj_free(r);
+    }
+}
+static void pal_open(aa_ui *u) {
+    if (u->view == V_PAIR) return;
+    if (!u->pal) { cpy(u->rest_sel, sizeof u->rest_sel, u->sel); u->rest_view = u->view; u->rest_detail = u->detail; }
+    u->pal = true; u->pql = 0; u->pq[0] = 0; pal_update(u);
+}
+static void pal_close(aa_ui *u, bool restore) {
+    u->pal = false;
+    if (restore) { cpy(u->sel, sizeof u->sel, u->rest_sel); u->view = u->rest_view; u->detail = u->rest_detail; aa_ui_refresh(u); } /* focus goes back where it was */
+}
+static void go_session(aa_ui *u, const char *sid0) {
+    char sid[48]; cpy(sid, sizeof sid, sid0); /* sid0 may be u->prev_sel itself */
+    cpy(u->prev_sel, sizeof u->prev_sel, u->sel);
+    cpy(u->sel, sizeof u->sel, sid); u->view = V_WORK; u->detail = true; u->tr_scroll = 0; u->changes = false; review(u, false);
+    aa_ui_refresh(u);
+}
+static void run_action(aa_ui *u, int a) {
+    switch (a) {
+    case A_NEW: u->view = V_NEW; u->nproj = 0; aa_ui_refresh(u); break;
+    case A_INBOX: u->view = V_INBOX; u->detail = false; aa_ui_refresh(u); break;
+    case A_SESSIONS: u->view = V_WORK; aa_ui_refresh(u); break;
+    case A_CHANGES: if (sel_sess(u) && sel_sess(u)->branch[0]) { u->view = V_WORK; u->detail = true; u->changes = !u->changes; review(u, false); aa_ui_refresh(u); } break;
+    case A_BACK: if (u->prev_sel[0]) go_session(u, u->prev_sel); break; /* go_session keeps the current one, so Back toggles */
+    case A_STOP: if (u->sel[0]) { aa_buf b = {0}; aa_buf_puts(&b, "{\"session_id\":"); jesc(&b, u->sel); aa_buf_putc(&b, '}'); aj_free(call(u, "session.stop", b.p, true)); aa_buf_free(&b); aa_ui_refresh(u); } break;
+    default: break;
+    }
+}
+static void pal_activate(aa_ui *u, int i) {
+    if (i < 0 || i >= u->npr) return;
+    char ref[48]; cpy(ref, sizeof ref, u->pr[i].ref);
+    int kind = u->pr[i].kind, idx = u->pr[i].idx; long long seq = u->pr[i].seq;
+    pal_close(u, false);
+    if (kind == PK_ACTION) { run_action(u, idx); return; }
+    go_session(u, ref); /* remembers the current session for "Back" */
+    if (kind == PK_HIT) { u->focus_seq = seq; u->focus_hl = seq; }
+}
+static bool pal_key(aa_ui *u, aa_key k) {
+    switch (k) {
+    case AA_KEY_ESCAPE: pal_close(u, true); return true;
+    case AA_KEY_UP: if (u->psel > 0) u->psel--; return true;
+    case AA_KEY_DOWN: if (u->psel + 1 < u->npr) u->psel++; return true;
+    case AA_KEY_ENTER: pal_activate(u, u->psel); return true;
+    case AA_KEY_BACKSPACE: if (u->pql) { u->pql = prev_cp(u->pq, u->pql); u->pq[u->pql] = 0; pal_update(u); } return true;
+    default: return true; /* the palette owns the keyboard while open */
+    }
+}
+static void binds_reset(aa_ui *u) {
+    u->nbinds = 0;
+    for (int i = 0; BIND_ACTIONS[i]; i++) { cpy(u->binds[i].action, sizeof u->binds[0].action, BIND_ACTIONS[i]); cpy(u->binds[i].key, sizeof u->binds[0].key, BIND_DEFAULT[i]); u->nbinds++; }
+}
+void aa_ui_bind_reset(aa_ui *u) { binds_reset(u); }
+int aa_ui_bind(aa_ui *u, const char *action, const char *key) {
+    if (!u->nbinds) binds_reset(u);
+    int ai = -1; for (int i = 0; i < u->nbinds; i++) if (!strcmp(u->binds[i].action, action)) ai = i;
+    if (ai < 0 || !key || strlen(key) >= sizeof u->binds[0].key) return -1;
+    if (*key) {
+        for (int i = 0; RESERVED[i]; i++) if (!strcmp(RESERVED[i], key)) { snprintf(u->status, sizeof u->status, "Shortcut %s is the system's own; choose another.", key); return 1; }
+        for (int i = 0; i < u->nbinds; i++) if (i != ai && !strcmp(u->binds[i].key, key)) { snprintf(u->status, sizeof u->status, "Shortcut %s is already used by %s.", key, u->binds[i].action); return 1; }
+    }
+    cpy(u->binds[ai].key, sizeof u->binds[0].key, key); /* "" disables */
+    return 0;
+}
+bool aa_ui_shortcut(aa_ui *u, const char *key, int mods) {
+    if (!(mods & (AA_MOD_CMD | AA_MOD_CTRL)) || !key || !*key || u->view == V_PAIR) return false;
+    if (!u->nbinds) binds_reset(u);
+    char k1[8]; snprintf(k1, sizeof k1, "%c", tolower((unsigned char)key[0]));
+    for (int i = 0; i < u->nbinds; i++) {
+        if (!u->binds[i].key[0] || strcmp(u->binds[i].key, k1)) continue;
+        const char *a = u->binds[i].action;
+        if (!strcmp(a, "palette")) { if (u->pal) pal_close(u, true); else pal_open(u); }
+        else { if (u->pal) pal_close(u, false); run_action(u, !strcmp(a, "new") ? A_NEW : !strcmp(a, "inbox") ? A_INBOX : A_CHANGES); }
+        return true;
+    }
+    return false;
+}
 static bool activate(aa_ui *u, const hit_t *t) {
     switch (t->kind) {
     case H_TAB: u->view = t->idx; u->detail = false; aa_ui_refresh(u); return true;
@@ -769,6 +935,9 @@ static bool activate(aa_ui *u, const hit_t *t) {
     case H_FUNSTAGE: git_file(u, "git.unstage", t->idx); return true;
     case H_REVIEW: review(u, t->idx == 0); return true;
     case H_COMMIT: commit(u); return true;
+    case H_PALBG: pal_close(u, true); return true;
+    case H_PALBOX: return true;
+    case H_PALROW: pal_activate(u, t->idx); return true;
     default: return false;
     }
 }
@@ -805,6 +974,7 @@ static dec_t *shown_decision(aa_ui *u) {
     return d;
 }
 bool aa_ui_key(aa_ui *u, aa_key k, int mods) {
+    if (u->pal) return pal_key(u, k);
     bool cmd = mods & (AA_MOD_CMD | AA_MOD_CTRL);
     dec_t *d = shown_decision(u);
     if (cmd && (k == AA_KEY_ENTER || k == AA_KEY_BACKSPACE)) {
@@ -835,6 +1005,7 @@ bool aa_ui_key(aa_ui *u, aa_key k, int mods) {
 }
 bool aa_ui_text(aa_ui *u, const char *t) {
     size_t n = strlen(t);
+    if (u->pal) { if (u->pql + n < sizeof u->pq) { memcpy(u->pq + u->pql, t, n); u->pql += n; u->pq[u->pql] = 0; pal_update(u); } return true; }
     /* number keys answer a question when the composer is empty */
     dec_t *d = shown_decision(u);
     if (!u->in_len && n == 1 && t[0] >= '1' && t[0] <= '9' && d && !strcmp(d->kind, "question") && t[0] - '1' < d->nchoices) { answer(u, d, d->choices[t[0] - '1']); return true; }
