@@ -719,6 +719,44 @@ char q2[600];
             "awk 'BEGIN{for(i=0;i<60000;i++) printf \"line %%06d of a big file\\n\", i}' > big.txt && echo 'int needle;' > src/m.c && echo 'needle()' > node_modules/x.js && ln -s /etc out", fd7, fd7, fd7); CHECK(system(c2) == 0);
         snprintf(qq, sizeof qq, "{\"cwd\":\"%s\",\"agent\":\"fixture\",\"title\":\"files\",\"worktree\":false}", fd7); open_sess(qq, FS);
 #define FQ(...) (snprintf(qq, sizeof qq, __VA_ARGS__), qq)
+        { /* F073 previews: active content removed or refused, remote links listed not loaded, renderer limits explained */
+            FILE *pf; char pp[800];
+#define PW(name, body, len) (snprintf(pp, sizeof pp, "%s/%s", fd7, name), pf = fopen(pp, "wb"), fwrite(body, 1, len, pf), fclose(pf))
+            const char *html = "<!doctype html><html><head><script>fetch('/x')</script><style>p{}</style><link rel=stylesheet href=\"https://evil.example/s.css\"></head>"
+                               "<body onload=\"steal()\"><h1>Report</h1><p>Total: 42</p><iframe src=\"https://evil.example/f\"></iframe><a href=\"javascript:alert(1)\">x</a><form action=\"/p\"><input></form>"
+                               "<img src=\"https://tracker.example/p.gif\"><p>after</p></body></html>";
+            PW("r.html", html, strlen(html));
+            const char *svg = "<svg xmlns=\"http://www.w3.org/2000/svg\" onload=\"x()\"><script>alert(1)</script><image href=\"https://evil.example/i.png\"/></svg>";
+            PW("bad.svg", svg, strlen(svg));
+            const char *svg2 = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"10\"><rect width=\"10\" height=\"10\"/></svg>";
+            PW("ok.svg", svg2, strlen(svg2));
+            const char *pdf = "%PDF-1.7\n1 0 obj << /Type /Catalog /Pages 2 0 R /OpenAction << /S /JavaScript /JS (app.alert(1)) >> >> endobj\n2 0 obj << /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >> endobj\n3 0 obj << /Type /Page >> endobj\n4 0 obj << /Type /Page >> endobj\n%%EOF\n";
+            PW("a.pdf", pdf, strlen(pdf));
+            const char *md = "# Plan\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n```mermaid\ngraph TD; A-->B\n```\n\n![chart](https://cdn.example/c.png)\n";
+            PW("plan.md", md, strlen(md));
+            const unsigned char png[24] = { 0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n', 0, 0, 0, 13, 'I', 'H', 'D', 'R', 0, 0, 1, 0x40, 0, 0, 0, 0xf0 };
+            PW("i.png", png, sizeof png);
+            const unsigned char jpg[] = { 0xff, 0xd8, 0xff, 0xe0, 0, 4, 0, 0, 0xff, 0xc0, 0, 11, 8, 0, 100, 0, 200, 3, 0, 0, 0 };
+            PW("i.jpg", jpg, sizeof jpg);
+            PW("d.mmd", "graph LR; X-->Y\n", 16);
+#undef PW
+#define PV(path) call(&CLI, "files.preview", FQ("{\"session_id\":\"%s\",\"path\":\"" path "\"}", FS))
+            aj *r = PV("r.html"); CHECK_STR(aj_str(r, "kind", ""), "html");
+            { const char *tx = aj_str(r, "text", ""); CHECK(strstr(tx, "Report") && strstr(tx, "Total: 42") && strstr(tx, "after") && !strstr(tx, "fetch") && !strstr(tx, "p{}")); }
+            CHECK(aj_num(aj_get(r, "removed"), "active_elements", 0) == 3 && aj_num(aj_get(r, "removed"), "event_handlers", 0) == 1 && aj_num(aj_get(r, "removed"), "javascript_urls", 0) == 1 && aj_num(aj_get(r, "removed"), "forms", 0) == 1);
+            CHECK(aj_get(r, "remote_blocked")->len == 3); aj_free(r);
+            r = PV("bad.svg"); CHECK(aj_bool(r, "active_content", false) && *aj_str(r, "refused", "")); aj_free(r);
+            r = PV("ok.svg"); CHECK(!aj_bool(r, "active_content", true) && !aj_get(r, "refused")); aj_free(r);
+            r = PV("a.pdf"); CHECK_STR(aj_str(r, "kind", ""), "pdf"); CHECK(aj_num(r, "pages", 0) == 2 && aj_bool(r, "active_content", false) && strstr(aj_str(r, "needs", ""), "PDFKit")); aj_free(r);
+            r = PV("plan.md"); CHECK_STR(aj_str(r, "kind", ""), "markdown"); CHECK(strstr(aj_str(r, "needs", ""), "Mermaid") && aj_get(r, "remote_blocked")->len == 1);
+            { bool tab = false, mer = false; for (const aj *x = aj_get(r, "blocks")->child; x; x = x->next) { if (!strcmp(aj_str(x, "type", ""), "table")) tab = true; if (!strcmp(aj_str(x, "renderer", ""), "source")) mer = true; } CHECK(tab && mer); }
+            aj_free(r);
+            r = PV("i.png"); CHECK(aj_num(r, "width", 0) == 320 && aj_num(r, "height", 0) == 240); aj_free(r);
+            r = PV("i.jpg"); CHECK(aj_num(r, "width", 0) == 200 && aj_num(r, "height", 0) == 100); aj_free(r);
+            r = PV("d.mmd"); CHECK_STR(aj_str(r, "kind", ""), "mermaid"); CHECK(strstr(aj_str(r, "source", ""), "X-->Y") != NULL); aj_free(r);
+            r = PV("out/hosts"); CHECK_STR(errcode(r), "not_found"); aj_free(r);
+#undef PV
+        }
         aj *r = call(&CLI, "files.read", FQ("{\"session_id\":\"%s\",\"path\":\"../f72/../a\"}", FS)); CHECK_STR(errcode(r), "not_found"); aj_free(r);
         r = call(&CLI, "files.read", FQ("{\"session_id\":\"%s\",\"path\":\"out/hosts\"}", FS)); CHECK_STR(errcode(r), "not_found"); aj_free(r);
         /* a big file in parts, each ending at a line */
@@ -1406,9 +1444,19 @@ char q2[600];
         r = call(&bo, "session.read", q3); { char *dd = aj_dump(r); CHECK(strstr(dd, "sk-ant-api03") != NULL); free(dd); } aj_free(r);
         snprintf(q3, sizeof q3, "{\"session_id\":\"%s\",\"prompt\":\"hi\"}", TS3); r = call(&ana, "session.send", q3); CHECK_STR(errcode(r), "permission_denied"); aj_free(r);
         snprintf(q3, sizeof q3, "{\"session_id\":\"%s\"}", TS3); r = call(&ana, "session.stop", q3); CHECK_STR(errcode(r), "permission_denied"); aj_free(r);
+        snprintf(q3, sizeof q3, "{\"session_id\":\"%s\"}", TS3);
+        { const char *nope[] = { "session.export", "session.steps", "files.list", "diff.view", "terminal.screen", "session.update" };
+          for (int i = 0; i < 6; i++) { r = call(&ana, nope[i], q3); CHECK_STR(errcode(r), "permission_denied"); aj_free(r); } }
+        r = call(&ana, "session.read", q3); { char *dd = aj_dump(r); CHECK(!strstr(dd, "\"cwd\"")); free(dd); } aj_free(r);
+        snprintf(q3, sizeof q3, "{\"session_id\":\"%s\",\"prompt\":\"go on\"}", TS3); r = call(&bo, "session.fork", q3); CHECK(ok(r));
+        { char FK[48]; snprintf(FK, sizeof FK, "%s", aj_str(aj_get(r, "session"), "id", "")); aj_free(r);
+          snprintf(q3, sizeof q3, "{\"session_id\":\"%s\"}", FK);
+          r = call(&dee, "session.read", q3); CHECK_STR(errcode(r), "not_found"); aj_free(r); /* a fork of a shared session stays shared */
+          r = call(&ana, "session.read", q3); CHECK(ok(r)); aj_free(r);
+          r = call(&ana, "session.send", "{}"); aj_free(r); }
         snprintf(q3, sizeof q3, "{\"session_id\":\"%s\",\"principal\":\"dee\",\"role\":\"editor\"}", TS3); r = call(&bo, "session.share", q3); CHECK_STR(errcode(r), "permission_denied"); aj_free(r); /* editors do not manage people */
         /* approvals: the observer cannot; of two editors at once, exactly one decides */
-        snprintf(q3, sizeof q3, "{\"decision_id\":\"%s\",\"allow\":true}", D3); r = call(&ana, "decision.resolve", q3); CHECK_STR(errcode(r), "permission_denied"); aj_free(r);
+        snprintf(q3, sizeof q3, "{\"decision_id\":\"%s\",\"allow\":true}", D3); r = call(&ana, "decision.resolve", q3); CHECK_STR(errcode(r), "not_found"); aj_free(r);
         r = call(&bo, "decision.resolve", q3); CHECK(ok(r)); aj_free(r);
         snprintf(q3, sizeof q3, "{\"decision_id\":\"%s\",\"allow\":false}", D3); r = call(&cy, "decision.resolve", q3); CHECK_STR(errcode(r), "conflict"); aj_free(r);
         CHECK(pump_until(TS3, "succeeded"));
@@ -1421,6 +1469,23 @@ char q2[600];
         r = call(&ana, "session.read", q3); CHECK_STR(errcode(r), "not_found"); aj_free(r);
         r = call(&CLI, "session.members", q3); CHECK_STR(aj_str(r, "owner", ""), "bo"); CHECK_STR(aj_str(r, "you", ""), "editor"); aj_free(r);
         CHECK(transcript_has(TS3, "handed the session to bo") && transcript_has(TS3, "removed ana"));
+    }
+    { /* F026 push-to-talk: preview, accept, cancel restores the exact prior draft, microphone released; external needs consent */
+        aj *r = call(&CLI, "draft.set", "{\"scope\":\"new\",\"text\":\"fix the caf\xc3\xa9 bug \"}"); CHECK(ok(r)); aj_free(r);
+        r = call(&CLI, "dictation.begin", "{\"scope\":\"new\",\"engine\":\"external\"}"); CHECK_STR(errcode(r), "permission_denied"); CHECK(strstr(aj_str(aj_get(r, "error"), "message", ""), "audio")); aj_free(r);
+        r = call(&CLI, "dictation.begin", "{\"scope\":\"new\",\"cursor\":12}"); CHECK(ok(r) && aj_bool(r, "listening", false)); CHECK(strstr(aj_str(r, "processing", ""), "no audio leaves")); aj_free(r);
+        r = call(&CLI, "dictation.begin", "{\"scope\":\"new\"}"); CHECK_STR(errcode(r), "conflict"); aj_free(r); /* one holder of the microphone */
+        r = call(&CLI, "dictation.partial", "{\"scope\":\"new\",\"text\":\"on login \"}"); CHECK_STR(aj_str(r, "preview", ""), "fix the caf" "on login " "\xc3\xa9 bug "); aj_free(r); /* cursor 12 is inside "é": moved back, never split */
+        r = call(&CLI, "draft.get", "{\"scope\":\"new\"}"); CHECK_STR(aj_str(r, "text", ""), "fix the caf\xc3\xa9 bug "); aj_free(r); /* preview does not touch the draft */
+        r = call(&CLI, "dictation.finish", "{\"scope\":\"new\"}"); CHECK(aj_bool(r, "microphone_released", false)); CHECK_STR(aj_str(r, "text", ""), "fix the caf\xc3\xa9 bug "); aj_free(r);
+        r = call(&CLI, "dictation.status", "{\"scope\":\"new\"}"); CHECK(!aj_bool(r, "microphone_held", true)); aj_free(r);
+        r = call(&CLI, "draft.get", "{\"scope\":\"new\"}"); CHECK_STR(aj_str(r, "text", ""), "fix the caf\xc3\xa9 bug "); aj_free(r);
+        r = call(&CLI, "dictation.begin", "{\"scope\":\"new\",\"engine\":\"external\",\"allow_external\":true}"); CHECK(ok(r)); aj_free(r);
+        r = call(&CLI, "dictation.finish", "{\"scope\":\"new\",\"accept\":true,\"text\":\"now\"}"); CHECK_STR(aj_str(r, "text", ""), "fix the caf\xc3\xa9 bug now"); aj_free(r);
+        r = call(&CLI, "draft.get", "{\"scope\":\"new\"}"); CHECK_STR(aj_str(r, "text", ""), "fix the caf\xc3\xa9 bug now"); aj_free(r);
+        r = call(&CLI, "dictation.partial", "{\"scope\":\"new\",\"text\":\"x\"}"); CHECK_STR(errcode(r), "conflict"); aj_free(r);
+        { aa_caller ag = { "agent", "x", "s-1", "local-user", "" }; r = call(&ag, "dictation.begin", "{\"scope\":\"new\"}"); CHECK_STR(errcode(r), "permission_denied"); aj_free(r); }
+        r = call(&CLI, "draft.set", "{\"scope\":\"new\",\"text\":\"\"}"); aj_free(r);
     }
     { /* F070 an eight-column table: edit, reorder rows and columns, move a block selection, undo, Markdown round trip */
         aj *r = call(&CLI, "notes.create", "{\"title\":\"grid\",\"markdown\":\"# Plan\\n\\n| a | b | c | d | e | f | g | h |\\n|---|---|---|---|---|---|---|---|\\n| 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 |\\n| x | y |\\n\\nafter\\n\\n- [ ] task\"}");

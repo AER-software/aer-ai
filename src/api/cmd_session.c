@@ -21,14 +21,29 @@ bool cmd_visible(aa_host *h, const aa_caller *c, const aj *s) {
     const char *org = aj_str(s, "org", "");
     const char *corg = c && c->org ? c->org : "";
     if (strcmp(org, corg)) return false; /* F091: other organizations' ids do not resolve */
-    return !aj_get(s, "members") || cmd_role(c, s); /* F103: a shared session is seen by its members only */
+    const char *role = cmd_role(h, c, s);
+    if (!role) return false; /* F103: a shared session (or one made from it) is seen by its members only */
+    if (strcmp(role, "observer")) return true;
+    /* observers: deny by default; only these reads reach the session, whatever the lookup path */
+    static const char *const reads[] = { "session.read", "session.members", NULL };
+    for (int i = 0; reads[i]; i++) if (g_aa_cmd_now && !strcmp(g_aa_cmd_now, reads[i])) return true;
+    return false;
 }
-const char *cmd_role(const aa_caller *c, const aj *s) {
-    const aj *m = aj_get(s, "members");
-    if (!m) return "owner"; /* not shared: as before, everyone in the organization acts on it */
+/* the nearest session, itself or an ancestor (parent, fork source), that carries a member list */
+static const aj *shared_root(aa_host *h, const aj *s) {
+    for (int depth = 0; s && depth < 16; depth++) {
+        if (aj_get(s, "members")) return s;
+        const char *up = *aj_str(s, "parent", "") ? aj_str(s, "parent", "") : aj_str(aj_get(s, "forked_from"), "session_id", "");
+        s = *up ? obj_get(h, AC_COLL_SESSIONS, up) : NULL;
+    }
+    return NULL;
+}
+const char *cmd_role(aa_host *h, const aa_caller *c, const aj *s) {
+    const aj *root = shared_root(h, s);
+    if (!root) return "owner"; /* not shared: as before, everyone in the organization acts on it */
     const char *p = c && c->principal ? c->principal : "local-user";
-    if (!strcmp(p, aj_str(s, "principal", "local-user"))) return "owner";
-    const aj *x = aj_get(m, p);
+    if (!strcmp(p, aj_str(root, "principal", "local-user"))) return "owner";
+    const aj *x = aj_get(aj_get(root, "members"), p);
     return x ? aj_str(x, "role", NULL) : NULL;
 }
 static aj *visible_session(aa_host *h, const aa_caller *c, const char *sid) {
@@ -355,8 +370,11 @@ CMD(c_session_read) {
     int64_t after = AJ_INT(int64_t, a, "after", -1);
     if (last_n < 1) last_n = 1;
     if (max_chars < 256) max_chars = 256;
-    bool observer = !strcmp(cmd_role(c, s), "observer");
-    jw_key(w, "session"); cmd_write_session(w, h, sid, s);
+    bool observer = !strcmp(cmd_role(h, c, s), "observer");
+    if (observer) { /* the record itself can carry results, paths and arguments: observers get its outline */
+        const char *tl = aj_str(s, "title", "");
+        jw_key(w, "session"); jw_obj(w); jw_kstr(w, "id", sid); jw_kstr(w, "state", aj_str(s, "state", "")); jw_kstr(w, "title", cmd_secretish(tl) ? "(hidden from observers)" : tl); jw_kstr(w, "you", "observer"); jw_end_obj(w);
+    } else { jw_key(w, "session"); cmd_write_session(w, h, sid, s); }
     aa_transcript *t = aa_host_transcript(h, sid);
     jw_key(w, "events"); jw_arr(w);
     size_t start = 0, picked = 0;
@@ -382,7 +400,8 @@ CMD(c_session_read) {
     }
     jw_end_arr(w);
     jw_kbool(w, "truncated", truncated); /* explicit: never silently cut */
-    if (aj_get(s, "submitted_result")) { jw_key(w, "result"); jw_value(w, aj_get(s, "submitted_result")); }
+    if (aj_get(s, "submitted_result")) { char *rd = aj_dump(aj_get(s, "submitted_result")); bool hide = observer && cmd_secretish(rd); free(rd);
+        if (!hide) { jw_key(w, "result"); jw_value(w, aj_get(s, "submitted_result")); } }
     jw_kint(w, "last_seq", t && t->n ? t->e[t->n - 1].seq : 0);
     return 0;
 }
@@ -428,7 +447,6 @@ CMD(c_session_send) {
 }
 static int send_core(ARGS) {
     const char *sid = sarg(a, "session_id"), *prompt = sarg(a, "prompt");
-    { const aj *vs = sid ? visible_session(h, c, sid) : NULL; if (vs && !strcmp(cmd_role(c, vs), "observer")) FAIL(E_DENIED, "observers follow the session; an editor or the owner sends messages"); }
     aj *s0 = sid ? controlled_session(h, c, sid) : NULL;
     if (!s0) FAIL(E_NOT_FOUND, "session not found");
     if (!prompt) FAIL(E_INVALID, "prompt is required");
@@ -830,7 +848,6 @@ static int resolve_common(aa_host *h, const aa_caller *c, const aj *a, aa_jw *w,
     /* copies: d0 and its strings are freed when the decision is replaced below */
     char sid[48], areq[64]; snprintf(sid, sizeof sid, "%s", aj_str(d0, "session", "")); snprintf(areq, sizeof areq, "%s", aj_str(d0, "agent_req", ""));
     if (!visible_session(h, c, sid)) FAIL(E_NOT_FOUND, "decision not found");
-    if (!strcmp(cmd_role(c, visible_session(h, c, sid)), "observer")) FAIL(E_DENIED, "observers cannot decide requests; an editor or the owner does");
     if (question != !strcmp(aj_str(d0, "kind", ""), "question")) FAIL(E_INVALID, question ? "that is a permission request; use decide" : "that is a question; use answer");
     if (c && c->session_id && !strcmp(c->session_id, sid)) FAIL(E_DENIED, "an agent cannot approve its own request");
     if (c && c->session_id && !question) FAIL(E_DENIED, "permission requests are decided by a person, not by an agent");

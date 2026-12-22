@@ -53,7 +53,7 @@ CMD(c_session_transfer_owner) {
 CMD(c_session_members) {
     const char *sid = sarg(a, "session_id"); const aj *s = sid ? obj_get(h, AC_COLL_SESSIONS, sid) : NULL;
     if (!s || !cmd_visible(h, c, s)) FAIL(E_NOT_FOUND, "session not found");
-    jw_kstr(w, "owner", aj_str(s, "principal", "local-user")); jw_kstr(w, "you", cmd_role(c, s));
+    jw_kstr(w, "owner", aj_str(s, "principal", "local-user")); jw_kstr(w, "you", cmd_role(h, c, s));
     jw_key(w, "members"); jw_arr(w);
     for (const aj *x = aj_get(s, "members") ? aj_get(s, "members")->child : NULL; x; x = x->next) { jw_obj(w); jw_kstr(w, "principal", x->key); jw_kstr(w, "role", aj_str(x, "role", "")); jw_end_obj(w); }
     jw_end_arr(w);

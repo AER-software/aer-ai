@@ -159,7 +159,7 @@ static void block_new(aa_host *h, aj *arr, const char *type, const char *text, i
     if (indent > 0) aj_set_num(b, "indent", indent);
     aj_push(arr, b);
 }
-static aj *md_to_blocks(aa_host *h, const char *md) {
+aj *cmd_md_to_blocks(aa_host *h, const char *md) {
     aj *arr = aj_new(AJ_ARR);
     const char *p = md;
     while (p && *p) {
@@ -314,7 +314,7 @@ CMD(c_notes_create) {
     aj *n = aj_new(AJ_OBJ);
     aj_set_str(n, "title", title); aj_set_str(n, "icon", aj_str(a, "icon", "")); aj_set_str(n, "project_path", aj_str(a, "project_path", ""));
     aj_set_str(n, "org", c && c->org ? c->org : ""); aj_set_num(n, "created", (double)aa_host_now(h));
-    aj *blocks = sarg(a, "markdown") ? md_to_blocks(h, sarg(a, "markdown")) : aj_new(AJ_ARR);
+    aj *blocks = sarg(a, "markdown") ? cmd_md_to_blocks(h, sarg(a, "markdown")) : aj_new(AJ_ARR);
     for (aj *b = aj_get(a, "blocks") ? aj_get(a, "blocks")->child : NULL; b; b = b->next) block_new(h, blocks, aj_str(b, "type", "paragraph"), aj_str(b, "text", ""), AJ_INT(int, b, "indent", 0));
     aj_set(n, "blocks", blocks);
     note_save(h, id, n, c, "created");
@@ -326,7 +326,7 @@ CMD(c_notes_append) {
     aj *n0 = note_vis(h, c, id); if (!n0) FAIL(E_NOT_FOUND, "note not found");
     aj *n = aj_clone(n0);
     aj *blocks = aj_get(n, "blocks"); if (!blocks) { aj_set(n, "blocks", aj_new(AJ_ARR)); blocks = aj_get(n, "blocks"); }
-    aj *add = sarg(a, "markdown") ? md_to_blocks(h, sarg(a, "markdown")) : aj_new(AJ_ARR);
+    aj *add = sarg(a, "markdown") ? cmd_md_to_blocks(h, sarg(a, "markdown")) : aj_new(AJ_ARR);
     for (aj *b = aj_get(a, "blocks") ? aj_get(a, "blocks")->child : NULL; b; b = b->next) block_new(h, add, aj_str(b, "type", "paragraph"), aj_str(b, "text", ""), AJ_INT(int, b, "indent", 0));
     size_t at = blocks->len;
     if (sarg(a, "after_block_id")) {
@@ -429,7 +429,7 @@ CMD(c_notes_replace) {
     aj_push(hist, aj_clone(aj_get(n, "blocks"))); /* previous content stays recoverable */
     while (hist->len > 20) aj_free(aj_detach_at(hist, 0));
     aj_set(n, "history", hist);
-    aj_set(n, "blocks", md_to_blocks(h, aj_str(a, "markdown", "")));
+    aj_set(n, "blocks", cmd_md_to_blocks(h, aj_str(a, "markdown", "")));
     if (sarg(a, "title")) aj_set_str(n, "title", sarg(a, "title"));
     note_save(h, id, n, c, "replaced");
     note_out(w, id, obj_get(h, AC_COLL_NOTES, id));
@@ -1277,5 +1277,66 @@ CMD(c_draft_get) {
     if (!draft_scope_ok(sc)) FAIL(E_INVALID, "bad scope");
     char id[160]; int rk = draft_key(h, c, sc, id, sizeof id, err); if (rk) return rk;
     jw_kstr(w, "text", aj_str(obj_get(h, AC_COLL_SETTINGS, id), "text", ""));
+    return 0;
+}
+
+/* F026 push-to-talk. The client captures audio and recognises it (on the device by default); the
+ * host keeps the dictation's state: the exact prior draft and cursor, the live preview, who holds
+ * the microphone, and whether any recognition leaves the machine. Cancel puts the prior text back
+ * byte for byte and releases the microphone; nothing here is needed to type. */
+static int dict_load(aa_host *h, const aa_caller *c, const aj *a, char did[200], char drid[160], aa_buf *err) {
+    if (c && c->session_id) { aa_buf_puts(err, "dictation belongs to people"); return E_DENIED; }
+    const char *sc = sarg(a, "scope"); if (!draft_scope_ok(sc)) { aa_buf_puts(err, "bad scope"); return E_INVALID; }
+    int rk = draft_key(h, c, sc, drid, 160, err); if (rk) return rk;
+    snprintf(did, 200, "dict:%s", drid);
+    return 0;
+}
+static void dict_preview(const aj *d, const char *heard, aa_buf *out) {
+    const char *prior = aj_str(d, "prior", ""); size_t cur = (size_t)aj_num(d, "cursor", 0), pl = strlen(prior);
+    if (cur > pl) cur = pl;
+    while (cur && cur < pl && ((unsigned char)prior[cur] & 0xC0) == 0x80) cur--; /* never split a UTF-8 sequence */
+    aa_buf_put(out, prior, cur); aa_buf_puts(out, heard ? heard : ""); aa_buf_put(out, prior + cur, pl - cur);
+}
+CMD(c_dictation_begin) {
+    char did[200], drid[160]; int r = dict_load(h, c, a, did, drid, err); if (r) return r;
+    const aj *cur = obj_get(h, AC_COLL_SETTINGS, did);
+    if (cur && aj_bool(cur, "mic", false)) FAIL(E_CONFLICT, "dictation is already running here (from %s); accept or cancel it first", aj_str(cur, "client", "another client"));
+    const char *eng = aj_str(a, "engine", "local");
+    if (strcmp(eng, "local") && strcmp(eng, "external")) FAIL(E_INVALID, "engine is local or external");
+    if (!strcmp(eng, "external") && !aj_bool(a, "allow_external", false))
+        FAIL(E_DENIED, "external recognition sends your audio to the recogniser's provider; pass allow_external after showing that to the person, or use the local engine");
+    const char *prior = aj_str(obj_get(h, AC_COLL_SETTINGS, drid), "text", "");
+    aj *d = aj_new(AJ_OBJ); aj_set_str(d, "prior", prior); aj_set_num(d, "cursor", aj_numr(a, "cursor", (double)strlen(prior), 0, (double)strlen(prior)));
+    aj_set_str(d, "engine", eng); aj_set_bool(d, "mic", true); aj_set_str(d, "client", c && c->client_id ? c->client_id : "client"); aj_set_num(d, "started", (double)aa_host_now(h));
+    aa_host_put(h, AC_COLL_SETTINGS, did, d);
+    jw_kbool(w, "listening", true); jw_kstr(w, "engine", eng);
+    jw_kstr(w, "processing", !strcmp(eng, "local") ? "on this device; no audio leaves it" : "audio goes to the external recogniser the person allowed");
+    return 0;
+}
+CMD(c_dictation_partial) {
+    char did[200], drid[160]; int r = dict_load(h, c, a, did, drid, err); if (r) return r;
+    const aj *d = obj_get(h, AC_COLL_SETTINGS, did); if (!d || !aj_bool(d, "mic", false)) FAIL(E_CONFLICT, "no dictation is running");
+    if (strlen(aj_str(a, "text", "")) > 16384) FAIL(E_INVALID, "too long");
+    aa_buf pv = {0}; dict_preview(d, aj_str(a, "text", ""), &pv);
+    jw_kstr(w, "preview", aa_buf_cstr(&pv)); aa_buf_free(&pv);
+    return 0;
+}
+CMD(c_dictation_finish) { /* accept: true puts the preview in the draft; false (cancel) restores the prior text exactly */
+    char did[200], drid[160]; int r = dict_load(h, c, a, did, drid, err); if (r) return r;
+    const aj *d0 = obj_get(h, AC_COLL_SETTINGS, did); if (!d0 || !aj_bool(d0, "mic", false)) FAIL(E_CONFLICT, "no dictation is running");
+    aj *d = aj_clone(d0); bool accept = aj_bool(a, "accept", false);
+    aa_buf t = {0};
+    if (accept) dict_preview(d, aj_str(a, "text", ""), &t); else aa_buf_puts(&t, aj_str(d, "prior", ""));
+    if (t.n > 16384) { aa_buf_free(&t); aj_free(d); FAIL(E_INVALID, "a draft is at most 16 KB"); }
+    if (t.n) { aj *v = aj_new(AJ_OBJ); aj_set_str(v, "text", aa_buf_cstr(&t)); aj_set_num(v, "ts", (double)aa_host_now(h)); aa_host_put(h, AC_COLL_SETTINGS, drid, v); }
+    else if (obj_get(h, AC_COLL_SETTINGS, drid)) aa_host_del(h, AC_COLL_SETTINGS, drid);
+    aa_host_del(h, AC_COLL_SETTINGS, did); aj_free(d); /* the microphone is released */
+    jw_kstr(w, "text", aa_buf_cstr(&t)); jw_kbool(w, "microphone_released", true); aa_buf_free(&t);
+    return 0;
+}
+CMD(c_dictation_status) {
+    char did[200], drid[160]; int r = dict_load(h, c, a, did, drid, err); if (r) return r;
+    const aj *d = obj_get(h, AC_COLL_SETTINGS, did);
+    jw_kbool(w, "microphone_held", d && aj_bool(d, "mic", false)); if (d) jw_kstr(w, "engine", aj_str(d, "engine", ""));
     return 0;
 }

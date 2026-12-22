@@ -10,6 +10,7 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <ctype.h>
 #include <fnmatch.h>
 #include <limits.h>
 #include <stdio.h>
@@ -323,5 +324,113 @@ CMD(c_files_quick_open) {
     walk wk = { &fr, aj_get(a, "exclude"), 0 }; qctx qc = { q, best, score, 0, CAP };
     walk_dir(&wk, "", qo_one, &qc, 0);
     jw_key(w, "files"); jw_arr(w); for (int i = 0; i < qc.n; i++) jw_str(w, best[i]); jw_end_arr(w);
+    return 0;
+}
+
+/* F073 previews. Nothing here runs document code or fetches anything: active content is removed
+ * (HTML), refused (SVG, PDF actions), and every remote reference is listed, not loaded. */
+static bool has_ci(const char *s, size_t n, const char *needle) {
+    size_t k = strlen(needle);
+    for (size_t i = 0; i + k <= n; i++) if (!strncasecmp(s + i, needle, k)) return true;
+    return false;
+}
+static void remote_refs(aa_jw *w, const char *s, size_t n) { /* src=/href=/url( pointing off the machine */
+    jw_key(w, "remote_blocked"); jw_arr(w); int seen = 0;
+    for (size_t i = 0; i + 8 < n && seen < 50; i++) {
+        if (strncasecmp(s + i, "http://", 7) && strncasecmp(s + i, "https://", 8) && strncmp(s + i, "//", 2)) continue;
+        if (!strncmp(s + i, "//", 2) && i && s[i - 1] != '"' && s[i - 1] != '\'' && s[i - 1] != '(') continue;
+        size_t e = i; while (e < n && !strchr("\"'() <>\n\t", s[e])) e++;
+        jw_strn(w, s + i, e - i < 300 ? e - i : 300); seen++; i = e;
+    }
+    jw_end_arr(w);
+}
+static void html_text(aa_jw *w, const char *s, size_t n) {
+    static const char *const drop[] = { "script", "style", "iframe", "object", "embed", "template", NULL };
+    aa_buf t = {0}; int dropped = 0, handlers = 0, jsurl = 0, forms = 0;
+    for (size_t i = 0; i < n;) {
+        if (s[i] != '<') { if (t.n < 256 * 1024) aa_buf_putc(&t, s[i]); i++; continue; }
+        size_t e = i; bool q1 = false, q2 = false;
+        while (e < n && (s[e] != '>' || q1 || q2)) { if (s[e] == '\'' && !q2) q1 = !q1; else if (s[e] == '"' && !q1) q2 = !q2; e++; }
+        const char *tag = s + i + 1; size_t tl = e - i - 1;
+        for (size_t k = 0; k + 3 < tl; k++) if ((tag[k] == ' ' || tag[k] == '\t' || tag[k] == '\n' || tag[k] == '/') && (tag[k + 1] | 32) == 'o' && (tag[k + 2] | 32) == 'n' && isalpha((unsigned char)tag[k + 3])) handlers++;
+        if (has_ci(tag, tl, "javascript:")) jsurl++;
+        if (tl >= 4 && !strncasecmp(tag, "form", 4)) forms++;
+        bool done = false;
+        for (int d = 0; drop[d] && !done; d++) {
+            size_t dl = strlen(drop[d]);
+            if (tl >= dl && !strncasecmp(tag, drop[d], dl) && !isalnum((unsigned char)tag[dl])) { /* skip to its closing tag */
+                dropped++; char close[24]; snprintf(close, sizeof close, "</%s", drop[d]);
+                size_t j = e; while (j + strlen(close) <= n && strncasecmp(s + j, close, strlen(close))) j++;
+                while (j < n && s[j] != '>') j++;
+                i = j < n ? j + 1 : n; done = true;
+            }
+        }
+        if (done) continue;
+        if (tl && (!strncasecmp(tag, "p", 1) || !strncasecmp(tag, "br", 2) || !strncasecmp(tag, "/p", 2) || !strncasecmp(tag, "li", 2) || (tag[0] == 'h' && isdigit((unsigned char)tag[1])) || !strncasecmp(tag, "div", 3))) aa_buf_putc(&t, '\n');
+        i = e < n ? e + 1 : n;
+    }
+    jw_key(w, "text"); jw_strn(w, t.p ? t.p : "", t.n);
+    jw_key(w, "removed"); jw_obj(w); jw_kint(w, "active_elements", dropped); jw_kint(w, "event_handlers", handlers); jw_kint(w, "javascript_urls", jsurl); jw_kint(w, "forms", forms); jw_end_obj(w);
+    aa_buf_free(&t);
+}
+static uint32_t be32(const unsigned char *p) { return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3]; }
+CMD(c_files_preview) {
+    froot fr; int r = get_root(h, c, a, false, &fr, err); if (r) return r;
+    char real[PATH_MAX]; struct stat st; int fd = open_in(&fr, sarg(a, "path"), O_RDONLY, real, &st);
+    if (fd < 0) FAIL(E_NOT_FOUND, "no file %s here", sarg(a, "path") ? sarg(a, "path") : "");
+    if (st.st_size > (8 << 20)) { close(fd); FAIL(E_INVALID, "previews stop at 8 MiB"); }
+    size_t n = (size_t)st.st_size; unsigned char *b = malloc(n + 1); ssize_t got = b ? pread(fd, b, n, 0) : -1; close(fd);
+    if (got != (ssize_t)n) { free(b); FAIL(E_INTERNAL, "read failed"); }
+    b[n] = 0; const char *s = (const char *)b; const char *ext = strrchr(real, '.'); ext = ext ? ext + 1 : "";
+    jw_kint(w, "size", (long long)n);
+    if (n >= 8 && !memcmp(b, "\x89PNG\r\n\x1a\n", 8)) {
+        jw_kstr(w, "kind", "image"); jw_kstr(w, "format", "png");
+        if (n >= 24) { jw_kint(w, "width", be32(b + 16)); jw_kint(w, "height", be32(b + 20)); }
+    } else if (n >= 6 && (!memcmp(b, "GIF87a", 6) || !memcmp(b, "GIF89a", 6))) {
+        jw_kstr(w, "kind", "image"); jw_kstr(w, "format", "gif");
+        if (n >= 10) { jw_kint(w, "width", b[6] | b[7] << 8); jw_kint(w, "height", b[8] | b[9] << 8); }
+    } else if (n >= 3 && b[0] == 0xff && b[1] == 0xd8 && b[2] == 0xff) {
+        jw_kstr(w, "kind", "image"); jw_kstr(w, "format", "jpeg");
+        for (size_t i = 2; i + 9 < n;) { /* walk markers to the first start-of-frame */
+            if (b[i] != 0xff) break;
+            unsigned m = b[i + 1]; size_t len = (size_t)(b[i + 2] << 8 | b[i + 3]);
+            if (m >= 0xc0 && m <= 0xcf && m != 0xc4 && m != 0xc8 && m != 0xcc) { jw_kint(w, "height", b[i + 5] << 8 | b[i + 6]); jw_kint(w, "width", b[i + 7] << 8 | b[i + 8]); break; }
+            if (len < 2) break;
+            i += 2 + len;
+        }
+    } else if (n >= 12 && !memcmp(b, "RIFF", 4) && !memcmp(b + 8, "WEBP", 4)) {
+        jw_kstr(w, "kind", "image"); jw_kstr(w, "format", "webp");
+    } else if (n >= 5 && !memcmp(b, "%PDF-", 5)) {
+        jw_kstr(w, "kind", "pdf"); jw_key(w, "version"); jw_strn(w, s + 5, n >= 8 ? 3 : n - 5);
+        int pages = 0; for (size_t i = 0; i + 10 < n; i++) if (!memcmp(b + i, "/Type", 5)) { size_t j = i + 5; while (j < n && (b[j] == ' ' || b[j] == '/')) j++; if (j + 4 <= n && !memcmp(b + j, "Page", 4) && (j + 4 == n || b[j + 4] != 's')) pages++; }
+        jw_kint(w, "pages", pages);
+        bool act = has_ci(s, n, "/JavaScript") || has_ci(s, n, "/JS") || has_ci(s, n, "/Launch") || has_ci(s, n, "/OpenAction") || has_ci(s, n, "/SubmitForm") || has_ci(s, n, "/EmbeddedFile");
+        jw_kbool(w, "active_content", act);
+        jw_kstr(w, "renderer", "native"); jw_kstr(w, "needs", "pages are drawn by the platform's own PDF viewer (PDFKit on Apple systems) with scripts, actions, forms and links off; this host does not rasterise PDFs");
+    } else if (!strcasecmp(ext, "svg") || (has_ci(s, n < 512 ? n : 512, "<svg") && !has_ci(s, n < 512 ? n : 512, "<html"))) {
+        jw_kstr(w, "kind", "image"); jw_kstr(w, "format", "svg");
+        bool act = has_ci(s, n, "<script") || has_ci(s, n, "javascript:") || has_ci(s, n, "<foreignObject");
+        for (size_t i = 0; i + 3 < n && !act; i++) if ((s[i] == ' ' || s[i] == '\n' || s[i] == '\t') && (s[i + 1] | 32) == 'o' && (s[i + 2] | 32) == 'n' && isalpha((unsigned char)s[i + 3])) act = true;
+        jw_kbool(w, "active_content", act);
+        if (act) jw_kstr(w, "refused", "this SVG carries scripts, event handlers or embedded HTML; it is not drawn");
+        remote_refs(w, s, n);
+    } else if (memchr(b, 0, n) || !utf8_ok(b, n)) {
+        jw_kstr(w, "kind", "unsupported"); jw_kstr(w, "needs", "a viewer for this binary format; open it in its own application");
+    } else if (!strcasecmp(ext, "html") || !strcasecmp(ext, "htm") || has_ci(s, n < 512 ? n : 512, "<!doctype html") || has_ci(s, n < 512 ? n : 512, "<html")) {
+        jw_kstr(w, "kind", "html"); jw_kstr(w, "render", "text with scripts, frames, styles, handlers and forms removed; nothing remote is loaded");
+        html_text(w, s, n); remote_refs(w, s, n);
+    } else if (!strcasecmp(ext, "mmd") || !strcasecmp(ext, "mermaid")) {
+        jw_kstr(w, "kind", "mermaid"); jw_kstr(w, "source", s);
+        jw_kstr(w, "needs", "a Mermaid layout engine, which aer does not bundle (it is JavaScript); the diagram is shown as its source");
+    } else if (!strcasecmp(ext, "md") || !strcasecmp(ext, "markdown")) {
+        jw_kstr(w, "kind", "markdown");
+        aj *bl = cmd_md_to_blocks(h, s); int diagrams = 0;
+        for (size_t i = 0; i < bl->len; i++) { aj *x = aj_at(bl, i); if (!strcmp(aj_str(x, "lang", ""), "mermaid")) { aj_set_str(x, "renderer", "source"); diagrams++; } }
+        jw_key(w, "blocks"); jw_value(w, bl); aj_free(bl);
+        if (diagrams) jw_kstr(w, "needs", "Mermaid diagrams need a Mermaid layout engine, which aer does not bundle (it is JavaScript); they are shown as source");
+        jw_kbool(w, "html_inline_removed", has_ci(s, n, "<script") || has_ci(s, n, "<iframe"));
+        remote_refs(w, s, n);
+    } else { jw_kstr(w, "kind", "text"); jw_key(w, "text"); jw_strn(w, s, n < 256 * 1024 ? n : 256 * 1024); }
+    free(b);
     return 0;
 }

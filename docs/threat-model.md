@@ -17,10 +17,14 @@ MCP clients; event sources (HMAC-signed webhooks); scheduled and routed runs.
 | Reusable grants | token-boundary prefix, principal/host/project binding, never for destructive ops; fail-closed allowlist | decision.c, test_core |
 | Webhooks | HMAC over "<ts>.<body>", 5 minute window, delivery-id dedupe | cmd_more.c |
 
-- F103 shared sessions: membership narrows visibility (outsiders in the organization get not_found); observers are stopped in the dispatcher for any mutating command naming the session, and in decision.resolve; session.read replaces key-looking events with a placeholder for observers. Only the owner's own account shares, revokes or hands over.
+- F103 shared sessions: membership narrows visibility (outsiders in the organization get not_found); observers are deny-by-default in cmd_visible (the check every session lookup goes through): only session.read and session.members resolve, and session.read gives them the record's outline and replaces key-looking events and results; children and forks inherit the nearest shared ancestor's members. Only the owner's own account shares, revokes or hands over.
+
+- F073 previews never run document code or fetch: HTML is reduced to text with active elements, handlers, javascript: URLs and forms removed; SVG with scripts, handlers or foreignObject is refused; PDF actions are flagged and pages go to the platform viewer; remote references are listed only. Paths use files.read's containment (no symlink escapes).
+
+- F026 dictation: recognition is local unless the person allows an external engine (the reply states where audio goes); the host stores text only, never audio; one microphone holder per draft.
 
 ## Residual risks (accepted, documented)
-- F103: observer masking covers session.read only; event subscriptions and exports still show full text to any member, and the key detector is pattern-based (it can miss keys).
+- F103: the key detector is pattern-based and can miss keys an observer then reads in session.read.
 - **Same-uid agents.** Agents run as the user. A process that double-forks away from its agent
   (reparented to launchd/init) and connects without its token is treated as a user client.
   Closing this needs OS sandboxing of agents (macOS sandbox profiles / Linux namespaces), which

@@ -38,6 +38,7 @@ static const aa_cmd T[] = {
     { "hosts.set_wake", NULL, NULL, "Set a host's MAC and broadcast address for Wake-on-LAN", "host_id:s*,mac:s*,broadcast:s,port:i", true, c_hosts_set_wake },
     { "hosts.wake", NULL, NULL, "Send one Wake-on-LAN packet to a registered host (only when asked), with setup diagnostics", "host_id:s*", true, c_hosts_wake },
     { "hosts.shutdown", NULL, NULL, "Shut down a trusted host over ssh; confirm_name must be its exact name", "host_id:s*,confirm_name:s", true, c_hosts_shutdown },
+    { "files.preview", NULL, NULL, "Safe preview of Markdown, HTML, images, SVG, PDF and Mermaid: active content removed or refused, remote links listed and never fetched; unsupported renderers explained", "session_id:s*,path:s*", false, c_files_preview },
     { "files.list", NULL, NULL, "Entries of a folder in the session's folder", "session_id:s*,path:s", false, c_files_list },
     { "files.read", NULL, NULL, "Read a file in line-aligned parts (offset, limit); non-UTF-8 comes back as exact hex; gives its version", "session_id:s*,path:s*,offset:i,limit:i", false, c_files_read },
     { "files.write", NULL, NULL, "Write a file atomically if it is still at base_version; otherwise nothing is written and a merge is offered (with base_text)", "session_id:s*,path:s*,text:s*,base_version:s,base_text:s", true, c_files_write },
@@ -197,6 +198,10 @@ static const aa_cmd T[] = {
     { "worktree.copy_preview", NULL, NULL, "What a new worktree would get copied: paths, bytes and why others are left out", "cwd:s*,copy:a,include_untracked:b,include_secrets:b,include_deps:b", false, c_wt_copy_preview },
     { "open.editor", NULL, NULL, "Open a file of a session in your editor at a line, or reveal it (people only)", "session_id:s*,path:s*,line:i,editor:s=code|cursor|windsurf|zed|subl|idea|fleet|xed,reveal:b,dry_run:b", true, c_open_editor },
     { "draft.set", NULL, NULL, "Keep the unsent text of a session (or \"new\") across switches and restarts", "scope:s*,text:s", true, c_draft_set },
+    { "dictation.begin", NULL, NULL, "Start push-to-talk into a draft: keeps the exact prior text and cursor; local recognition by default, external only with allow_external", "scope:s*,engine:s,allow_external:b,cursor:i", true, c_dictation_begin },
+    { "dictation.partial", NULL, NULL, "Live preview of the draft with the words heard so far (the draft is not changed)", "scope:s*,text:s", false, c_dictation_partial },
+    { "dictation.finish", NULL, NULL, "accept: put the heard words in the draft; otherwise cancel and restore the prior text exactly. Releases the microphone", "scope:s*,accept:b,text:s", true, c_dictation_finish },
+    { "dictation.status", NULL, NULL, "Whether a dictation holds the microphone for a draft", "scope:s*", false, c_dictation_status },
     { "draft.get", NULL, NULL, "The kept unsent text of a scope", "scope:s*", false, c_draft_get },
     { "git.status", NULL, NULL, "Branch, upstream and changed files of a session's checkout", "session_id:s*", false, c_git_status },
     { "git.hunks", NULL, NULL, "Hunks of one file (unstaged, or staged) with ids", "session_id:s*,path:s*,staged:b", false, c_git_hunks },
@@ -311,6 +316,7 @@ static const char *code_name(int r) {
     case E_CONFLICT: return "conflict"; case E_UNAVAILABLE: return "unavailable"; case E_TIMEOUT: return "timeout"; default: return "internal"; }
 }
 
+_Thread_local const char *g_aa_cmd_now;
 int aa_host_call(aa_host *h, const aa_caller *c, const char *name, const aj *args, aa_buf *out) {
     const aa_cmd *cmd = aa_cmd_find(name);
     aa_buf err = {0};
@@ -322,13 +328,15 @@ int aa_host_call(aa_host *h, const aa_caller *c, const char *name, const aj *arg
     else if (!(r = aa_cmd_validate(cmd, args, &err))) {
         aj *empty = NULL;
         if (!args) args = empty = aj_new(AJ_OBJ);
-        const char *osid = cmd->mutating ? aj_str(args, "session_id", NULL) : NULL; /* F103: observers change nothing in a shared session */
-        const aj *os = osid ? obj_get(h, AC_COLL_SESSIONS, osid) : NULL;
-        if (os && cmd_visible(h, c, os) && !strcmp(cmd_role(c, os), "observer")) { r = E_DENIED; aa_buf_puts(&err, "observers follow the session; an editor or the owner changes it"); }
+        /* F103: observers reach a shared session only through the reads cmd_visible allows; say so plainly when named */
+        const char *osid = aj_str(args, "session_id", NULL); const aj *os = osid ? obj_get(h, AC_COLL_SESSIONS, osid) : NULL;
+        const char *prev = g_aa_cmd_now; g_aa_cmd_now = cmd->name;
+        if (os && cmd_role(h, c, os) && !strcmp(cmd_role(h, c, os), "observer") && !cmd_visible(h, c, os)) { r = E_DENIED; aa_buf_puts(&err, "observers follow the session; an editor or the owner acts on it"); }
         else {
         jw_kbool(&w, "ok", true);
         r = cmd->fn(h, c, args, &w, &err);
         }
+        g_aa_cmd_now = prev;
         aj_free(empty);
     }
     if (r == AA_RC_PENDING) { aa_buf_free(&body); aa_buf_free(&err); return r; }
