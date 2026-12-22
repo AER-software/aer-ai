@@ -6,6 +6,7 @@
 #include "cmd_int.h"
 #include "git/git.h"
 #include "git/wtcopy.h"
+#include "platform/digest.h"
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -90,6 +91,7 @@ static int gitc(const char *cwd, const char *const *args, aa_buf *out, int timeo
     env_free(&v);
     return r;
 }
+static bool g_root_op; /* set while root.lease/root.release run their own guarded steps */
 static aj *gsess(aa_host *h, const aa_caller *c, const aj *a, bool change, aa_buf *err, int *rc) {
     const char *sid = sarg(a, "session_id");
     aj *s = sid ? obj_get(h, AC_COLL_SESSIONS, sid) : NULL;
@@ -105,6 +107,10 @@ static aj *gsess(aa_host *h, const aa_caller *c, const aj *a, bool change, aa_bu
             int stt = aa_state_parse(aj_str(o, "state", ""));
             if (stt >= 0 && !aa_state_terminal((aa_state)stt)) { aa_buf_printf(err, "an agent is working in this repository (%s); wait for it or stop it first", ss->o[i].id); *rc = E_CONFLICT; return NULL; }
         }
+    }
+    if (change && !g_root_op) { /* F054: the leased root is not changed behind the lease */
+        char hx[65], key[48]; const char *rt = aj_str(s, "repo_root", aj_str(s, "cwd", "")); aa_sha256_hex(rt, strlen(rt), hx); snprintf(key, sizeof key, "root_lease:%.16s", hx);
+        if (obj_get(h, AC_COLL_SETTINGS, key)) { aa_buf_puts(err, "this repository's root is leased for a test run; release it first (root.release)"); *rc = E_CONFLICT; return NULL; }
     }
     char bad[200];
     if (change && repo_config_risk(aj_str(s, "cwd", "."), bad, sizeof bad)) {
@@ -456,4 +462,103 @@ int cmd_wt_carry(const char *root, const char *dest, aa_buf *err) {
     unlink(f);
     if (r) aa_buf_puts(err, "uncommitted changes did not apply to the new worktree");
     return r ? -1 : 0;
+}
+
+/* ---------------- F054 root test mode ----------------
+ * Some tools only work in the canonical checkout. root.lease puts the repository's main folder on
+ * the session's commit (detached) under an exclusive, persisted lease; root.release puts the
+ * previous branch and files back. Refused when the root is dirty (unless stash: its changes go to a
+ * recorded stash) or busy (any agent working in the repository). The lease is written before the
+ * switch, so release also recovers after an interruption or host restart. */
+static void lease_key(const char *root, char out[48]) { char hx[65]; aa_sha256_hex(root, strlen(root), hx); snprintf(out, 48, "root_lease:%.16s", hx); }
+static bool git_line(const char *cwd, const char *const *args, char *out, size_t n) {
+    aa_buf o = {0}; int r = aa_git(cwd, args, &o, 20000);
+    size_t L = o.n; while (L && (o.p[L - 1] == '\n' || o.p[L - 1] == '\r')) L--;
+    snprintf(out, n, "%.*s", (int)L, o.p ? o.p : ""); aa_buf_free(&o);
+    return r == 0 && *out;
+}
+static int dirty_count(const char *root) {
+    aa_buf o = {0}; const char *st[] = { "status", "--porcelain=v1", "-z", "--untracked-files=all", NULL };
+    if (aa_git(root, st, &o, 30000)) { aa_buf_free(&o); return -1; }
+    int n = 0; for (size_t i = 0; i < o.n; i++) if (!o.p[i]) n++;
+    aa_buf_free(&o); return n;
+}
+static void write_lease(aa_jw *w, const aj *l) { jw_key(w, "lease"); jw_value(w, l); }
+CMD(c_root_lease) {
+    int rc = 0; g_root_op = true; aj *s = gsess(h, c, a, true, err, &rc); g_root_op = false; if (!s) return rc;
+    const char *wt = aj_str(s, "worktree", NULL), *root = aj_str(s, "repo_root", NULL);
+    if (!wt || !*wt || !root) FAIL(E_INVALID, "the session has no separate worktree; it already runs in the root");
+    char key[48]; lease_key(root, key);
+    const aj *old = obj_get(h, AC_COLL_SETTINGS, key);
+    if (old) FAIL(E_CONFLICT, "the root is leased by session %s; release it first", aj_str(old, "session", "?"));
+    char prev_ref[256] = "", prev_sha[64] = "", target[64] = "";
+    const char *sr[] = { "symbolic-ref", "-q", "HEAD", NULL }, *hd[] = { "rev-parse", "--verify", "HEAD", NULL };
+    git_line(root, sr, prev_ref, sizeof prev_ref);
+    if (!git_line(root, hd, prev_sha, sizeof prev_sha)) FAIL(E_UNAVAILABLE, "cannot read the root's HEAD");
+    if (!git_line(aj_str(s, "cwd", wt), hd, target, sizeof target)) FAIL(E_UNAVAILABLE, "cannot read the session's commit");
+    int dc = dirty_count(root);
+    if (dc < 0) FAIL(E_UNAVAILABLE, "git status failed in the root");
+    char stash[64] = "";
+    if (dc > 0) {
+        if (!aj_bool(a, "stash", false)) FAIL(E_CONFLICT, "the root has %d uncommitted change%s; commit them, or pass stash:true to keep them in a recorded stash", dc, dc == 1 ? "" : "s");
+        char msg[96]; snprintf(msg, sizeof msg, "aer root lease %s", aj_str(s, "id", sarg(a, "session_id")));
+        const char *sp[] = { "stash", "push", "--include-untracked", "-m", msg, NULL };
+        aa_buf o = {0}; int r = aa_git(root, sp, &o, 60000); aa_buf_free(&o);
+        const char *sv[] = { "rev-parse", "-q", "--verify", "refs/stash", NULL };
+        if (r || !git_line(root, sv, stash, sizeof stash) || dirty_count(root) != 0) FAIL(E_UNAVAILABLE, "could not stash the root's changes safely; nothing was switched");
+    }
+    aj *l = aj_new(AJ_OBJ);
+    aj_set_str(l, "root", root); aj_set_str(l, "session", sarg(a, "session_id")); aj_set_str(l, "prev_ref", prev_ref); aj_set_str(l, "prev_sha", prev_sha);
+    aj_set_str(l, "target", target); aj_set_str(l, "stash", stash); aj_set_str(l, "state", "switching"); aj_set_num(l, "created", (double)aa_host_now(h));
+    aa_host_put(h, AC_COLL_SETTINGS, key, aj_clone(l)); /* first, so an interruption is recoverable */
+    const char *sw[] = { "switch", "--detach", "--no-recurse-submodules", target, NULL };
+    aa_buf o = {0}; int r = aa_git(root, sw, &o, 60000);
+    if (r) {
+        aa_buf_free(&o);
+        if (*stash) { const char *ap[] = { "stash", "pop", "--index", NULL }; aa_buf o2 = {0}; aa_git(root, ap, &o2, 60000); aa_buf_free(&o2); }
+        aa_host_del(h, AC_COLL_SETTINGS, key); aj_free(l);
+        FAIL(E_UNAVAILABLE, "could not switch the root to %.12s; nothing changed", target);
+    }
+    aa_buf_free(&o);
+    aj_set_str(l, "state", "active"); aa_host_put(h, AC_COLL_SETTINGS, key, aj_clone(l));
+    write_lease(w, l); aj_free(l);
+    return 0;
+}
+static const aj *lease_for(aa_host *h, const aj *s, char key[48]) {
+    const char *root = aj_str(s, "repo_root", aj_str(s, "cwd", ""));
+    lease_key(root, key); return obj_get(h, AC_COLL_SETTINGS, key);
+}
+CMD(c_root_status) {
+    int rc = 0; aj *s = gsess(h, c, a, false, err, &rc); if (!s) return rc;
+    char key[48]; const aj *l = lease_for(h, s, key);
+    jw_kbool(w, "leased", l != NULL); if (l) write_lease(w, l);
+    return 0;
+}
+CMD(c_root_release) {
+    int rc = 0; g_root_op = true; aj *s = gsess(h, c, a, true, err, &rc); g_root_op = false; if (!s) return rc;
+    char key[48]; const aj *l0 = lease_for(h, s, key);
+    if (!l0) FAIL(E_NOT_FOUND, "no lease on this repository's root");
+    aj *l = aj_clone(l0);
+    const char *root = aj_str(l, "root", ""), *ref = aj_str(l, "prev_ref", ""), *sha = aj_str(l, "prev_sha", ""), *stash = aj_str(l, "stash", "");
+    int dc = dirty_count(root);
+    if (dc != 0) { aj_free(l); FAIL(E_CONFLICT, "the root has %d change%s made during the lease; commit or remove them, then release (the lease is kept)", dc < 0 ? 0 : dc, dc == 1 ? "" : "s"); }
+    char br[256]; snprintf(br, sizeof br, "%s", !strncmp(ref, "refs/heads/", 11) ? ref + 11 : "");
+    const char *swb[] = { "switch", "--no-recurse-submodules", br, NULL }, *swd[] = { "switch", "--detach", "--no-recurse-submodules", sha, NULL };
+    aa_buf o = {0}; int r = aa_git(root, *br ? swb : swd, &o, 60000); aa_buf_free(&o);
+    if (r) { aj_free(l); FAIL(E_UNAVAILABLE, "could not switch the root back to %s (the lease is kept)", *br ? br : sha); }
+    bool restored = true;
+    if (*stash) { /* apply exactly the recorded stash, then drop that entry */
+        aa_buf ls = {0}; const char *sl[] = { "stash", "list", "--format=%H", NULL };
+        int idx = -1, k = 0;
+        if (!aa_git(root, sl, &ls, 20000)) for (char *p = ls.p, *e; p && p < ls.p + ls.n; p = e + 1, k++) { e = memchr(p, '\n', (size_t)(ls.p + ls.n - p)); if (!e) e = ls.p + ls.n; if ((size_t)(e - p) == strlen(stash) && !strncmp(p, stash, (size_t)(e - p))) { idx = k; break; } }
+        aa_buf_free(&ls);
+        const char *ap[] = { "stash", "apply", "--index", stash, NULL };
+        aa_buf o2 = {0}; restored = idx >= 0 && !aa_git(root, ap, &o2, 60000); aa_buf_free(&o2);
+        if (restored) { char ent[32]; snprintf(ent, sizeof ent, "stash@{%d}", idx); const char *dr[] = { "stash", "drop", ent, NULL }; aa_buf o3 = {0}; aa_git(root, dr, &o3, 20000); aa_buf_free(&o3); }
+    }
+    aa_host_del(h, AC_COLL_SETTINGS, key);
+    jw_kbool(w, "released", true); jw_kstr(w, "branch", *br ? br : sha);
+    if (*stash) { jw_kbool(w, "files_restored", restored); if (!restored) jw_kstr(w, "kept_in_stash", stash); }
+    aj_free(l);
+    return 0;
 }

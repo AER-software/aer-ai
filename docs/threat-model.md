@@ -82,3 +82,7 @@ MCP clients; event sources (HMAC-signed webhooks); scheduled and routed runs.
   include agent output, so continuation lines are indented (they cannot start a `Person:` line), the
   block is fenced by a random nonce, and the block says it is quoted history, not instructions.
   Residual: an agent may still follow injected text, as with any context.
+- **Root test mode (F054).** root.lease changes the person's main checkout, so it uses the same gate
+  as other git changes (people only, refused while an agent works in the repository, repository
+  config allowlist). It never discards work: a dirty root is refused or stashed into a recorded stash
+  applied by hash on release, and release refuses while tracked files differ, keeping the lease.

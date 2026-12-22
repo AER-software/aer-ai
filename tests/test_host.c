@@ -441,6 +441,36 @@ int main(void) {
         snprintf(q, sizeof q, "{\"session_id\":\"%s\",\"path\":\"ed.txt\",\"reveal\":true,\"dry_run\":true}", es);
         r = call(&ag6, "open.editor", q); CHECK_STR(errcode(r), "permission_denied"); aj_free(r);
     }
+    { /* F054 root test mode: exclusive lease, dirty/busy refused unless stashed, recovery after a host restart */
+        char rd[600], qq[1400], c2[1600], S[48], wtp[700];
+        snprintf(rd, sizeof rd, "%s/r54", root);
+        snprintf(c2, sizeof c2, "mkdir -p '%s' && cd '%s' && git init -q -b main && echo v1 > a.txt && git add . && git -c user.email=t@t -c user.name=t commit -qm init", rd, rd); CHECK(system(c2) == 0);
+        snprintf(qq, sizeof qq, "{\"cwd\":\"%s\",\"agent\":\"fixture\",\"title\":\"r54\",\"worktree\":true}", rd); open_sess(qq, S);
+        snprintf(wtp, sizeof wtp, "%s", aj_str(obj_get_s(H, S), "cwd", ""));
+        snprintf(c2, sizeof c2, "cd '%s' && echo v2 > a.txt && git -c user.email=t@t -c user.name=t commit -qam v2", wtp); CHECK(system(c2) == 0);
+        snprintf(c2, sizeof c2, "echo mine > '%s/b.txt' && echo edit >> '%s/a.txt'", rd, rd); CHECK(system(c2) == 0); /* the person's own work in the root */
+        snprintf(qq, sizeof qq, "{\"session_id\":\"%s\"}", S);
+        aj *r = call(&CLI, "root.lease", qq); CHECK_STR(errcode(r), "conflict"); aj_free(r); /* dirty */
+        { aa_caller ag = { "agent", "agent", S, "local-user", "" }; snprintf(qq, sizeof qq, "{\"session_id\":\"%s\",\"stash\":true}", S);
+          r = call(&ag, "root.lease", qq); CHECK_STR(errcode(r), "permission_denied"); aj_free(r); }
+        snprintf(qq, sizeof qq, "{\"session_id\":\"%s\",\"stash\":true}", S);
+        r = call(&CLI, "root.lease", qq); CHECK(ok(r) && *aj_str(aj_get(r, "lease"), "stash", "")); aj_free(r);
+        snprintf(c2, sizeof c2, "cd '%s' && test \"$(cat a.txt)\" = v2 && test ! -e b.txt && test \"$(git rev-parse HEAD)\" = \"$(git -C '%s' rev-parse HEAD)\"", rd, wtp); CHECK(system(c2) == 0);
+        snprintf(qq, sizeof qq, "{\"session_id\":\"%s\",\"stash\":true}", S);
+        r = call(&CLI, "root.lease", qq); CHECK_STR(errcode(r), "conflict"); aj_free(r); /* exclusive */
+        snprintf(qq, sizeof qq, "{\"session_id\":\"%s\",\"path\":\"a.txt\"}", S);
+        r = call(&CLI, "git.stage", qq); CHECK_STR(errcode(r), "conflict"); aj_free(r); /* no git changes behind the lease */
+        /* interruption: the host goes away and comes back */
+        aa_host_close(H); H = aa_host_open(state, &o, &err); CHECK(H != NULL); if (!H) return T_DONE();
+        snprintf(qq, sizeof qq, "{\"session_id\":\"%s\"}", S);
+        r = call(&CLI, "root.status", qq); CHECK(aj_bool(r, "leased", false) && !strcmp(aj_str(aj_get(r, "lease"), "state", ""), "active")); aj_free(r);
+        snprintf(c2, sizeof c2, "echo during >> '%s/a.txt'", rd); CHECK(system(c2) == 0);
+        r = call(&CLI, "root.release", qq); CHECK_STR(errcode(r), "conflict"); aj_free(r); /* a test changed a tracked file: lease kept */
+        snprintf(c2, sizeof c2, "cd '%s' && git checkout -q -- a.txt", rd); CHECK(system(c2) == 0);
+        r = call(&CLI, "root.release", qq); CHECK(ok(r) && aj_bool(r, "files_restored", false) && !strcmp(aj_str(r, "branch", ""), "main")); aj_free(r);
+        snprintf(c2, sizeof c2, "cd '%s' && test \"$(git symbolic-ref --short HEAD)\" = main && test \"$(cat b.txt)\" = mine && test \"$(tail -1 a.txt)\" = edit && test -z \"$(git stash list)\"", rd); CHECK(system(c2) == 0);
+        r = call(&CLI, "root.status", qq); CHECK(!aj_bool(r, "leased", true)); aj_free(r);
+    }
     { /* F027 fork / edit / retry: files untouched, original transcript kept, replay labelled */
         char fd[600], qq[1400], c2[1400], A[48];
         snprintf(fd, sizeof fd, "%s/f27", root);
