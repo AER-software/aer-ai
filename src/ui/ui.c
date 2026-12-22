@@ -879,9 +879,10 @@ static void run_action(aa_ui *u, int a) {
     case A_FORK: /* F027: a new session in the same folder that starts from a labelled summary of this one */
         if (!u->sel[0]) break;
         if (!u->in_len) { snprintf(u->status, sizeof u->status, "Type the fork's first message in the composer, then choose Fork."); break; }
-        { aa_buf b = {0}; aa_buf_puts(&b, "{\"session_id\":"); jesc(&b, u->sel); aa_buf_puts(&b, ",\"prompt\":"); jesc(&b, u->input); aa_buf_putc(&b, '}');
+        { u->input[u->in_len] = 0; /* only what is in the composer now */
+          aa_buf b = {0}; aa_buf_puts(&b, "{\"session_id\":"); jesc(&b, u->sel); aa_buf_puts(&b, ",\"prompt\":"); jesc(&b, u->input); aa_buf_putc(&b, '}');
           aj *r = call(u, "session.fork", b.p, true); aa_buf_free(&b);
-          if (r && aj_bool(r, "ok", false)) { u->in_len = u->caret = 0; draft_save(u); go_session(u, aj_str(aj_get(r, "session"), "id", "")); }
+          if (r && aj_bool(r, "ok", false)) { u->in_len = u->caret = 0; u->input[0] = 0; draft_save(u); go_session(u, aj_str(aj_get(r, "session"), "id", "")); }
           aj_free(r); }
         break;
     default: break;
