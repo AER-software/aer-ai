@@ -339,6 +339,7 @@ int aa_encode_input(aa_protocol proto, const char *kind, const char *id, bool al
         jw_end_obj(&w); jw_end_obj(&w); aa_buf_putc(out, '\n');
         return 0;
     }
+    if (proto == AP_PTY && !strcmp(kind, "raw")) { aa_buf_puts(out, text ? text : ""); return 0; } /* already-encoded keystrokes/paste */
     if (proto == AP_PTY && !strcmp(kind, "user")) { aa_buf_puts(out, text ? text : ""); aa_buf_putc(out, '\r'); return 0; }
     return -1; /* not supported by this protocol: caller reports it, never fakes it */
 }

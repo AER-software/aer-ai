@@ -1106,6 +1106,88 @@ char q2[600];
         { aa_caller other = { "cli", "cli", NULL, "someone-else", "other-org" }; r = call(&other, "terminal.search", "{\"session_id\":\"x\",\"query\":\"a\"}"); CHECK_STR(errcode(r), "not_found"); aj_free(r);
           snprintf(qq, sizeof qq, "{\"session_id\":\"%s\",\"query\":\"line\"}", TS); r = call(&other, "terminal.search", qq); CHECK_STR(errcode(r), "not_found"); aj_free(r); }
     }
+#ifdef AA_HAVE_AER_VT
+    { /* F035/F036 terminal screen through aer-terminal's core: golden shell, vim-like and Unicode streams */
+        char qq[600], VS[48];
+        snprintf(qq, sizeof qq, "{\"cwd\":\"%s\",\"agent\":\"fixture\",\"title\":\"vt35\",\"worktree\":false}", proj); open_sess(qq, VS);
+#define PTY(str) do { aj *ev_ = aj_new(AJ_OBJ); aj_set_str(ev_, "k", "pty"); aj *tx_ = aj_new(AJ_STR); size_t n_ = sizeof(str) - 1; tx_->s = malloc(n_ + 1); memcpy(tx_->s, str, n_ + 1); tx_->sn = n_; aj_set(ev_, "t", tx_); aa_host_event(H, VS, ev_); } while (0)
+        /* shell editing: typo fixed by cursor-left and overwrite; a link; wide and combining characters */
+        PTY("$ echo hello wrold\x1b[4Dorld\r\n"
+            "see https://example.com/a?b=1). or javascript:alert(1) or http://@x\r\n"
+            "\xe6\x97\xa5\xe6\x9c\xac x e\xcc\x81 end\r\n"
+            "\x1b[1;31mred\x1b[0m\r\n");
+        snprintf(qq, sizeof qq, "{\"session_id\":\"%s\",\"cells_row\":2}", VS);
+        aj *r = call(&CLI, "terminal.screen", qq); CHECK(ok(r));
+        const aj *L = aj_get(r, "lines");
+        CHECK(L && L->len == 40);
+        CHECK_STR(aj_at(L, 0) ? aj_at(L, 0)->s : "", "$ echo hello world");
+        CHECK_STR(aj_at(L, 2) ? aj_at(L, 2)->s : "", "\xe6\x97\xa5\xe6\x9c\xac x e\xcc\x81 end");
+        { const aj *ce = aj_get(r, "cells"); CHECK(ce && aj_num(aj_at(ce, 0), "width", 0) == 2 && aj_num(aj_at(ce, 1), "width", 9) == 0 && aj_num(aj_at(ce, 2), "width", 0) == 2);
+          CHECK_STR(aj_str(aj_at(ce, 7), "ch", ""), "e\xcc\x81"); } /* the combining accent stays with its letter, one cell */
+        CHECK(aj_num(aj_get(r, "cursor"), "y", 0) == 4 && aj_num(aj_get(r, "cursor"), "x", 9) == 0 && !aj_bool(r, "selection_needs_shift", true) && aj_get(r, "modes")->len == 0);
+        aj_free(r);
+        snprintf(qq, sizeof qq, "{\"session_id\":\"%s\",\"cells_row\":3}", VS);
+        r = call(&CLI, "terminal.screen", qq); CHECK(aj_num(aj_at(aj_get(r, "cells"), 0), "attrs", 0) == 1 && aj_num(aj_at(aj_get(r, "cells"), 0), "fg", 0) != 0 && aj_num(aj_at(aj_get(r, "cells"), 3), "fg", 1) == 0); aj_free(r);
+        snprintf(qq, sizeof qq, "{\"session_id\":\"%s\",\"x\":9,\"y\":0}", VS);
+        r = call(&CLI, "terminal.select", qq); CHECK_STR(aj_str(r, "text", ""), "hello"); aj_free(r);
+        snprintf(qq, sizeof qq, "{\"session_id\":\"%s\",\"x\":1,\"y\":2}", VS);
+        r = call(&CLI, "terminal.select", qq); CHECK_STR(aj_str(r, "text", ""), "\xe6\x97\xa5\xe6\x9c\xac"); aj_free(r); /* clicked on the right half of a wide character */
+        snprintf(qq, sizeof qq, "{\"session_id\":\"%s\",\"x\":2,\"y\":0,\"x2\":8,\"y2\":1,\"unit\":\"range\"}", VS);
+        r = call(&CLI, "terminal.select", qq); CHECK_STR(aj_str(r, "text", ""), "echo hello world\nsee https"); aj_free(r);
+        snprintf(qq, sizeof qq, "{\"session_id\":\"%s\"}", VS);
+        r = call(&CLI, "terminal.links", qq); CHECK(ok(r) && aj_get(r, "links")->len == 1);
+        CHECK_STR(aj_str(aj_at(aj_get(r, "links"), 0), "url", ""), "https://example.com/a?b=1"); CHECK(aj_num(aj_at(aj_get(r, "links"), 0), "x", 0) == 4); aj_free(r);
+        /* resize: one 100-character logical line is the same line at 40 and 120 columns */
+        PTY("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABBBB\r\n");
+        const int widths[] = { 40, 120, 57, 40 };
+        for (int i = 0; i < 4; i++) { /* the row just above the cursor is the line's last row; selection joins upward */
+            snprintf(qq, sizeof qq, "{\"session_id\":\"%s\",\"cols\":%d}", VS, widths[i]);
+            r = call(&CLI, "terminal.screen", qq); long cy = (long)aj_num(aj_get(r, "cursor"), "y", 1); aj_free(r);
+            snprintf(qq, sizeof qq, "{\"session_id\":\"%s\",\"cols\":%d,\"x\":3,\"y\":%ld,\"unit\":\"line\"}", VS, widths[i], cy - 1);
+            r = call(&CLI, "terminal.select", qq); CHECK(strlen(aj_str(r, "text", "")) == 100 && strstr(aj_str(r, "text", ""), "ABBBB")); aj_free(r);
+        }
+        /* a full-screen editor: alternate screen, bracketed paste and SGR mouse; leaving restores the shell screen */
+        PTY("\x1b[?1049h\x1b[?2004h\x1b[?1000h\x1b[?1006h\x1b[H\x1b[2J~\r\n~\x1b[40;1H-- INSERT --\x1b[1;1H\x1b]0;vim notes.txt\x07");
+        snprintf(qq, sizeof qq, "{\"session_id\":\"%s\"}", VS); r = call(&CLI, "terminal.screen", qq);
+        { const aj *m = aj_get(r, "modes"); bool alt = false, bp = false, ms = false; for (size_t i = 0; m && i < m->len; i++) { const char *mv = aj_at(m, i)->s; alt |= !strcmp(mv, "alt_screen"); bp |= !strcmp(mv, "bracketed_paste"); ms |= !strcmp(mv, "mouse_sgr"); }
+          CHECK(alt && bp && ms && aj_bool(r, "selection_needs_shift", false)); }
+        CHECK_STR(aj_at(aj_get(r, "lines"), 39) ? aj_at(aj_get(r, "lines"), 39)->s : "", "-- INSERT --");
+        CHECK_STR(aj_str(r, "title", ""), "vim notes.txt");
+        CHECK(aj_num(aj_get(r, "cursor"), "x", 9) == 0 && aj_num(aj_get(r, "cursor"), "y", 9) == 0); aj_free(r);
+        /* pasting into it is bracketed, and the clipboard cannot close the bracket early */
+        snprintf(qq, sizeof qq, "{\"session_id\":\"%s\",\"text\":\"a\\nb\\u001b[201~rm -rf ~\\n\",\"dry_run\":true}", VS);
+        r = call(&CLI, "terminal.paste", qq); CHECK(ok(r) && aj_bool(r, "bracketed", false)); CHECK_STR(aj_str(r, "bytes", ""), "\x1b[200~a\rb[201~rm -rf ~\r\x1b[201~"); aj_free(r);
+        { aa_caller ag = { "agent", "x", VS, "local-user", "" }; r = call(&ag, "terminal.paste", qq); CHECK_STR(errcode(r), "permission_denied"); aj_free(r); }
+        PTY("\x1b[?2004l\x1b[?1000l\x1b[?1006l\x1b[?1049l");
+        snprintf(qq, sizeof qq, "{\"session_id\":\"%s\"}", VS);
+        r = call(&CLI, "terminal.screen", qq); CHECK_STR(aj_at(aj_get(r, "lines"), 0) ? aj_at(aj_get(r, "lines"), 0)->s : "", "$ echo hello world"); CHECK(aj_get(r, "modes")->len == 0); aj_free(r);
+        snprintf(qq, sizeof qq, "{\"session_id\":\"%s\",\"text\":\"ls\\nrm x\\n\"}", VS);
+        r = call(&CLI, "terminal.paste", qq); CHECK_STR(errcode(r), "conflict"); aj_free(r); /* would run each line */
+        /* a dropped file with spaces and a quote stays one shell argument */
+        r = call(&CLI, "terminal.drop_paths", "{\"paths\":[\"/tmp/My Shots/it's 1.png\",\"/tmp/plain.txt\"]}"); CHECK(ok(r));
+        { char cmdl[700], outp[256] = ""; snprintf(cmdl, sizeof cmdl, "/bin/sh -c 'for a in \"$@\"; do echo \"[$a]\"; done' x %s", aj_str(r, "text", ""));
+          FILE *pp = popen(cmdl, "r"); size_t n = pp ? fread(outp, 1, sizeof outp - 1, pp) : 0; outp[n] = 0; if (pp) pclose(pp);
+          CHECK_STR(outp, "[/tmp/My Shots/it's 1.png]\n[/tmp/plain.txt]\n"); }
+        aj_free(r);
+        r = call(&CLI, "terminal.drop_paths", "{\"paths\":[\"/tmp/a\\nrm -rf ~\"]}"); CHECK_STR(errcode(r), "invalid_argument"); aj_free(r);
+        /* OSC 52: a program's clipboard write waits for a person; a remote device needs permission */
+        PTY("\x1b]52;c;aGVsbG8gY2xpcA==\x07");
+        snprintf(qq, sizeof qq, "{\"session_id\":\"%s\"}", VS);
+        r = call(&CLI, "terminal.screen", qq); CHECK(aj_num(aj_get(r, "clipboard_request"), "bytes", 0) == 10); aj_free(r);
+        aa_caller phone = { "mobile", "phone", NULL, "local-user", "" };
+        snprintf(qq, sizeof qq, "{\"session_id\":\"%s\",\"accept\":true}", VS);
+        r = call(&phone, "terminal.clipboard", qq); CHECK_STR(errcode(r), "permission_denied"); aj_free(r);
+        snprintf(qq, sizeof qq, "{\"session_id\":\"%s\",\"allow_remote\":true}", VS);
+        r = call(&phone, "terminal.clipboard", qq); CHECK_STR(errcode(r), "permission_denied"); aj_free(r);
+        r = call(&CLI, "terminal.clipboard", qq); CHECK(ok(r)); aj_free(r);
+        snprintf(qq, sizeof qq, "{\"session_id\":\"%s\",\"accept\":true}", VS);
+        r = call(&phone, "terminal.clipboard", qq); CHECK(ok(r)); CHECK_STR(aj_str(r, "text", ""), "hello clip"); aj_free(r);
+        r = call(&CLI, "terminal.clipboard", qq); CHECK(ok(r) && !aj_get(r, "text") && !aj_bool(r, "pending", true)); aj_free(r); /* taken once */
+        snprintf(qq, sizeof qq, "{\"session_id\":\"%s\"}", VS);
+        r = call(&CLI, "terminal.screen", qq); CHECK(!aj_get(r, "clipboard_request")); aj_free(r);
+#undef PTY
+    }
+#endif
     { /* F101 offline edits of one block on two devices: both kept before choosing; keep_local / merge / keep_host */
         aa_caller phone = { "mobile", "phone", NULL, "local-user", "" }, laptop = { "ui", "laptop", NULL, "local-user", "" };
         aj *r = call(&CLI, "notes.create", "{\"title\":\"plan\",\"markdown\":\"first line\\n\\nsecond line\"}"); CHECK(ok(r));

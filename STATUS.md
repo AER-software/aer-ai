@@ -6,9 +6,9 @@ Revision: 43f37dc+ · Platform: Apple M2 Pro, macOS 26.6.2, Apple clang 21 + gcc
 ```
 make sanitize && make verify && packaging/ios/build.sh
 ```
-Linux: `colima start` then build in the `aer-linux` image with openssh-client installed (F092 test; see docs/architecture.md).
+Linux: `colima start` then build in the `aer-linux` image with openssh-client installed (F092 test) and ~/Aer-terminal mounted read-only as AA_AER_TERMINAL_DIR (F035; see docs/architecture.md).
 Then, in order: measure the remote model on a real Tailscale link (docs/models/remote-protocol.md) → models for other subsystems → pending features in
-docs/parity.csv (20 pending, 82 partial, 3 blocked, 1 untested-integration, 0 fully verified) → Android (blocked: NDK not installed;
+docs/parity.csv (18 pending, 84 partial, 3 blocked, 1 untested-integration, 0 fully verified) → Android (blocked: NDK not installed;
 installing needs the user's approval).
 
 ## Done (verified on this machine)
@@ -17,6 +17,7 @@ installing needs the user's approval).
   (rounds and spend bounds, stops for people, auto-merge only at the started head); F064 issues to
   workspaces. gh runs outside the checkout with --repo; network git (forge and git.fetch/pull/push)
   refuses checkout-local config beyond a plain allowlist. Stand-in gh only; no real forge was touched.
+  F035/F036 terminal screen, selection, links, paste, path drop and clipboard on aer-terminal's linked core.
 - Core, host, server, SDK, MCP, CLI, authorization, git hardening (see git log; earlier entries kept below)
 - Since acd4c3d (all tests pass: macOS clang+ASan/UBSan, gcc-14, Linux aarch64 gcc ASan):
   F040 history search/export/redact/purge · F060/F063 git actions (hunks, recovery, exact commit,

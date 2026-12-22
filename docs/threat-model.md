@@ -134,3 +134,8 @@ MCP clients; event sources (HMAC-signed webhooks); scheduled and routed runs.
   signing programs and the rest may come only from the person's global/system config. Applies to
   git.fetch/pull/push too. Delivery pins the target repository at start. Issue text and titles reach
   agents only inside a data fence longer than any backtick run.
+- **Terminal output (F035/F036).** Output is parsed by aer-terminal's core, which never answers
+  clipboard reads or title queries. OSC 52 writes wait for a person; remote devices need that
+  person's per-session allowance. Pastes drop ESC, so pasted text cannot end bracketed paste and
+  inject keystrokes; un-bracketed multi-line pastes need confirmation. Only http/https links are
+  offered. Dropped paths are single-quoted and control characters are refused.

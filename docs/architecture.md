@@ -35,6 +35,10 @@ These are listed in `docs/threat-model.md`. In short:
 - The network is untrusted. Remote access is limited to loopback or Tailscale unless `--allow-lan` is passed. There is no custom cryptography. Device tokens are stored only as digests. Web requests get CSRF, Origin, Host and CSP checks.
 
 ## Platforms
+Terminal emulation (F035/F036) is aer-terminal's own C17 core (parser, grid, wcwidth), linked from
+its checkout through `AA_AER_TERMINAL_DIR` (default `../Aer-terminal`); nothing is copied. Without
+it the build still works and `terminal.screen/select/links/paste/clipboard` answer `unavailable`.
+The Linux container mounts that checkout read-only at /aerterm.
 | platform | app | status |
 |---|---|---|
 | macOS arm64 | `aer-ai-app` (CMake, clang) | runs; snapshots in docs/screens |
