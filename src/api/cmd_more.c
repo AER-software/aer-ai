@@ -602,6 +602,7 @@ CMD(c_schedule_create) {
     aj *s = sid0 ? obj_copy(h, AC_COLL_SCHEDULES, sid0) : aj_new(AJ_OBJ);
     if (sid0 && !s) FAIL(E_NOT_FOUND, "schedule not found");
     if (!sid0 || !c || !c->session_id) aj_set_str(s, "created_by_session", c && c->session_id ? c->session_id : ""); /* new, or a person's edit: owner is the editor */
+    if (c && c->session_id) { const aj *me = obj_get(h, AC_COLL_SESSIONS, c->session_id); if (*aj_str(me, "route", "")) aj_set_str(s, "route", aj_str(me, "route", "")); } /* F084: a routed agent's schedules keep its posting limits */
     char when[160] = "";
     if (sarg(a, "when")) snprintf(when, sizeof when, "%s", sarg(a, "when"));
     else if (sarg(a, "cron")) snprintf(when, sizeof when, "%s", sarg(a, "cron"));
@@ -722,6 +723,7 @@ static void run_schedule(aa_host *h, const char *id, int64_t now, bool manual) {
             clamp_mode(s, oa);
             r = cmd_open_session(h, &sys, oa, sid, &e2);
             aj_free(oa);
+            if (!r && *aj_str(s, "route", "")) { aj *sx = obj_copy(h, AC_COLL_SESSIONS, sid); if (sx) { aj_set_str(sx, "route", aj_str(s, "route", "")); aa_host_put(h, AC_COLL_SESSIONS, sid, sx); } }
             if (!r) aj_set_str(s, "session", sid);
         }
         aj_set_str(rec, "session", r ? "" : sid);
@@ -929,7 +931,7 @@ CMD(c_route_create) {
     aj_set(r, "threads", aj_new(AJ_OBJ));
     if (aj_get(r, "grants")) { /* F084: outbound posting needs an explicit grant, given by a person */
         const aj *g = aj_get(r, "grants");
-        if (c && c->session_id) { aj_free(r); FAIL(E_DENIED, "a person grants where a route may post"); }
+        if (!local_person(c)) { aj_free(r); FAIL(E_DENIED, "a person on this computer grants where a route may post"); }
         if (g->t != AJ_ARR || g->len > 20) { aj_free(r); FAIL(E_INVALID, "grants: up to 20 \"post:<target>\" entries"); }
         for (const aj *x = g->child; x; x = x->next) if (x->t != AJ_STR || strncmp(x->s, "post:", 5) || strlen(x->s) < 6 || strlen(x->s) > 300 || strchr(x->s, '*')) { aj_free(r); FAIL(E_INVALID, "a grant reads post:<channel or URL>, with no wildcards"); }
     }
@@ -942,7 +944,7 @@ CMD(c_route_update) {
     (void)c;
     const char *id = sarg(a, "route_id");
     aj *r = id ? obj_copy(h, AC_COLL_ROUTES, id) : NULL; if (!r) FAIL(E_NOT_FOUND, "route not found");
-    if (c && c->session_id && (aj_get(r, "grants") || aj_get(a, "grants"))) { aj_free(r); FAIL(E_DENIED, "a route that may post is changed only by a person"); } /* F084 */
+    if (!local_person(c) && (aj_get(r, "grants") || aj_get(a, "grants"))) { aj_free(r); FAIL(E_DENIED, "a route that may post is changed only by a person on this computer"); } /* F084 */
     if (aj_get(a, "grants")) {
         const aj *g = aj_get(a, "grants");
         if (g->t != AJ_ARR || g->len > 20) { aj_free(r); FAIL(E_INVALID, "grants: up to 20 \"post:<target>\" entries"); }

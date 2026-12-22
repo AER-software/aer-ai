@@ -33,7 +33,9 @@ MCP clients; event sources (HMAC-signed webhooks); scheduled and routed runs.
 
 - F084 scoped providers: person-chosen read scopes without wildcards; out-of-scope events are dropped before storage, so unrelated mail never enters the log; a routed session (and its children and forks) may only request posts to its route's person-given grants, and each post still needs approval; agents cannot add grants or edit a granted route; signed sources take the verified body as the event; Teams batches are cut to in-scope items.
 
-- F074 pages: Markdown rendered with everything escaped; links are 128-bit random tokens with only the digest stored; served with the strict CSP plus sandbox (no scripts, no fetches, unique origin), so a page cannot reach the API; link feedback is untrusted text queued, never run; revocation is immediate.
+- F074 pages: Markdown rendered with everything escaped; links are 128-bit random tokens with only the digest stored; served with the strict CSP plus sandbox (no scripts, no fetches, unique origin), so a page cannot reach the API; link feedback is untrusted text kept on the page for the agent to read, never queued as a prompt; approving a refresh is bound to the digest of the reviewed text; pages are purged and redacted with their session; revocation is immediate.
+
+- F076/F077 automation browser: Chrome is driven over --remote-debugging-pipe (no debugging port); the default profile is fresh and deleted on close; named profiles need a person's per-session allowance and are signed into by the person; tabs aer did not open need a person's consent; remote callers cannot drive it; design mode never invents a source mapping.
 
 ## Residual risks (accepted, documented)
 - F103: the key detector is pattern-based and can miss keys an observer then reads in session.read.

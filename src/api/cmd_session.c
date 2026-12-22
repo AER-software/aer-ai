@@ -217,7 +217,8 @@ int cmd_open_session(aa_host *h, const aa_caller *c, const aj *a, char sid[48], 
     aj_set_str(s, "title", sarg(a, "title") ? sarg(a, "title") : sarg(a, "prompt") ? sarg(a, "prompt") : "New session");
     aj_set_str(s, "parent", parent ? parent : "");
     { const char *ar = cmd_acl_root_of(h, parent); if (ar) aj_set_str(s, "acl_root", ar); } /* F103: made under a shared session, shared with it */
-    { const aj *psess = parent && *parent ? obj_get(h, AC_COLL_SESSIONS, parent) : NULL; if (*aj_str(psess, "route", "")) aj_set_str(s, "route", aj_str(psess, "route", "")); } /* F084: a routed session's children keep its posting limits */
+    { const aj *psess = parent && *parent ? obj_get(h, AC_COLL_SESSIONS, parent) : NULL; if (*aj_str(psess, "route", "")) aj_set_str(s, "route", aj_str(psess, "route", "")); }
+    if (c && c->session_id) { const aj *me = obj_get(h, AC_COLL_SESSIONS, c->session_id); if (*aj_str(me, "route", "")) aj_set_str(s, "route", aj_str(me, "route", "")); } /* and whatever an agent of a routed session opens */ /* F084: a routed session's children keep its posting limits */
     aj_set_str(s, "host", sarg(a, "host") ? sarg(a, "host") : "local");
     if (aj_get(a, "lease_s")) { /* F047: a worker placed from another host stops itself unless its lease is renewed */
         int ls = AJ_INT(int, a, "lease_s", 0); if (ls < 30 || ls > 3600) { aj_free(s); FAIL(E_INVALID, "lease_s is 30-3600"); }
@@ -1153,6 +1154,7 @@ CMD(c_session_redact) {
     aj *s2 = aj_clone(s); int m = redact_value(s2, needle); n += m;
     if (m) aa_host_put(h, AC_COLL_SESSIONS, sid, s2); else aj_free(s2);
     n += drop_drafts(h, sid); /* unsent text may hold what is being redacted */
+    n += cmd_pages_redact(h, sid, needle); /* F074: pages and their feedback too */
     { int tn = aa_host_term_redact(h, sid, needle, "[redacted]"); if (tn < 0) FAIL(E_INTERNAL, "could not rewrite the terminal history; nothing there was changed, retry"); n += tn; } /* F037 term log */
     if (n && aa_host_checkpoint(h)) FAIL(E_INTERNAL, "redacted in memory but could not rewrite the store; retry");
     jw_kint(w, "replaced", n);
@@ -1178,6 +1180,7 @@ CMD(c_session_purge) {
     for (size_t i = ds->n; i-- > 0;) if (!strcmp(aj_str(ds->o[i].v, "session", ""), sid)) aa_host_del(h, AC_COLL_DECISIONS, ds->o[i].id);
     aa_host_transcript_drop(h, sid);
     drop_drafts(h, sid);
+    cmd_pages_drop(h, sid); /* F074 */
     aa_host_del(h, AC_COLL_SESSIONS, sid);
     if (aa_host_checkpoint(h)) FAIL(E_INTERNAL, "purged in memory but could not rewrite the store; retry");
     jw_kbool(w, "purged", true);
