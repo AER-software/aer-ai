@@ -121,3 +121,6 @@ MCP clients; event sources (HMAC-signed webhooks); scheduled and routed runs.
   in aer's own status check.
 - **Coordinators (F041).** Only the person who started a coordinator can see or advance it;
   workers run with that person's caller identity; caller-supplied step state is discarded.
+- **Skill catalogs (F088).** Installs are pinned to a full commit id and read with git cat-file
+  from aer's own bare copy; no hooks, checkouts or bundle scripts run. Executable, symlink and
+  submodule entries are refused. Permission growth on update needs an explicit per-permission yes.
