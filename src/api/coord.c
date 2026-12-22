@@ -11,8 +11,8 @@
 static aj *coord_raw(aa_host *h, const char *id) { char k[80]; snprintf(k, sizeof k, "coord:%s", id ? id : ""); return obj_get(h, AC_COLL_SETTINGS, k); }
 static aj *coord_get(aa_host *h, const aa_caller *c, const char *id) {
     aj *r = coord_raw(h, id); if (!r) return NULL;
-    const char *corg = c && c->org ? c->org : "";
-    return strcmp(aj_str(r, "org", ""), corg) ? NULL : r;
+    const char *corg = c && c->org ? c->org : "", *cp = c && c->principal ? c->principal : "";
+    return strcmp(aj_str(r, "org", ""), corg) || strcmp(aj_str(r, "principal", ""), cp) ? NULL : r; /* the person who started it */
 }
 static const aj *step_named(const aj *steps, const char *n) { for (const aj *x = steps->child; x; x = x->next) if (!strcmp(aj_str(x, "name", ""), n)) return x; return NULL; }
 
@@ -80,7 +80,11 @@ static bool advance(aa_host *h, const aa_caller *c, aj *rec) {
             if (!sarg(st, "agent") && sarg(rec, "agent")) aj_set_str(oa, "agent", aj_str(rec, "agent", ""));
             char sid[48]; aa_buf e2 = {0};
             int r = cmd_open_session(h, c, oa, sid, &e2); aj_free(oa);
-            if (r) set_step(st, "failed", aa_buf_cstr(&e2)); else { aj_set_str(st, "session", sid); set_step(st, "running", NULL); }
+            if (r) set_step(st, "failed", aa_buf_cstr(&e2));
+            else {
+                aj_set_str(st, "session", sid); set_step(st, "running", NULL);
+                aj *ws = obj_copy(h, AC_COLL_SESSIONS, sid); if (ws) { aj_set_str(ws, "coordinator", aj_str(rec, "id", "")); aa_host_put(h, AC_COLL_SESSIONS, sid, ws); }
+            }
             aa_buf_free(&e2); changed = true;
         }
         if (!again) break;
@@ -137,12 +141,18 @@ CMD(c_coord_start) {
             if (strcmp(role, "implement") && strcmp(role, "test") && strcmp(role, "review") && strcmp(role, "other")) { aj_free(steps); FAIL(E_INVALID, "role is implement, test, review or other"); }
             for (const aj *d = aj_get(x, "after") ? aj_get(x, "after")->child : NULL; d; d = d->next)
                 if (!d->s || !step_named(steps, d->s)) { aj_free(steps); FAIL(E_INVALID, "step %s waits on %s, which is not an earlier step", n, d->s ? d->s : "?"); }
-            aj *st = aj_clone(x); aj_set_str(st, "role", role); if (!aj_get(st, "after")) aj_set(st, "after", aj_new(AJ_ARR)); aj_push(steps, st);
+            /* only these fields come from the caller; session, result and evidence are the coordinator's own */
+            aj *st = aj_new(AJ_OBJ); aj_set_str(st, "name", n); aj_set_str(st, "role", role); aj_set_str(st, "prompt", aj_str(x, "prompt", ""));
+            static const char *const PASS[] = { "agent", "model_id", "mode", "fixture_scenario", NULL };
+            for (int i = 0; PASS[i]; i++) if (sarg(x, PASS[i])) aj_set_str(st, PASS[i], aj_str(x, PASS[i], ""));
+            if (aj_get(x, "fixture_args") && aj_get(x, "fixture_args")->t == AJ_ARR) aj_set(st, "fixture_args", aj_clone(aj_get(x, "fixture_args")));
+            aj_set(st, "after", aj_get(x, "after") && aj_get(x, "after")->t == AJ_ARR ? aj_clone(aj_get(x, "after")) : aj_new(AJ_ARR));
+            aj_push(steps, st);
         }
     }
     for (aj *st = steps->child; st; st = st->next) aj_set_str(st, "state", "pending");
     char id[48]; aa_host_new_id(h, "co", id);
-    aj *rec = aj_new(AJ_OBJ); aj_set_str(rec, "goal", goal); aj_set_str(rec, "cwd", cwd); aj_set_str(rec, "org", c && c->org ? c->org : "");
+    aj *rec = aj_new(AJ_OBJ); aj_set_str(rec, "id", id); aj_set_str(rec, "goal", goal); aj_set_str(rec, "cwd", cwd); aj_set_str(rec, "org", c && c->org ? c->org : ""); aj_set_str(rec, "principal", c && c->principal ? c->principal : "");
     if (sarg(a, "agent")) aj_set_str(rec, "agent", sarg(a, "agent"));
     aj_set_str(rec, "state", "running"); aj_set(rec, "steps", steps);
     advance(h, c, rec);
@@ -157,6 +167,7 @@ CMD(c_coord_start) {
 CMD(c_coord_status) {
     const char *id = sarg(a, "coordinator_id"); aj *r0 = coord_get(h, c, id);
     if (!r0) FAIL(E_NOT_FOUND, "no coordinator %s", id ? id : "");
+    if (c && c->session_id) FAIL(E_DENIED, "a person drives a coordinator (it starts workers)");
     aj *rec = aj_clone(r0);
     bool fin_before = aj_get(rec, "summary") != NULL;
     if (!fin_before) {
@@ -164,7 +175,8 @@ CMD(c_coord_status) {
         if (ch || aj_get(rec, "summary")) { char k[80]; snprintf(k, sizeof k, "coord:%s", id); aa_host_put(h, AC_COLL_SETTINGS, k, aj_clone(rec)); }
         if (!fin_before && aj_get(rec, "summary")) { /* posted once, on the first worker's session */
             const aj *st0 = aj_get(rec, "steps")->child; const char *sid = st0 ? aj_str(st0, "session", "") : "";
-            if (*sid) { aj *ev = aj_new(AJ_OBJ); aj_set_str(ev, "k", "status"); char t[200]; snprintf(t, sizeof t, "Coordinator %s finished: %s", id, aj_str(rec, "state", "")); aj_set_str(ev, "t", t); aa_host_event(h, sid, ev); }
+            aj *ws = *sid ? obj_get(h, AC_COLL_SESSIONS, sid) : NULL;
+            if (ws && cmd_visible(h, c, ws) && !strcmp(aj_str(ws, "coordinator", ""), id)) { aj *ev = aj_new(AJ_OBJ); aj_set_str(ev, "k", "status"); char t[200]; snprintf(t, sizeof t, "Coordinator %s finished: %s", id, aj_str(rec, "state", "")); aj_set_str(ev, "t", t); aa_host_event(h, sid, ev); }
         }
     }
     jw_kstr(w, "coordinator_id", id); jw_kstr(w, "goal", aj_str(rec, "goal", "")); jw_kstr(w, "state", aj_str(rec, "state", ""));

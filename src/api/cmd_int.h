@@ -47,6 +47,8 @@ static inline bool local_person(const aa_caller *c) { return c && !c->session_id
 int cmd_provider_env(aa_host *h, const char *agent, const char *id, aa_strv *env, char *ep, size_t epn, aa_buf *err);
 int cmd_provider_check(aa_host *h, const char *agent, const char *id, char *ep, size_t n, aa_buf *err);
 CMD(c_review_comment); CMD(c_review_list); CMD(c_review_send); CMD(c_review_discard);
+CMD(c_hosts_discover); CMD(c_hosts_add); CMD(c_hosts_verify); CMD(c_hosts_trust); CMD(c_hosts_details); CMD(c_hosts_forget);
+int cmd_host_ssh_argv(aa_host *h, const char *id, aa_strv *v, aa_buf *err);
 CMD(c_coord_start); CMD(c_coord_status);
 CMD(c_session_steps); CMD(c_session_step);
 CMD(c_bots_save); CMD(c_bots_list); CMD(c_bots_memory_propose); CMD(c_bots_memory_apply); CMD(c_bots_run); CMD(c_bots_export); CMD(c_bots_import); CMD(c_sources_disconnect);

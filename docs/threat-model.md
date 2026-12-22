@@ -115,3 +115,9 @@ MCP clients; event sources (HMAC-signed webhooks); scheduled and routed runs.
   person's environment (aer stores the variable's name); base URLs must be https or localhost
   with no userinfo; a provider's variables replace inherited ones so a stray ANTHROPIC_BASE_URL
   cannot redirect data; every session records its endpoint.
+- **Hosts (F092).** Discovery reads only the local ssh config or local tailscale client, on request.
+  Host keys are pinned by a person from fingerprints shown on first verify; ssh is run only with
+  aer's known_hosts and StrictHostKeyChecking=yes, so a changed key fails in ssh itself as well as
+  in aer's own status check.
+- **Coordinators (F041).** Only the person who started a coordinator can see or advance it;
+  workers run with that person's caller identity; caller-supplied step state is discarded.

@@ -16,6 +16,7 @@
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
+int cmd_host_ssh_argv(aa_host *h, const char *id, aa_strv *v, aa_buf *err); /* api/hosts.c */
 
 static aa_host *H;
 static aa_caller CLI = { "cli", "cli", NULL, "local-user", "" };
@@ -517,6 +518,51 @@ int main(void) {
         r = call(&CLI, "settings.revert", "{\"layer\":\"user\",\"key\":\"discovery.external\"}"); aj_free(r);
         unsetenv("CLAUDE_CONFIG_DIR"); unsetenv("CODEX_HOME");
     }
+    if (system("command -v ssh-keygen >/dev/null 2>&1") != 0) fprintf(stderr, "  F092 skipped: OpenSSH (ssh-keygen) is not installed\n");
+    else { /* F092 hosts: ssh aliases and tailscale only when asked; first verify shows the fingerprint; a changed key blocks */
+        char hd[700], c2[3000], qq[1600], HID[48];
+        snprintf(hd, sizeof hd, "%s/h92", root);
+        snprintf(c2, sizeof c2, "mkdir -p '%s/inc' && cd '%s' && ssh-keygen -q -t ed25519 -N '' -f k1 && ssh-keygen -q -t ed25519 -N '' -f k2 && "
+            "printf 'Host *\\n  User nobody\\nHost box build\\n  HostName 10.0.0.5\\n  User dev\\n  Port 2222\\nHost jumpy\\n  ProxyJump box\\nHost bad-*\\nMatch host x\\n  User m\\nInclude inc/more\\n' > config && "
+            "printf 'Host extra\\n  HostName extra.example\\n' > inc/more && "
+            "{ printf 'box '; cut -d' ' -f1,2 k1.pub; } > served && printf '#!/bin/sh\\ncat %s/served\\n' > keyscan && chmod +x keyscan && "
+            "printf '%%s' '{\"Peer\":{\"n1\":{\"HostName\":\"pi\",\"DNSName\":\"pi.tail1.ts.net.\",\"TailscaleIPs\":[\"100.64.0.2\"],\"Online\":true,\"OS\":\"linux\"},\"n2\":{\"HostName\":\"evil\",\"DNSName\":\"-oProxyCommand=x\",\"TailscaleIPs\":[\"-x\"]}}}' > ts.json && printf '#!/bin/sh\\ncat %s/ts.json\\n' > ts && chmod +x ts", hd, hd, hd, hd); CHECK(system(c2) == 0);
+        snprintf(qq, sizeof qq, "{\"source\":\"ssh\",\"config_path\":\"%s/config\"}", hd);
+        { aa_caller mob = { "mobile", "phone", NULL, "local-user", "" }; aj *r = call(&mob, "hosts.discover", qq); CHECK_STR(errcode(r), "permission_denied"); aj_free(r); }
+        aj *r = call(&CLI, "hosts.discover", qq); CHECK(ok(r));
+        { aa_buf b = {0}; for (const aj *x = aj_get(r, "candidates")->child; x; x = x->next) aa_buf_printf(&b, "%s@%s:%s:%d|", aj_str(x, "alias", ""), aj_str(x, "address", ""), aj_str(x, "user", ""), (int)aj_num(x, "port", 0));
+          CHECK_STR(aa_buf_cstr(&b), "box@10.0.0.5:dev:2222|build@10.0.0.5:dev:2222|jumpy@jumpy::22|extra@extra.example::22|"); aa_buf_free(&b); }
+        CHECK(!strcmp(aj_str(aj_at(aj_get(r, "candidates"), 2), "proxy_jump", ""), "box")); aj_free(r);
+        r = call(&CLI, "hosts.list", "{}"); CHECK(ok(r) && aj_get(r, "hosts")->len == 1); aj_free(r); /* discovering saved nothing */
+        snprintf(c2, sizeof c2, "%s/ts", hd); setenv("AER_AI_TAILSCALE", c2, 1);
+        r = call(&CLI, "hosts.discover", "{\"source\":\"tailscale\"}"); CHECK(ok(r) && aj_get(r, "candidates")->len == 1 && !strcmp(aj_str(aj_at(aj_get(r, "candidates"), 0), "address", ""), "pi.tail1.ts.net") && aj_bool(aj_at(aj_get(r, "candidates"), 0), "online", false)); aj_free(r);
+        unsetenv("AER_AI_TAILSCALE");
+        r = call(&CLI, "hosts.add", "{\"name\":\"x\",\"address\":\"-oProxyCommand=sh\"}"); CHECK_STR(errcode(r), "invalid_argument"); aj_free(r);
+        r = call(&CLI, "hosts.add", "{\"name\":\"box\",\"address\":\"10.0.0.5\",\"user\":\"dev\",\"port\":2222,\"source\":\"ssh\"}"); CHECK(ok(r)); snprintf(HID, sizeof HID, "%s", aj_str(r, "host_id", "")); aj_free(r);
+        snprintf(qq, sizeof qq, "{\"host_id\":\"%s\"}", HID);
+        r = call(&CLI, "hosts.details", qq); CHECK_STR(errcode(r), "conflict"); aj_free(r); /* not trusted yet: no connection */
+        snprintf(c2, sizeof c2, "%s/keyscan", hd); setenv("AER_AI_SSH_KEYSCAN", c2, 1);
+        r = call(&CLI, "hosts.verify", qq); CHECK(ok(r) && aj_bool(r, "first_connect", false) && aj_get(r, "fingerprints")->len == 1);
+        char FP[128]; snprintf(FP, sizeof FP, "%s", aj_get(r, "fingerprints") ? aj_at(aj_get(r, "fingerprints"), 0)->s : ""); aj_free(r);
+        { char ex[128] = "", cmd2[900]; snprintf(cmd2, sizeof cmd2, "ssh-keygen -l -E sha256 -f '%s/k1.pub' | cut -d' ' -f2", hd); FILE *pf = popen(cmd2, "r"); if (pf) { if (fgets(ex, sizeof ex, pf)) ex[strcspn(ex, "\n")] = 0; pclose(pf); } CHECK_STR(FP, ex); }
+        snprintf(qq, sizeof qq, "{\"host_id\":\"%s\",\"fingerprint\":\"SHA256:notit\"}", HID); r = call(&CLI, "hosts.trust", qq); CHECK_STR(errcode(r), "invalid_argument"); aj_free(r);
+        snprintf(qq, sizeof qq, "{\"host_id\":\"%s\",\"fingerprint\":\"%s\"}", HID, FP); r = call(&CLI, "hosts.trust", qq); CHECK(ok(r)); aj_free(r);
+        { char kp[800]; snprintf(kp, sizeof kp, "%s/ssh_known_hosts", aa_host_dir(H)); FILE *kf = fopen(kp, "r"); char kl[600] = ""; if (kf) { if (!fgets(kl, sizeof kl, kf)) kl[0] = 0; fclose(kf); } CHECK(!strncmp(kl, "[10.0.0.5]:2222 ssh-ed25519 ", 28)); }
+        { aa_strv sv = {0}; aa_buf eb = {0}; CHECK(cmd_host_ssh_argv(H, HID, &sv, &eb) == 0);
+          aa_buf j = {0}; for (size_t i = 0; i < sv.n; i++) aa_buf_printf(&j, "%s ", sv.v[i]);
+          CHECK(strstr(aa_buf_cstr(&j), "StrictHostKeyChecking=yes") && strstr(aa_buf_cstr(&j), "BatchMode=yes") && strstr(aa_buf_cstr(&j), "-l dev -- 10.0.0.5 ")); aa_buf_free(&j); aa_strv_free(&sv); aa_buf_free(&eb); }
+        /* the host now presents another key */
+        snprintf(c2, sizeof c2, "cd '%s' && { printf 'box '; cut -d' ' -f1,2 k2.pub; } > served", hd); CHECK(system(c2) == 0);
+        snprintf(qq, sizeof qq, "{\"host_id\":\"%s\"}", HID);
+        r = call(&CLI, "hosts.verify", qq); CHECK(ok(r) && !strcmp(aj_str(r, "status", ""), "key_changed") && aj_bool(r, "blocked", false) && !strcmp(aj_str(r, "pinned", ""), FP)); char FP2[128]; snprintf(FP2, sizeof FP2, "%s", aj_get(r, "presented") ? aj_at(aj_get(r, "presented"), 0)->s : ""); aj_free(r);
+        r = call(&CLI, "hosts.details", qq); CHECK_STR(errcode(r), "conflict"); CHECK(strstr(aj_str(aj_get(r, "error"), "message", ""), "host key changed")); aj_free(r);
+        { char kp[800]; snprintf(kp, sizeof kp, "%s/ssh_known_hosts", aa_host_dir(H)); struct stat kst; CHECK(stat(kp, &kst) == 0 && kst.st_size == 0); } /* a changed host leaves aer's known_hosts */
+        snprintf(qq, sizeof qq, "{\"host_id\":\"%s\",\"fingerprint\":\"%s\"}", HID, FP2); r = call(&CLI, "hosts.trust", qq); CHECK_STR(errcode(r), "conflict"); aj_free(r);
+        snprintf(qq, sizeof qq, "{\"host_id\":\"%s\",\"fingerprint\":\"%s\",\"replace\":true}", HID, FP2); r = call(&CLI, "hosts.trust", qq); CHECK(ok(r)); aj_free(r);
+        snprintf(qq, sizeof qq, "{\"host_id\":\"%s\"}", HID); r = call(&CLI, "hosts.forget", qq); CHECK(ok(r)); aj_free(r);
+        r = call(&CLI, "hosts.details", qq); CHECK_STR(errcode(r), "not_found"); aj_free(r);
+        unsetenv("AER_AI_SSH_KEYSCAN");
+    }
     { /* F041 coordinator: implement, test, review with evidence; escalations; an untested result is rejected */
         char cd[700], c2[900], qq[3000];
         snprintf(cd, sizeof cd, "%s/co41", root);
@@ -555,6 +601,13 @@ int main(void) {
             aj_free(r);
         }
         r = call(&CLI, "coord.start", "{\"goal\":\"x\",\"cwd\":\"/tmp\",\"steps\":[{\"name\":\"a\",\"prompt\":\"p\",\"after\":[\"b\"]}]}"); CHECK_STR(errcode(r), "invalid_argument"); aj_free(r);
+        { /* agents cannot drive it; caller-set session/result fields are ignored */
+          aa_caller ag = { "agent", "agent", "s_any", "local-user", "" }; snprintf(qq, sizeof qq, "{\"coordinator_id\":\"%s\"}", C2); r = call(&ag, "coord.status", qq); CHECK_STR(errcode(r), "permission_denied"); aj_free(r);
+          snprintf(qq, sizeof qq, "{\"goal\":\"g\",\"cwd\":\"%s\",\"agent\":\"fixture\",\"steps\":[{\"name\":\"w\",\"prompt\":\"p\",\"after\":[\"x\"]},{\"name\":\"x\",\"prompt\":\"p\"}]}", cd);
+          r = call(&CLI, "coord.start", qq); CHECK_STR(errcode(r), "invalid_argument"); aj_free(r);
+          snprintf(qq, sizeof qq, "{\"goal\":\"g\",\"cwd\":\"%s\",\"agent\":\"fixture\",\"steps\":[{\"name\":\"a\",\"prompt\":\"p\"},{\"name\":\"b\",\"prompt\":\"p\",\"after\":[\"a\"],\"state\":\"running\",\"session\":\"s_victim\",\"result\":\"forged\"}]}", cd);
+          r = call(&CLI, "coord.start", qq); CHECK(ok(r)); const aj *b2 = aj_at(aj_get(r, "steps"), 1);
+          CHECK(!strcmp(aj_str(b2, "state", ""), "pending") && !*aj_str(b2, "session", "") && !*aj_str(b2, "result", "")); aj_free(r); }
         { aa_caller other = { "cli", "cli", NULL, "someone-else", "other-org" }; snprintf(qq, sizeof qq, "{\"coordinator_id\":\"%s\"}", C1); r = call(&other, "coord.status", qq); CHECK_STR(errcode(r), "not_found"); aj_free(r); }
     }
     { /* F061 review comments: drafts re-anchor only when unambiguous, outdated otherwise; sent to the agent, never a forge */
