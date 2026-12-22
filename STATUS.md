@@ -1,14 +1,14 @@
 # STATUS
 
-Revision: 103f663 · Platform: Apple M2 Pro, macOS 26.6.2, Apple clang 21 + gcc-14, Xcode iOS 26.5 SDK
+Revision: 33961fe · Platform: Apple M2 Pro, macOS 26.6.2, Apple clang 21 + gcc-14, Xcode iOS 26.5 SDK
 
 ## Next command
 ```
 make sanitize && make verify && packaging/ios/build.sh
 ```
-Linux: `colima start` then build in the `aer-linux` image (see docs/architecture.md).
+Linux: `colima start` then build in the `aer-linux` image with openssh-client installed (F092 test; see docs/architecture.md).
 Then, in order: measure the remote model on a real Tailscale link (docs/models/remote-protocol.md) → models for other subsystems → pending features in
-docs/parity.csv (36 pending, 66 partial, 3 blocked, 0 fully verified) → Android (blocked: NDK not installed;
+docs/parity.csv (30 pending, 72 partial, 3 blocked, 0 fully verified) → Android (blocked: NDK not installed;
 installing needs the user's approval).
 
 ## Done (verified on this machine)
@@ -41,6 +41,11 @@ installing needs the user's approval).
   diffs; commits never atomic) · F101 note block versions kept and resolved (keep_host/local/merge) ·
   F037 bounded terminal memory + persisted, searchable, redactable term log (1M lines < 6 MB) ·
   F087 bots (no secrets, memory proposals, export/import, revoked connectors left out).
+  Since 103f663: F025 attachments (fd-checked containment, no truncation, dry-run preview) · F022 step
+  pager with failing-step jump and related patch · F033 provider gateways (keys by variable name,
+  endpoint per session, inherited provider vars replaced) · F061 review drafts with unambiguous
+  re-anchoring, sent only to the agent · F041 coordinator with evidence-based acceptance and one
+  final summary · F092 host picker with pinned host keys (changed key blocks).
 - Portable C UI core (src/ui): sessions, transcript, approvals (exact argv, sanitized, never silently
   cut, id+revision bound, keyboard grace), questions, new session, compact phone layout, pairing screen
 - macOS app in C (src/platform/apple/app_mac.c): AppKit via objc runtime; runs; headless PNG snapshots
