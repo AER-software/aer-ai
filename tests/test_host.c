@@ -441,7 +441,21 @@ int main(void) {
         CHECK(system(cmd) == 0);
         snprintf(q, sizeof q, "{\"session_id\":\"%s\",\"from\":\"ign\"}", g);
         r = call(&CLI, "git.merge", q); CHECK_STR(errcode(r), "conflict"); CHECK(strstr(aj_str(aj_get(r, "error"), "message", ""), "loc.env") != NULL); aj_free(r);
+        { /* the same from a session in a subfolder: paths count from the top of the checkout */
+            char g2[48]; snprintf(cmd, sizeof cmd, "mkdir -p '%s/sub' && touch '%s/sub/.keep'", rp, rp); CHECK(system(cmd) == 0);
+            snprintf(q, sizeof q, "{\"cwd\":\"%s/sub\",\"agent\":\"fixture\",\"prompt\":\"x\",\"fixture_scenario\":\"echo\",\"worktree\":false}", rp);
+            open_sess(q, g2); CHECK(pump_until(g2, "succeeded"));
+            snprintf(cmd, sizeof cmd, "rm -rf '%s/sub/.keep'", rp); CHECK(system(cmd) == 0);
+            snprintf(q, sizeof q, "{\"session_id\":\"%s\",\"from\":\"ign\"}", g2);
+            r = call(&CLI, "git.merge", q); CHECK_STR(errcode(r), "conflict"); CHECK(strstr(aj_str(aj_get(r, "error"), "message", ""), "loc.env") != NULL); aj_free(r);
+        }
         snprintf(cmd, sizeof cmd, "cd '%s' && test \"$(cat loc.env)\" = MINE && rm loc.env", rp); CHECK(system(cmd) == 0);
+        /* a rebase replays commits one by one: a path one of them adds (and a later one deletes) counts too */
+        snprintf(cmd, sizeof cmd, "cd '%s' && echo t > rep.env && git add rep.env && git commit -qm addrep && git rm -q rep.env && git commit -qm delrep && echo rep.env >> .git/info/exclude && echo MINE > rep.env", rp);
+        CHECK(system(cmd) == 0);
+        snprintf(q, sizeof q, "{\"session_id\":\"%s\",\"from\":\"main\",\"rebase\":true}", g);
+        r = call(&CLI, "git.merge", q); CHECK_STR(errcode(r), "conflict"); CHECK(strstr(aj_str(aj_get(r, "error"), "message", ""), "rep.env") != NULL); aj_free(r);
+        snprintf(cmd, sizeof cmd, "cd '%s' && test \"$(cat rep.env)\" = MINE && rm rep.env", rp); CHECK(system(cmd) == 0);
         /* an edited resolution must be the file itself, not a link to somewhere else */
         snprintf(cmd, sizeof cmd, "cd '%s' && git switch -qc c3 && printf 'a\\nC3\\n' > m.txt && git commit -qam c3 && git switch -q other && printf 'a\\nD3\\n' > m.txt && git commit -qam d3", rp);
         CHECK(system(cmd) == 0);

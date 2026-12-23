@@ -393,6 +393,18 @@ int main(void) {
         CHECK(aa_ui_shortcut(u, "k", AA_MOD_CMD)); aa_ui_text(u, "pal-marker-42"); draw(u, 1100, 720);
         { bool row = false; for (int i = 0; i < nR; i++) if (strstr(R[i].s, "pal-marker-42") && strstr(R[i].s, "Terminal line")) row = true; CHECK(row); } /* the output line, labelled with its line number */
         aa_ui_key(u, AA_KEY_ESCAPE, 0); draw(u, 1100, 720);
+        /* F035/F037 the terminal pane shows the screen; Cmd+F finds on it and in the saved history */
+        aa_ui_refresh(u); draw(u, 1100, 720);
+        CHECK(click(u, "Terminal")); draw(u, 1100, 720);
+        { bool on = false; for (int i = 0; i < nR; i++) if (strstr(R[i].s, "pal-marker-42")) on = true; /* the output row (the typed line reads $((6*7))) */
+          if (!on) for (int i = 0; i < nR; i++) if (R[i].x > 280 && R[i].y > 120) fprintf(stderr, "PANE %s\n", R[i].s);
+          CHECK(on); }
+        CHECK(aa_ui_shortcut(u, "f", AA_MOD_CMD)); aa_ui_text(u, "marker-42"); draw(u, 1100, 720);
+        CHECK(find("Find: marker-42") != NULL && find("1 on screen") != NULL);
+        aa_ui_key(u, AA_KEY_ENTER, 0); draw(u, 1100, 720);
+        { bool hist = false, cnt = false; for (int i = 0; i < nR; i++) { if (!strncmp(R[i].s, "line ", 5) && strstr(R[i].s, "pal-marker-42")) hist = true; if (strstr(R[i].s, "1 on screen · 1 in history")) cnt = true; } CHECK(hist && cnt); }
+        aa_ui_key(u, AA_KEY_ESCAPE, 0); draw(u, 1100, 720); CHECK(find("Find: ") == NULL);
+        CHECK(click(u, "Chat")); draw(u, 1100, 720);
         snprintf(q, sizeof q, "{\"session_id\":\"%s\"}", tid); CHECK(aer_ai_call(cl, "session.stop", q, 10, &o) == AER_AI_OK); aer_ai_free(o); o = NULL;
     }
     { /* an Allow on an Inbox card counts only once that card was drawn unchanged for 600 ms */

@@ -376,12 +376,29 @@ static void write_conflicts(aa_jw *w, const char *cwd) {
     jw_end_arr(w); aa_buf_free(&o);
 }
 /* paths that `target` has and HEAD lacks, present on disk (ignored files, e.g. .env): checking target out would overwrite them silently */
-static int ignored_clash(const char *root, const char *target, aa_buf *hit) {
+/* git prints paths from the top of the checkout; the session folder can be below it */
+static bool top_of(const char *cwd, char *out, size_t n) { const char *a[] = { "rev-parse", "--show-toplevel", NULL }; return git_line(cwd, a, out, n); }
+/* replay: a rebase also writes, one by one, the paths its replayed commits (target..HEAD) add, even ones deleted again later */
+static int ignored_clash(const char *cwd, const char *target, bool replay, aa_buf *hit) {
+    char root[PATH_MAX]; if (!top_of(cwd, root, sizeof root)) return -1;
     aa_buf o = {0}; const char *df[] = { "diff", "--name-only", "--no-renames", "-z", "--diff-filter=AT", "HEAD", target, "--", NULL };
     if (aa_git(root, df, &o, 60000)) { aa_buf_free(&o); return -1; }
+    size_t first = o.n;
+    if (replay) {
+        char range[300]; snprintf(range, sizeof range, "%s..HEAD", target);
+        aa_buf l = {0}; const char *lg[] = { "log", "--no-renames", "--diff-filter=AT", "--name-only", "-z", "--format=", "--end-of-options", range, "--", NULL };
+        if (aa_git(root, lg, &l, 60000)) { aa_buf_free(&o); aa_buf_free(&l); return -1; }
+        aa_buf_put(&o, l.p ? l.p : "", l.n); aa_buf_free(&l);
+    }
     int nh = 0;
     for (size_t i = 0; i < o.n; ) {
-        const char *p = o.p + i; size_t L = strnlen(p, o.n - i); i += L + 1;
+        const char *p = o.p + i; size_t L = strnlen(p, o.n - i); bool from_log = i >= first; i += L + 1;
+        if (!L) continue;
+        if (from_log) { /* a path HEAD tracks is git's own file, not an ignored one */
+            char ps[PATH_MAX + 16]; snprintf(ps, sizeof ps, ":(literal)%.*s", (int)L, p);
+            const char *lf[] = { "ls-files", "--error-unmatch", "--", ps, NULL }; aa_buf t = {0}; int tr = aa_git(root, lf, &t, 20000); aa_buf_free(&t);
+            if (!tr) continue;
+        }
         char full[PATH_MAX]; struct stat st; bool clash = false;
         for (size_t k = 1; k <= L && !clash; k++) if (k == L || p[k] == '/') { /* the path itself, or a parent that is not a folder */
             snprintf(full, sizeof full, "%s/%.*s", root, (int)k, p);
@@ -412,7 +429,7 @@ CMD(c_git_merge) {
     { char oid[80]; char spec[260]; snprintf(spec, sizeof spec, "%s^{commit}", from); const char *va[] = { "rev-parse", "--verify", "-q", "--end-of-options", spec, NULL };
       if (!git_line(cwd, va, oid, sizeof oid)) FAIL(E_NOT_FOUND, "no such branch or ref"); }
     if (dirty_count(cwd) > 0) FAIL(E_CONFLICT, "the checkout has uncommitted changes: commit or stash them first");
-    { aa_buf hit = {0}; int nh = ignored_clash(cwd, from, &hit);
+    { aa_buf hit = {0}; int nh = ignored_clash(cwd, from, rebase, &hit);
       if (nh) { char m[600]; snprintf(m, sizeof m, "%s", nh < 0 ? "" : aa_buf_cstr(&hit)); aa_buf_free(&hit);
           if (nh < 0) FAIL(E_UNAVAILABLE, "git diff failed; nothing was merged");
           FAIL(E_CONFLICT, "%s adds %d path%s that exist here as ignored files (%s); merging would overwrite them. Move them aside first", from, nh, nh == 1 ? "" : "s", m); }
@@ -429,8 +446,10 @@ CMD(c_git_merge) {
 }
 CMD(c_git_resolve) {
     int rc = 0; aj *s = gsess(h, c, a, true, err, &rc); if (!s) return rc;
-    const char *path = sarg(a, "path"), *take = sarg(a, "take"), *cwd = aj_str(s, "cwd", ".");
+    const char *path = sarg(a, "path"), *take = sarg(a, "take");
     if (!path_ok(path)) FAIL(E_INVALID, "bad path");
+    char top[PATH_MAX]; if (!top_of(aj_str(s, "cwd", "."), top, sizeof top)) FAIL(E_UNAVAILABLE, "not a git checkout");
+    const char *cwd = top; /* conflict paths are relative to the top of the checkout */
     if (!op_in_progress(cwd)) FAIL(E_CONFLICT, "no merge or rebase is in progress");
     char ps[1100]; snprintf(ps, sizeof ps, ":(literal)%s", path);
     aa_buf o = {0}; const char *ua[] = { "diff", "--name-only", "--diff-filter=U", "-z", NULL };
@@ -637,7 +656,7 @@ CMD(c_root_lease) {
         if (r || !git_line(root, sv, stash, sizeof stash) || dirty_count(root) != 0) FAIL(E_UNAVAILABLE, "could not stash the root's changes safely; nothing was switched");
     }
     { /* the root is clean now, so a file at a path the target adds is ignored (e.g. .env): git would overwrite it silently */
-        aa_buf hit = {0}; int nh = ignored_clash(root, target, &hit);
+        aa_buf hit = {0}; int nh = ignored_clash(root, target, false, &hit);
         if (nh < 0) { aa_buf_free(&hit); if (*stash) { const char *ap[] = { "stash", "pop", "--index", NULL }; aa_buf o2 = {0}; aa_git(root, ap, &o2, 60000); aa_buf_free(&o2); } FAIL(E_UNAVAILABLE, "git diff failed; nothing was switched"); }
         if (nh) {
             if (*stash) { const char *ap[] = { "stash", "pop", "--index", NULL }; aa_buf o2 = {0}; aa_git(root, ap, &o2, 60000); aa_buf_free(&o2); }

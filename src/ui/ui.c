@@ -28,7 +28,7 @@ static double lum(aa_rgba c) { return 0.2126 * lin(c.r) + 0.7152 * lin(c.g) + 0.
 double aa_contrast(aa_rgba a, aa_rgba b) { double x = lum(a), y = lum(b); if (x < y) { double t = x; x = y; y = t; } return (x + 0.05) / (y + 0.05); }
 
 /* ---------- model ---------- */
-typedef struct { char id[48], title[128], agent[32], state[24], cwd[512], branch[96], mode[8]; bool needs; } sess_t;
+typedef struct { char id[48], title[128], agent[32], state[24], cwd[512], branch[96], mode[8], kind[16]; bool needs; } sess_t;
 typedef struct {
     char id[48], session[48], kind[16], op[1024], detail[4096], cwd[1024], host[64], by[64], title[128], text[2048];
     char choices[6][64]; int nchoices, rev; bool destructive, cut; int64_t expires, seen_ms;
@@ -38,7 +38,7 @@ typedef struct {
 typedef struct { char key[48], value[96], source[16], choices[160], desc[200]; bool locked, user_ok, boolean; } set_t; /* one setting as the settings view shows it */
 
 enum { V_WORK, V_INBOX, V_NEW, V_PAIR, V_CANVAS, V_SETTINGS };
-enum { H_WM = 100, H_TAB = 1, H_SESSION, H_ALLOW, H_DENY, H_CHOICE, H_NEW, H_SEND, H_PROJECT, H_AGENT, H_MODE, H_BACK, H_STOP, H_INPUT, H_CHANGES, H_FSTAGE, H_FUNSTAGE, H_REVIEW, H_COMMIT, H_PALBG, H_PALBOX, H_PALROW, H_TILE, H_PANE, H_BULK, H_FOPEN, H_HSTAGE, H_MODEL, H_EFFORT, H_MENTION, H_STEPS, H_STPAGE, H_STFAIL, H_STEP, H_HUNSTAGE, H_HDISCARD, H_GROUP, H_SETCHOICE, H_SETRESET, H_SETEDIT, H_HTOGGLE, H_GHEAD, H_RESOLVE, H_GCONT, H_OPENEXT };
+enum { H_WM = 100, H_TAB = 1, H_SESSION, H_ALLOW, H_DENY, H_CHOICE, H_NEW, H_SEND, H_PROJECT, H_AGENT, H_MODE, H_BACK, H_STOP, H_INPUT, H_CHANGES, H_FSTAGE, H_FUNSTAGE, H_REVIEW, H_COMMIT, H_PALBG, H_PALBOX, H_PALROW, H_TILE, H_PANE, H_BULK, H_FOPEN, H_HSTAGE, H_MODEL, H_EFFORT, H_MENTION, H_STEPS, H_STPAGE, H_STFAIL, H_STEP, H_HUNSTAGE, H_HDISCARD, H_GROUP, H_SETCHOICE, H_SETRESET, H_SETEDIT, H_HTOGGLE, H_GHEAD, H_RESOLVE, H_GCONT, H_OPENEXT, H_TERM };
 typedef struct { double x, y, w, h; int kind, idx; char ref[96]; int rev; } hit_t; /* ref/rev: the object drawn */
 
 #define MAXS 512
@@ -79,6 +79,8 @@ struct aa_ui {
     char mids[64][48]; int nm; int pmods; int drag_from, drag_to; double down_y, drag_y; bool dragging;
     /* F060 one file's unstaged hunks, open in the Changes panel */
     /* F022 steps: one page of the latest turn's steps, failing ones listed, one step opened */
+    /* F035/F037 the terminal pane (the screen as the host keeps it) and its find bar (screen highlights, saved history matches) */
+    bool term_on, find_on; int tmrows, tm_cx, tm_cy; char tm[48][256]; char fq[128]; int nfm; long long fm_total; struct { long long line; char text[200]; } fm[6];
     bool steps_on; int st_page, st_pages, st_total, nst, nsf, st_open; int sf[8];
     struct { int index; bool ok; char op[24], detail[160]; long tp, tf; } st[15]; char st_final[200], *st_out;
     /* F014 settings view: the effective value of each setting and where it came from; edits go to the user layer */
@@ -172,6 +174,8 @@ static void sync_draft(aa_ui *u) {
 }
 static void hunks_clear(aa_ui *u);
 static bool hunk_armed(const aa_ui *u, int k);
+static void term_load(aa_ui *u);
+static void term_panel(aa_ui *u, aa_canvas *cv, double x, double y, double w, double h);
 static void hunks_load(aa_ui *u);
 void aa_ui_refresh(aa_ui *u) {
     u->stale = true;
@@ -192,7 +196,7 @@ void aa_ui_refresh(aa_ui *u) {
             sess_t *x = &u->ss[u->nss++];
             cpy(x->id, sizeof x->id, aj_str(s, "id", "")); cpy(x->title, sizeof x->title, aj_str(s, "title", "")); cpy(x->agent, sizeof x->agent, aj_str(s, "agent", ""));
             cpy(x->state, sizeof x->state, aj_str(s, "state", "")); cpy(x->cwd, sizeof x->cwd, aj_str(s, "cwd", "")); cpy(x->branch, sizeof x->branch, aj_str(s, "branch", ""));
-            cpy(x->mode, sizeof x->mode, aj_str(s, "mode", "")); x->needs = aj_bool(s, "needs_you", false);
+            cpy(x->mode, sizeof x->mode, aj_str(s, "mode", "")); x->needs = aj_bool(s, "needs_you", false); cpy(x->kind, sizeof x->kind, aj_str(s, "kind", ""));
         }
         aj_free(v);
         if (!u->sel[0] && u->nss && !u->compact) cpy(u->sel, sizeof u->sel, u->ss[0].id);
@@ -202,7 +206,7 @@ void aa_ui_refresh(aa_ui *u) {
                 sess_t *x = &u->ss[u->nss++];
                 cpy(x->id, sizeof x->id, u->sel); cpy(x->title, sizeof x->title, aj_str(s, "title", "")); cpy(x->agent, sizeof x->agent, aj_str(s, "agent", ""));
                 cpy(x->state, sizeof x->state, aj_str(s, "state", "")); cpy(x->cwd, sizeof x->cwd, aj_str(s, "cwd", "")); cpy(x->branch, sizeof x->branch, aj_str(s, "branch", ""));
-                cpy(x->mode, sizeof x->mode, aj_str(s, "mode", "")); x->needs = false;
+                cpy(x->mode, sizeof x->mode, aj_str(s, "mode", "")); x->needs = false; cpy(x->kind, sizeof x->kind, aj_str(s, "kind", ""));
                 break;
             }
             aj_free(av);
@@ -273,6 +277,7 @@ void aa_ui_refresh(aa_ui *u) {
         aj_free(r);
     }
     if (u->changes && u->hk_path[0]) hunks_load(u); else hunks_clear(u);
+    if (u->term_on && u->sel[0]) term_load(u);
     if (u->view == V_NEW && !u->nproj) {
         aj *p = call(u, "projects.list", "{}", false);
         for (aj *x = p && aj_get(p, "projects") ? aj_get(p, "projects")->child : NULL; x && u->nproj < 32; x = x->next) cpy(u->projects[u->nproj++], 512, aj_str(x, "path", ""));
@@ -963,6 +968,7 @@ static void workspace_main(aa_ui *u, aa_canvas *cv, double x, double y, double w
     if (stoppable) button(u, cv, x + w - pad - 64, yy - 6, "Stop", false, H_STOP, 0);
     if (s->branch[0]) button(u, cv, x + w - pad - (stoppable ? 64 + 8 : 0) - 86, yy - 6, u->changes ? "Transcript" : "Changes", u->changes, H_CHANGES, 0);
     button(u, cv, x + w - pad - (stoppable ? 64 + 8 : 0) - (s->branch[0] ? 86 + 8 : 0) - 64, yy - 6, u->steps_on ? "Chat" : "Steps", u->steps_on, H_STEPS, 0);
+    if (!strcmp(s->kind, "terminal")) button(u, cv, x + w - pad - (stoppable ? 64 + 8 : 0) - (s->branch[0] ? 86 + 8 : 0) - 64 - 8 - 86, yy - 6, u->term_on ? "Chat" : "Terminal", u->term_on, H_TERM, 0);
     yy += cv->line + 2;
     char sub[700]; snprintf(sub, sizeof sub, "%s · %s · %s%s%s", s->agent, s->mode, state_label(s->state), s->cwd[0] ? " · " : "", s->cwd);
     tx_fit(cv, x + pad, yy + cv->ascent, w - 2 * pad, sub, AA_FONT_UI, u->th.muted);
@@ -979,10 +985,61 @@ static void workspace_main(aa_ui *u, aa_canvas *cv, double x, double y, double w
         u->shown_drawn = true;
     }
     if (u->steps_on) steps_panel(u, cv, x + pad, yy + 8, w - 2 * pad, bottom - yy - 8);
+    else if (u->term_on && !strcmp(s->kind, "terminal")) term_panel(u, cv, x + pad, yy + 8, w - 2 * pad, bottom - yy - 8);
     else if (u->changes && s->branch[0]) changes_panel(u, cv, x + pad, yy + 8, w - 2 * pad, bottom - yy - 8);
     else transcript(u, cv, x + pad, yy + 8, w - 2 * pad, bottom - yy - 8);
 }
 
+static void term_load(aa_ui *u) {
+    u->tmrows = 0;
+    aa_buf a = {0}; aa_buf_puts(&a, "{\"session_id\":"); jesc(&a, u->sel); aa_buf_puts(&a, ",\"cols\":120,\"rows\":40}");
+    aj *r = call(u, "terminal.screen", a.p, false); aa_buf_free(&a);
+    for (const aj *l = r && aj_get(r, "lines") ? aj_get(r, "lines")->child : NULL; l && u->tmrows < 48; l = l->next) cpy_shown(u->tm[u->tmrows++], sizeof u->tm[0], l->s ? l->s : "");
+    while (u->tmrows && !u->tm[u->tmrows - 1][0]) u->tmrows--; /* trailing blank rows */
+    const aj *cu = r ? aj_get(r, "cursor") : NULL; u->tm_cx = (int)aj_num(cu, "x", 0); u->tm_cy = (int)aj_num(cu, "y", 0);
+    aj_free(r);
+}
+static void find_run(aa_ui *u) { /* the saved history, newest first */
+    u->nfm = 0; u->fm_total = 0;
+    if (!u->fq[0]) return;
+    aa_buf a = {0}; aa_buf_puts(&a, "{\"session_id\":"); jesc(&a, u->sel); aa_buf_puts(&a, ",\"query\":"); jesc(&a, u->fq); aa_buf_puts(&a, ",\"newest_first\":true,\"max_results\":6}");
+    aj *r = call(u, "terminal.search", a.p, false); aa_buf_free(&a);
+    u->fm_total = (long long)aj_num(r, "total_matches", 0);
+    for (const aj *m = r && aj_get(r, "matches") ? aj_get(r, "matches")->child : NULL; m && u->nfm < 6; m = m->next) {
+        u->fm[u->nfm].line = (long long)aj_num(m, "line", 0); cpy_shown(u->fm[u->nfm].text, sizeof u->fm[0].text, aj_str(m, "text", "")); u->nfm++;
+    }
+    aj_free(r);
+}
+static void term_panel(aa_ui *u, aa_canvas *cv, double x, double y, double w, double h) {
+    cv->clip(cv->ctx, x, y, w, h);
+    double yy = y;
+    if (u->find_on) {
+        double fh = u->touch ? 44 : 30;
+        cv->fill(cv->ctx, x, yy, w, fh, 6, u->th.raised); cv->stroke(cv->ctx, x + 0.5, yy + 0.5, w - 1, fh - 1, 6, 1, u->th.accent);
+        char fl[200]; snprintf(fl, sizeof fl, "Find: %s", u->fq);
+        tx_fit(cv, x + 10, yy + (fh - cv->line) / 2 + cv->ascent, w * 0.6, fl, AA_FONT_MONO, u->th.text);
+        int on = 0; size_t ql = strlen(u->fq); for (int i = 0; ql && i < u->tmrows; i++) for (const char *p = strstr(u->tm[i], u->fq); p; p = strstr(p + ql, u->fq)) on++;
+        char cnt[120]; if (u->fq[0]) snprintf(cnt, sizeof cnt, "%d on screen · %lld in history (Return)", on, u->fm_total); else snprintf(cnt, sizeof cnt, "Type to find · Esc closes");
+        tx(cv, x + w - ms(cv, cnt, AA_FONT_UI) - 10, yy + (fh - cv->line) / 2 + cv->ascent, cnt, AA_FONT_UI, u->th.muted);
+        yy += fh + 6;
+        for (int i = 0; i < u->nfm; i++) { char ln[260]; snprintf(ln, sizeof ln, "line %lld: %s", u->fm[i].line, u->fm[i].text); tx_fit(cv, x + 10, yy + cv->ascent, w - 20, ln, AA_FONT_MONO, u->th.muted); yy += cv->line + 2; }
+        if (u->nfm) yy += 6;
+    }
+    cv->fill(cv->ctx, x, yy, w, y + h - yy, 6, u->th.raised);
+    yy += 8;
+    if (!u->tmrows) tx(cv, x + 10, yy + cv->ascent, "No terminal output yet.", AA_FONT_UI, u->th.muted);
+    size_t ql = strlen(u->fq);
+    for (int i = 0; i < u->tmrows && yy + cv->line < y + h; i++) {
+        if (u->find_on && ql) for (const char *p = strstr(u->tm[i], u->fq); p; p = strstr(p + ql, u->fq)) { /* highlight each match */
+            char pre[256]; snprintf(pre, sizeof pre, "%.*s", (int)(p - u->tm[i]), u->tm[i]);
+            double mx = x + 10 + ms(cv, pre, AA_FONT_MONO), mw = ms(cv, u->fq, AA_FONT_MONO);
+            cv->fill(cv->ctx, mx - 1, yy, mw + 2, cv->line, 2, u->th.accent);
+        }
+        tx_fit(cv, x + 10, yy + cv->ascent, w - 20, u->tm[i], AA_FONT_MONO, u->th.text);
+        yy += cv->line;
+    }
+    cv->unclip(cv->ctx);
+}
 static void settings_load(aa_ui *u) {
     u->nset = 0;
     aj *r = call(u, "settings.get", "{}", false);
@@ -1444,7 +1501,7 @@ static void canvas_view(aa_ui *u, aa_canvas *cv, double x, double y, double w, d
 static void go_session(aa_ui *u, const char *sid0) {
     char sid[48]; cpy(sid, sizeof sid, sid0); /* sid0 may be u->prev_sel itself */
     cpy(u->prev_sel, sizeof u->prev_sel, u->sel);
-    cpy(u->sel, sizeof u->sel, sid); u->view = V_WORK; u->detail = true; u->tr_scroll = 0; u->changes = false; u->steps_on = false; review(u, false);
+    cpy(u->sel, sizeof u->sel, sid); u->view = V_WORK; u->detail = true; u->tr_scroll = 0; u->changes = false; u->steps_on = false; u->term_on = false; u->find_on = false; review(u, false);
     aa_ui_refresh(u);
 }
 static void run_action(aa_ui *u, int a) {
@@ -1519,6 +1576,7 @@ int aa_ui_bind(aa_ui *u, const char *action, const char *key) {
 }
 bool aa_ui_shortcut(aa_ui *u, const char *key, int mods) {
     if (!(mods & (AA_MOD_CMD | AA_MOD_CTRL)) || !key || !*key || u->view == V_PAIR) return false;
+    if (u->term_on && u->view == V_WORK && tolower((unsigned char)key[0]) == 'f' && !key[1]) { u->find_on = true; u->fq[0] = 0; u->nfm = 0; u->fm_total = 0; return true; } /* find in the terminal */
     if (!u->nbinds) binds_reset(u);
     char k1[8]; snprintf(k1, sizeof k1, "%c", tolower((unsigned char)key[0]));
     for (int i = 0; i < u->nbinds; i++) {
@@ -1584,7 +1642,8 @@ static bool activate(aa_ui *u, const hit_t *t) {
         aa_buf a = {0}; aa_buf_puts(&a, "{\"scope\":\"ui-collapsed\",\"text\":"); aa_json_escape(&a, b.p ? b.p : "", b.n); aa_buf_putc(&a, '}');
         aj_free(call(u, "draft.set", a.p, false)); aa_buf_free(&a); aa_buf_free(&b);
     } return true;
-    case H_STEPS: u->steps_on = !u->steps_on; u->changes = false; u->st_open = -1; free(u->st_out); u->st_out = NULL;
+    case H_TERM: u->term_on = !u->term_on; u->steps_on = false; u->changes = false; u->find_on = false; if (u->term_on) term_load(u); return true;
+    case H_STEPS: u->steps_on = !u->steps_on; u->term_on = false; u->changes = false; u->st_open = -1; free(u->st_out); u->st_out = NULL;
         if (u->steps_on) { u->st_page = 0; steps_load(u); if (u->nsf) { u->st_page = u->sf[0] / ST_PAGE; steps_load(u); step_open(u, u->sf[0]); } } /* opens on the first failure */
         return true;
     case H_STPAGE: u->st_page += t->idx; if (u->st_page < 0) u->st_page = 0; if (u->st_pages && u->st_page >= u->st_pages) u->st_page = u->st_pages - 1; steps_load(u); return true;
@@ -1676,6 +1735,12 @@ static dec_t *shown_decision(aa_ui *u) {
 }
 bool aa_ui_key(aa_ui *u, aa_key k, int mods) {
     if (u->pal) return pal_key(u, k);
+    if (u->find_on && u->term_on && u->view == V_WORK) { /* the find bar has the keys */
+        if (k == AA_KEY_ENTER) find_run(u);
+        else if (k == AA_KEY_ESCAPE) { u->find_on = false; u->fq[0] = 0; u->nfm = 0; }
+        else if (k == AA_KEY_BACKSPACE) { size_t L = strlen(u->fq); if (L) u->fq[prev_cp(u->fq, L)] = 0; }
+        return true;
+    }
     if (u->view == V_SETTINGS && u->set_edit >= 0) { /* the value field has the keys */
         if (k == AA_KEY_ENTER) { int i = u->set_edit; u->set_edit = -1; setting_put(u, i, u->set_buf); }
         else if (k == AA_KEY_ESCAPE) u->set_edit = -1;
@@ -1735,6 +1800,7 @@ bool aa_ui_text(aa_ui *u, const char *t) {
         return true;
     }
     if (u->pal) { if (u->pql + n < sizeof u->pq) { memcpy(u->pq + u->pql, t, n); u->pql += n; u->pq[u->pql] = 0; pal_update(u); } return true; }
+    if (u->find_on && u->term_on && u->view == V_WORK) { size_t L = strlen(u->fq); for (size_t i = 0; i < n && L + 1 < sizeof u->fq; i++) if ((unsigned char)t[i] >= 0x20 && t[i] != 0x7f) u->fq[L++] = t[i]; u->fq[L] = 0; return true; }
     if (u->view == V_SETTINGS && u->set_edit >= 0) { size_t L = strlen(u->set_buf); for (size_t i = 0; i < n && L + 1 < sizeof u->set_buf; i++) if ((unsigned char)t[i] >= 0x20 && t[i] != 0x7f) u->set_buf[L++] = t[i]; u->set_buf[L] = 0; return true; } /* one line, no controls */
     /* number keys answer a question when the composer is empty */
     dec_t *d = shown_decision(u);
