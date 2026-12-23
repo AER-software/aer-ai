@@ -190,6 +190,10 @@ int main(void) {
             CHECK(system(cmd) == 0); /* only that hunk is staged */
             nst = 0; for (int i = 0; i < nR; i++) if (!strcmp(R[i].s, "Stage hunk")) nst++;
             CHECK(nst == 1); /* the list re-read: one left */
+            /* the file now has staged and unstaged changes: its staged hunks are one click away */
+            CHECK(click(u, "Show staged hunks")); draw(u, 1100, 720);
+            CHECK(find("Unstage hunk") != NULL && find("+two") != NULL && find("Show unstaged hunks") != NULL);
+            CHECK(click(u, "Show unstaged hunks")); draw(u, 1100, 720); CHECK(find("Stage hunk") != NULL);
             /* discard needs a second click; then the change is gone from the file (the host keeps a recovery patch) */
             CHECK(click(u, "Discard")); draw(u, 1100, 720);
             snprintf(cmd, sizeof cmd, "cd '%s' && git diff h.txt | grep -q '^+twenty-eight'", proj); CHECK(system(cmd) == 0); /* not yet */

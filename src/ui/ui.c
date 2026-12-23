@@ -38,7 +38,7 @@ typedef struct {
 typedef struct { char key[48], value[96], source[16], choices[160], desc[200]; bool locked, user_ok, boolean; } set_t; /* one setting as the settings view shows it */
 
 enum { V_WORK, V_INBOX, V_NEW, V_PAIR, V_CANVAS, V_SETTINGS };
-enum { H_WM = 100, H_TAB = 1, H_SESSION, H_ALLOW, H_DENY, H_CHOICE, H_NEW, H_SEND, H_PROJECT, H_AGENT, H_MODE, H_BACK, H_STOP, H_INPUT, H_CHANGES, H_FSTAGE, H_FUNSTAGE, H_REVIEW, H_COMMIT, H_PALBG, H_PALBOX, H_PALROW, H_TILE, H_PANE, H_BULK, H_FOPEN, H_HSTAGE, H_MODEL, H_EFFORT, H_MENTION, H_STEPS, H_STPAGE, H_STFAIL, H_STEP, H_HUNSTAGE, H_HDISCARD, H_GROUP, H_SETCHOICE, H_SETRESET, H_SETEDIT };
+enum { H_WM = 100, H_TAB = 1, H_SESSION, H_ALLOW, H_DENY, H_CHOICE, H_NEW, H_SEND, H_PROJECT, H_AGENT, H_MODE, H_BACK, H_STOP, H_INPUT, H_CHANGES, H_FSTAGE, H_FUNSTAGE, H_REVIEW, H_COMMIT, H_PALBG, H_PALBOX, H_PALROW, H_TILE, H_PANE, H_BULK, H_FOPEN, H_HSTAGE, H_MODEL, H_EFFORT, H_MENTION, H_STEPS, H_STPAGE, H_STFAIL, H_STEP, H_HUNSTAGE, H_HDISCARD, H_GROUP, H_SETCHOICE, H_SETRESET, H_SETEDIT, H_HTOGGLE };
 typedef struct { double x, y, w, h; int kind, idx; char ref[96]; int rev; } hit_t; /* ref/rev: the object drawn */
 
 #define MAXS 512
@@ -794,6 +794,10 @@ static void changes_panel(aa_ui *u, aa_canvas *cv, double x, double y, double w,
         if (u->files[i].unstaged || u->files[i].untracked) button(u, cv, x + w - uw - 8 - sw, yy, "Stage", false, H_FSTAGE, i);
         if (u->files[i].staged) button(u, cv, x + w - uw, yy, "Unstage", false, H_FUNSTAGE, i);
         yy += rh + 4;
+        if (open && u->files[i].staged && u->files[i].unstaged) { /* both kinds: switch between the two hunk lists */
+            button(u, cv, x + 20, yy, u->hk_staged ? "Show unstaged hunks" : "Show staged hunks", false, H_HTOGGLE, i);
+            yy += (u->touch ? 44 : 28) + 6;
+        }
         for (int k = 0; open && k < u->nhk && yy < y + h; k++) { /* the diff, one line per row: + green, - red, @@ accent */
             double hw = ms(cv, "Confirm discard", AA_FONT_UI) + 24;
             if (u->hk_staged) button_ref(u, cv, x + w - hw, yy, "Unstage hunk", false, H_HUNSTAGE, k, u->hk[k].id, 0);
@@ -1530,6 +1534,7 @@ static bool activate(aa_ui *u, const hit_t *t) {
         else { cpy(u->hk_path, sizeof u->hk_path, u->files[t->idx].path); u->hk_staged = !u->files[t->idx].unstaged; }
         u->hk_confirm[0] = 0; hunks_load(u);
     } return true;
+    case H_HTOGGLE: u->hk_staged = !u->hk_staged; u->hk_confirm[0] = 0; hunks_load(u); return true;
     case H_HUNSTAGE: case H_HDISCARD: if (t->idx < u->nhk && !strcmp(t->ref, u->hk[t->idx].id)) { /* the hunk drawn under the pointer, not whatever is at that position now */
         if (t->kind == H_HDISCARD && !hunk_armed(u, t->idx)) { cpy(u->hk_confirm, sizeof u->hk_confirm, u->hk[t->idx].id); cpy(u->hk_confirm_sid, sizeof u->hk_confirm_sid, u->sel); cpy(u->hk_confirm_path, sizeof u->hk_confirm_path, u->hk_path); u->hk_confirm_at = now_ms(); return true; }
         u->hk_confirm[0] = 0;
