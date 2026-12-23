@@ -383,6 +383,23 @@ int main(void) {
         head = false; for (int i = 0; i < nR; i++) if (R[i].x < 260 && !strncmp(R[i].s, "proj · ", 7)) head = true;
         CHECK(!head);
     }
+    { /* F014 the settings view: choices, toggles and Reset write the person's own layer */
+        char *o = NULL;
+        CHECK(aa_ui_shortcut(u, "k", AA_MOD_CMD)); aa_ui_text(u, "Settings"); aa_ui_key(u, AA_KEY_ENTER, 0); draw(u, 1100, 720);
+        CHECK(find("session.mode") != NULL && find("from default") != NULL);
+        const rec *au = NULL; for (int i = 0; i < nR; i++) if (!strcmp(R[i].s, "auto")) au = &R[i];
+        CHECK(au != NULL);
+        if (au) { aa_ui_pointer(u, AA_PTR_DOWN, au->x + 2, au->y - 4); aa_ui_pointer(u, AA_PTR_UP, au->x + 2, au->y - 4); draw(u, 1100, 720); }
+        CHECK(aer_ai_call(cl, "settings.get", "{\"key\":\"session.mode\"}", 10, &o) == AER_AI_OK && o && strstr(o, "\"value\":\"auto\"") && strstr(o, "\"source\":\"user\"")); aer_ai_free(o); o = NULL;
+        CHECK(click(u, "Reset")); draw(u, 1100, 720);
+        CHECK(aer_ai_call(cl, "settings.get", "{\"key\":\"session.mode\"}", 10, &o) == AER_AI_OK && o && strstr(o, "\"value\":\"ask\"")); aer_ai_free(o); o = NULL;
+        { const rec *off = NULL; for (int i = 0; i < nR && !off; i++) if (!strcmp(R[i].s, "Off")) off = &R[i]; /* the first toggle: session.worktree */
+          CHECK(off != NULL); if (off) { aa_ui_pointer(u, AA_PTR_DOWN, off->x + 2, off->y - 4); aa_ui_pointer(u, AA_PTR_UP, off->x + 2, off->y - 4); } draw(u, 1100, 720); }
+        CHECK(aer_ai_call(cl, "settings.get", "{\"key\":\"session.worktree\"}", 10, &o) == AER_AI_OK && o && strstr(o, "\"value\":\"true\"")); aer_ai_free(o); o = NULL;
+        CHECK(click(u, "Reset")); draw(u, 1100, 720);
+        CHECK(aer_ai_call(cl, "settings.get", "{\"key\":\"session.worktree\"}", 10, &o) == AER_AI_OK && o && strstr(o, "\"value\":\"false\"")); aer_ai_free(o); o = NULL;
+        aa_ui_key(u, AA_KEY_ESCAPE, 0); draw(u, 1100, 720);
+    }
     { /* F018 the New view offers the agent's enabled models when it can pick one, effort only where supported */
         char *o = NULL; char d[512];
         CHECK(aer_ai_call(cl, "models.set", "{\"agent\":\"fixture\",\"id\":\"fx-large\",\"alias\":\"large\"}", 10, &o) == AER_AI_OK); aer_ai_free(o); o = NULL;
@@ -414,10 +431,14 @@ int main(void) {
         for (int i = 0; i < 64; i++) aa_ui_key(u, AA_KEY_BACKSPACE, 0);
         /* @path: a folder completes with "/" and keeps the list open for its entries; a file completes with a space */
         snprintf(cmd, sizeof cmd, "mkdir -p '%s/docs' && echo g > '%s/docs/guide.md'", proj, proj); CHECK(system(cmd) == 0);
-        aa_ui_text(u, "see @do"); draw(u, 1100, 720); CHECK(find("@docs/") != NULL);
-        aa_ui_key(u, AA_KEY_TAB, 0); draw(u, 1100, 720); CHECK(find("see @docs/") != NULL && find("@docs/guide.md") != NULL);
+        snprintf(cmd, sizeof cmd, "touch '%s/fixture' '%s/bad\xe2\x80\xaename.txt'", proj, proj); CHECK(system(cmd) == 0); /* named like an agent; a bidi override */
+        aa_ui_text(u, "see @do"); draw(u, 1100, 720); CHECK(find("@docs/  · folder") != NULL);
+        aa_ui_key(u, AA_KEY_TAB, 0); draw(u, 1100, 720); CHECK(find("see @docs/") != NULL && find("@docs/guide.md  · file") != NULL);
         aa_ui_key(u, AA_KEY_TAB, 0); draw(u, 1100, 720); CHECK(find("see @docs/guide.md ") != NULL);
-        aa_ui_text(u, "and @../"); draw(u, 1100, 720); { bool up = false; for (int i = 0; i < nR; i++) if (!strncmp(R[i].s, "@../", 4)) up = true; CHECK(!up); } /* never outside the folder */
+        aa_ui_text(u, "x @fi"); draw(u, 1100, 720);
+        CHECK(find("@./fixture  · file") != NULL && find("@fixture") != NULL); /* the agent, and the file kept a file */
+        { bool bidi = false; for (int i = 0; i < nR; i++) if (strstr(R[i].s, "name.txt")) bidi = true; aa_ui_text(u, " @ba"); draw(u, 1100, 720); for (int i = 0; i < nR; i++) if (strstr(R[i].s, "name.txt")) bidi = true; CHECK(!bidi); }
+        aa_ui_text(u, " and @../"); draw(u, 1100, 720); { bool up = false; for (int i = 0; i < nR; i++) if (!strncmp(R[i].s, "@../", 4)) up = true; CHECK(!up); } /* never outside the folder */
         for (int i = 0; i < 64; i++) aa_ui_key(u, AA_KEY_BACKSPACE, 0); /* leave the composer empty for what follows */
         draw(u, 1100, 720); CHECK(find("ask @") == NULL);
     }

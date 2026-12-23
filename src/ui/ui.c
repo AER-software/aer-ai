@@ -35,9 +35,10 @@ typedef struct {
     int64_t drawn_since; int drawn_rev; unsigned drawn_frame; /* drawn unchanged in every frame since drawn_since (pointer grace period) */
     char rkind[32], req[8192]; /* the exact request (argv or canonical op), never the agent's own description */
 } dec_t;
+typedef struct { char key[48], value[96], source[16], choices[160], desc[200]; bool locked, user_ok, boolean; } set_t; /* one setting as the settings view shows it */
 
-enum { V_WORK, V_INBOX, V_NEW, V_PAIR, V_CANVAS };
-enum { H_WM = 100, H_TAB = 1, H_SESSION, H_ALLOW, H_DENY, H_CHOICE, H_NEW, H_SEND, H_PROJECT, H_AGENT, H_MODE, H_BACK, H_STOP, H_INPUT, H_CHANGES, H_FSTAGE, H_FUNSTAGE, H_REVIEW, H_COMMIT, H_PALBG, H_PALBOX, H_PALROW, H_TILE, H_PANE, H_BULK, H_FOPEN, H_HSTAGE, H_MODEL, H_EFFORT, H_MENTION, H_STEPS, H_STPAGE, H_STFAIL, H_STEP, H_HUNSTAGE, H_HDISCARD, H_GROUP };
+enum { V_WORK, V_INBOX, V_NEW, V_PAIR, V_CANVAS, V_SETTINGS };
+enum { H_WM = 100, H_TAB = 1, H_SESSION, H_ALLOW, H_DENY, H_CHOICE, H_NEW, H_SEND, H_PROJECT, H_AGENT, H_MODE, H_BACK, H_STOP, H_INPUT, H_CHANGES, H_FSTAGE, H_FUNSTAGE, H_REVIEW, H_COMMIT, H_PALBG, H_PALBOX, H_PALROW, H_TILE, H_PANE, H_BULK, H_FOPEN, H_HSTAGE, H_MODEL, H_EFFORT, H_MENTION, H_STEPS, H_STPAGE, H_STFAIL, H_STEP, H_HUNSTAGE, H_HDISCARD, H_GROUP, H_SETCHOICE, H_SETRESET };
 typedef struct { double x, y, w, h; int kind, idx; char ref[96]; int rev; } hit_t; /* ref/rev: the object drawn */
 
 #define MAXS 512
@@ -79,6 +80,8 @@ struct aa_ui {
     /* F022 steps: one page of the latest turn's steps, failing ones listed, one step opened */
     bool steps_on; int st_page, st_pages, st_total, nst, nsf, st_open; int sf[8];
     struct { int index; bool ok; char op[24], detail[160]; long tp, tf; } st[15]; char st_final[200], *st_out;
+    /* F014 settings view: the effective value of each setting and where it came from; edits go to the user layer */
+    int nset; double set_scroll; set_t set[24];
     bool grouped; int ngr; struct { char key[512]; bool pinned; int count; } gr[32]; /* F004 the list by folder: runs in list order */
     bool hk_staged; char hk_confirm[80], hk_confirm_sid[48], hk_confirm_path[256]; int64_t hk_confirm_at; /* the discard armed by a first click: that hunk, session and file */ /* staged hunks shown; a discard waiting for its second click */
     char hk_path[256]; int nhk; bool hk_more; struct { char id[80]; char *text; } hk[32];
@@ -606,13 +609,19 @@ static void mention_update(aa_ui *u) {
             aa_buf a = {0}; aa_buf_puts(&a, "{\"session_id\":"); jesc(&a, u->sel); if (dir[0]) { aa_buf_puts(&a, ",\"path\":"); jesc(&a, dir); } aa_buf_putc(&a, '}');
             aj *r = call(u, "files.list", a.p, false); aa_buf_free(&a);
             for (aj *x = r && aj_get(r, "entries") ? aj_get(r, "entries")->child : NULL; x && u->nmf < 64; x = x->next) {
-                const char *nm = aj_str(x, "name", ""); if (nm[0] == '.' || strpbrk(nm, " \t\n")) continue; /* hidden files and names a mention cannot hold */
+                const char *nm = aj_str(x, "name", ""); size_t nl = strlen(nm); bool safe = nl > 0 && nl < 90 && nm[0] != '.' && nm[nl - 1] != '.';
+                for (const char *c = nm; *c && safe; c++) safe = isalnum((unsigned char)*c) || *c == '.' || *c == '-' || *c == '_'; /* one token the host reads as this file: no spaces, punctuation it splits on, controls or bidi */
+                if (!safe) continue;
                 snprintf(u->mf[u->nmf++], sizeof u->mf[0], "%s%s", nm, !strcmp(aj_str(x, "type", ""), "folder") ? "/" : "");
             }
             aj_free(r);
         }
-        for (int i = 0; i < u->nmf && u->nmc < 8; i++) if (!strncasecmp(u->mf[i], pre, prl) && strlen(u->mf[i]) != prl)
-            snprintf(u->mc[u->nmc++], sizeof u->mc[0], "%s%s%s", dir, dir[0] ? "/" : "", u->mf[i]);
+        for (int i = 0; i < u->nmf && u->nmc < 8; i++) if (!strncasecmp(u->mf[i], pre, prl) && strlen(u->mf[i]) != prl) {
+            /* a top-level file with no dot would read as an agent's name: "./name" keeps it a file */
+            bool bare = !dir[0] && !strchr(u->mf[i], '.') && !strchr(u->mf[i], '/');
+            int k = snprintf(u->mc[u->nmc], sizeof u->mc[0], "%s%s%s%s", bare ? "./" : "", dir, dir[0] ? "/" : "", u->mf[i]);
+            if (k > 0 && (size_t)k < sizeof u->mc[0]) u->nmc++; /* never a cut name */
+        }
     }
     if (u->mci >= u->nmc) u->mci = 0;
 }
@@ -649,7 +658,8 @@ static void mention_overlay(aa_ui *u, aa_canvas *cv) {
         for (int i = 0; i < u->nmc; i++) {
             double ry = py + 4 + i * rh;
             if (i == u->mci) cv->fill(cv->ctx, x + 4, ry, pw - 8, rh, 6, u->th.raised);
-            char lab[208]; snprintf(lab, sizeof lab, "@%s", u->mc[i]);
+            size_t ml = strlen(u->mc[i]); bool path = strchr(u->mc[i], '/') || strchr(u->mc[i], '.');
+            char lab[230]; snprintf(lab, sizeof lab, "@%s%s", u->mc[i], !path ? "" : u->mc[i][ml - 1] == '/' ? "  · folder" : "  · file");
             tx_fit(cv, x + 14, ry + (rh - cv->line) / 2 + cv->ascent, pw - 28, lab, AA_FONT_MONO, i == u->mci ? u->th.accent : u->th.text);
             hit(u, x + 4, ry, pw - 8, rh, H_MENTION, i);
         }
@@ -905,6 +915,55 @@ static void workspace_main(aa_ui *u, aa_canvas *cv, double x, double y, double w
     else transcript(u, cv, x + pad, yy + 8, w - 2 * pad, bottom - yy - 8);
 }
 
+static void settings_load(aa_ui *u) {
+    u->nset = 0;
+    aj *r = call(u, "settings.get", "{}", false);
+    for (aj *x = r && aj_get(r, "settings") ? aj_get(r, "settings")->child : NULL; x && u->nset < 24; x = x->next) {
+        set_t *e = &u->set[u->nset++];
+        cpy_shown(e->key, sizeof e->key, aj_str(x, "key", "")); cpy_shown(e->value, sizeof e->value, aj_str(x, "value", ""));
+        cpy(e->source, sizeof e->source, aj_str(x, "source", "")); cpy_shown(e->choices, sizeof e->choices, aj_str(x, "choices", ""));
+        cpy_shown(e->desc, sizeof e->desc, aj_str(x, "description", "")); e->locked = aj_bool(x, "locked", false);
+        e->user_ok = false; for (aj *l = aj_get(x, "settable_in") ? aj_get(x, "settable_in")->child : NULL; l; l = l->next) if (l->s && !strcmp(l->s, "user")) e->user_ok = true;
+        const char *d = aj_str(x, "default", ""); e->boolean = !strcmp(d, "true") || !strcmp(d, "false");
+    }
+    aj_free(r);
+}
+static void setting_put(aa_ui *u, int i, const char *val) { /* the person's own layer; the host checks the value */
+    if (i < 0 || i >= u->nset) return;
+    aa_buf a = {0}; aa_buf_puts(&a, "{\"layer\":\"user\",\"key\":"); jesc(&a, u->set[i].key);
+    if (val) { aa_buf_puts(&a, ",\"value\":"); jesc(&a, val); }
+    aa_buf_putc(&a, '}');
+    aj_free(call(u, val ? "settings.set" : "settings.revert", a.p, true)); aa_buf_free(&a);
+    settings_load(u);
+}
+static void settings_view(aa_ui *u, aa_canvas *cv, double x, double y, double w, double h) {
+    cv->fill(cv->ctx, x, y, w, h, 0, u->th.bg);
+    cv->clip(cv->ctx, x, y, w, h);
+    double pad = 24, yy = y + 16 - u->set_scroll, bh = u->touch ? 44 : 28;
+    tx(cv, x + pad, yy + cv->ascent, "Settings", AA_FONT_BOLD, u->th.text); yy += cv->line + 16;
+    for (int i = 0; i < u->nset; i++) {
+        tx_fit(cv, x + pad, yy + cv->ascent, w - 2 * pad, u->set[i].key, AA_FONT_MONO, u->th.text); yy += cv->line + 2;
+        tx_fit(cv, x + pad, yy + cv->ascent, w - 2 * pad, u->set[i].desc, AA_FONT_UI, u->th.muted); yy += cv->line + 6;
+        char src[64]; snprintf(src, sizeof src, "from %s%s", u->set[i].source, u->set[i].locked ? " · locked by the organization" : "");
+        double bx = x + pad;
+        if (u->set[i].locked || !u->set[i].user_ok) { char v[200]; snprintf(v, sizeof v, "%s  ·  %s", u->set[i].value, u->set[i].locked ? "locked by the organization" : "set in a project or organization file"); tx_fit(cv, bx, yy + 6 + cv->ascent, w - 2 * pad, v, AA_FONT_UI, u->th.muted); }
+        else if (u->set[i].boolean) bx += button(u, cv, bx, yy, !strcmp(u->set[i].value, "true") ? "On" : "Off", !strcmp(u->set[i].value, "true"), H_SETCHOICE, i * 16 + (strcmp(u->set[i].value, "true") ? 1 : 0)) + 8;
+        else if (u->set[i].choices[0]) {
+            int k = 0;
+            for (const char *c = u->set[i].choices; *c && k < 16; k++) {
+                size_t n = strcspn(c, "|"); char ch[48]; snprintf(ch, sizeof ch, "%.*s", (int)(n < 47 ? n : 47), c);
+                double pw = ms(cv, ch, AA_FONT_UI) + 24;
+                if (bx + pw > x + w - pad) { bx = x + pad; yy += bh + 6; }
+                pill(u, cv, bx, yy, pw, bh, ch, !strcmp(ch, u->set[i].value), hovered(u, H_SETCHOICE, i * 16 + k), H_SETCHOICE, i * 16 + k); bx += pw + 6;
+                c += n; if (*c == '|') c++;
+            }
+        } else { tx_fit(cv, bx, yy + 6 + cv->ascent, w / 2, u->set[i].value, AA_FONT_MONO, u->th.text); bx += ms(cv, u->set[i].value, AA_FONT_MONO) + 16; }
+        if (!u->set[i].locked && u->set[i].user_ok && !strcmp(u->set[i].source, "user")) bx += button(u, cv, bx, yy, "Reset", false, H_SETRESET, i) + 8;
+        if (!u->set[i].locked && u->set[i].user_ok) tx(cv, bx + 4, yy + 6 + cv->ascent, src, AA_FONT_UI, u->th.muted);
+        yy += bh + 18;
+    }
+    cv->unclip(cv->ctx);
+}
 static void inbox_view(aa_ui *u, aa_canvas *cv, double x, double y, double w, double h) {
     cv->fill(cv->ctx, x, y, w, h, 0, u->th.bg);
     double pad = 24, yy = y + h - 16;
@@ -1058,6 +1117,7 @@ static void draw_views(aa_ui *u, aa_canvas *cv, double w, double h) {
     if (u->view == V_INBOX) { inbox_view(u, cv, 0, top, w, bh); return; }
     if (u->view == V_NEW) { new_view(u, cv, 0, top, w, bh); return; }
     if (u->view == V_CANVAS) { canvas_view(u, cv, 0, top, w, bh); return; }
+    if (u->view == V_SETTINGS) { settings_view(u, cv, 0, top, w, bh); return; }
     if (u->compact) {
         if (u->detail && sel_sess(u)) workspace_main(u, cv, 0, top, w, bh);
         else session_list(u, cv, 0, top, w, bh);
@@ -1181,8 +1241,8 @@ static void submit(aa_ui *u) {
 static size_t prev_cp(const char *s, size_t i);
 /* ---------- F008 palette and shortcuts ---------- */
 enum { PK_ACTION, PK_SESSION, PK_HIT, PK_TERM };
-enum { A_NEW, A_INBOX, A_SESSIONS, A_CHANGES, A_BACK, A_STOP, A_RETRY, A_FORK, A__N };
-static const char *const ACTIONS[A__N] = { "New session", "Inbox", "Sessions", "Show changes / transcript", "Back to the previous session", "Stop this session", "Retry the last message", "Fork this session with the composer text" };
+enum { A_NEW, A_INBOX, A_SESSIONS, A_CHANGES, A_BACK, A_STOP, A_RETRY, A_FORK, A_SETTINGS, A__N };
+static const char *const ACTIONS[A__N] = { "New session", "Inbox", "Sessions", "Show changes / transcript", "Back to the previous session", "Stop this session", "Retry the last message", "Fork this session with the composer text", "Settings" };
 static const char *const BIND_ACTIONS[] = { "palette", "new", "inbox", "changes", NULL };
 static const char *const BIND_DEFAULT[] = { "k", "n", "i", "g", NULL };
 static const char *const RESERVED[] = { "q", "w", "v", "c", "x", "a", "z", NULL }; /* the platform's own Cmd/Ctrl keys */
@@ -1320,6 +1380,7 @@ static void run_action(aa_ui *u, int a) {
     case A_BACK: if (u->prev_sel[0]) go_session(u, u->prev_sel); break; /* go_session keeps the current one, so Back toggles */
     case A_STOP: if (u->sel[0]) { aa_buf b = {0}; aa_buf_puts(&b, "{\"session_id\":"); jesc(&b, u->sel); aa_buf_putc(&b, '}'); aj_free(call(u, "session.stop", b.p, true)); aa_buf_free(&b); aa_ui_refresh(u); } break;
     case A_RETRY: if (u->sel[0]) { aa_buf b = {0}; aa_buf_puts(&b, "{\"session_id\":"); jesc(&b, u->sel); aa_buf_putc(&b, '}'); aj_free(call(u, "session.retry", b.p, true)); aa_buf_free(&b); aa_ui_refresh(u); } break;
+    case A_SETTINGS: u->view = V_SETTINGS; settings_load(u); break;
     case A_FORK: /* F027: a new session in the same folder that starts from a labelled summary of this one */
         if (!u->sel[0]) break;
         if (!u->in_len) { snprintf(u->status, sizeof u->status, "Type the fork's first message in the composer, then choose Fork."); break; }
@@ -1415,6 +1476,11 @@ static bool activate(aa_ui *u, const hit_t *t) {
     case H_INPUT: u->input_focus = true; return true;
     case H_WM: u->wm_action = t->idx; return true;
     case H_CHANGES: u->changes = !u->changes; u->steps_on = false; review(u, false); aa_ui_refresh(u); return true;
+    case H_SETCHOICE: { int i = t->idx / 16, k = t->idx % 16; if (i >= u->nset) return true;
+        if (u->set[i].boolean) { setting_put(u, i, k ? "true" : "false"); return true; } /* the toggle carries the value it switches to */
+        const char *c = u->set[i].choices; for (int j = 0; j < k && *c; j++) { c += strcspn(c, "|"); if (*c == '|') c++; }
+        char ch[48]; snprintf(ch, sizeof ch, "%.*s", (int)strcspn(c, "|"), c); if (ch[0]) setting_put(u, i, ch); return true; }
+    case H_SETRESET: setting_put(u, t->idx, NULL); return true;
     case H_GROUP: u->grouped = !u->grouped; aa_ui_refresh(u); return true;
     case H_STEPS: u->steps_on = !u->steps_on; u->changes = false; u->st_open = -1; free(u->st_out); u->st_out = NULL;
         if (u->steps_on) { u->st_page = 0; steps_load(u); if (u->nsf) { u->st_page = u->sf[0] / ST_PAGE; steps_load(u); step_open(u, u->sf[0]); } } /* opens on the first failure */
