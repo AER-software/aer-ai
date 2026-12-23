@@ -656,7 +656,13 @@ static int dirty_count(const char *root) {
     int n = 0; for (size_t i = 0; i < o.n; i++) if (!o.p[i]) n++;
     aa_buf_free(&o); return n;
 }
-static void write_lease(aa_jw *w, const aj *l) { jw_key(w, "lease"); jw_value(w, l); }
+static void write_lease(aa_jw *w, const aj *l) { /* named fields only: the carried patch stays in the host */
+    jw_key(w, "lease"); jw_obj(w);
+    static const char *const k[] = { "root", "session", "prev_ref", "prev_sha", "target", "stash", "state", NULL };
+    for (int i = 0; k[i]; i++) jw_kstr(w, k[i], aj_str(l, k[i], ""));
+    jw_kint(w, "created", (long long)aj_num(l, "created", 0)); jw_kbool(w, "carried", *aj_str(l, "carry_hex", "") != 0);
+    jw_end_obj(w);
+}
 CMD(c_root_lease) {
     int rc = 0; g_root_op = true; aj *s = gsess(h, c, a, true, err, &rc); g_root_op = false; if (!s) return rc;
     const char *wt = aj_str(s, "worktree", NULL), *root = aj_str(s, "repo_root", NULL);
@@ -718,7 +724,12 @@ CMD(c_root_lease) {
             aa_host_del(h, AC_COLL_SETTINGS, key); aj_free(l); aa_buf_free(&carry);
             FAIL(E_CONFLICT, "the session's uncommitted changes did not apply in the root; nothing changed");
         }
-        aj_set_str(l, "carry_patch", aa_buf_cstr(&carry)); /* --binary patches are text */ /* release takes exactly this back out */
+        { /* hex: byte for byte, whatever the patch holds */
+            static const char hx[] = "0123456789abcdef"; char *e = malloc(carry.n * 2 + 1);
+            if (!e) { aj_free(l); aa_buf_free(&carry); FAIL(E_INTERNAL, "out of memory"); }
+            for (size_t i = 0; i < carry.n; i++) { e[2 * i] = hx[(unsigned char)carry.p[i] >> 4]; e[2 * i + 1] = hx[(unsigned char)carry.p[i] & 15]; }
+            e[carry.n * 2] = 0; aj_set_str(l, "carry_hex", e); free(e);
+        } /* release takes exactly this back out */
     }
     aa_buf_free(&carry);
     aj_set_str(l, "state", "active"); aa_host_put(h, AC_COLL_SETTINGS, key, aj_clone(l));
@@ -732,7 +743,9 @@ static const aj *lease_for(aa_host *h, const aj *s, char key[48]) {
 CMD(c_root_status) {
     int rc = 0; aj *s = gsess(h, c, a, false, err, &rc); if (!s) return rc;
     char key[48]; const aj *l = lease_for(h, s, key);
-    jw_kbool(w, "leased", l != NULL); if (l) write_lease(w, l);
+    jw_kbool(w, "leased", l != NULL);
+    if (l) { const aj *own = obj_get(h, AC_COLL_SESSIONS, aj_str(l, "session", ""));
+        if (own && cmd_visible(h, c, own)) write_lease(w, l); else jw_kbool(w, "held_by_other", true); } /* only what the caller may see */
     return 0;
 }
 CMD(c_root_release) {
@@ -741,13 +754,21 @@ CMD(c_root_release) {
     if (!l0) FAIL(E_NOT_FOUND, "no lease on this repository's root");
     aj *l = aj_clone(l0);
     const char *root = aj_str(l, "root", ""), *ref = aj_str(l, "prev_ref", ""), *sha = aj_str(l, "prev_sha", ""), *stash = aj_str(l, "stash", "");
-    const char *cp = aj_str(l, "carry_patch", "");
-    if (*cp) { /* carried changes come back out only when the root shows exactly them */
-        aa_buf now = {0}; int g = carry_diff(root, &now);
-        bool same = !g && now.n == strlen(cp) && !memcmp(now.p, cp, now.n); aa_buf_free(&now);
-        if (!same) { aj_free(l); FAIL(E_CONFLICT, "the carried changes were changed during the test; commit or undo those edits, then release (the lease is kept)"); }
+    const char *ch = aj_str(l, "carry_hex", "");
+    if (*ch) { /* carried changes come back out only when the root shows exactly them, and nothing else */
+        size_t hl = strlen(ch), cn = hl / 2; char *cp = malloc(cn + 1);
+        if (!cp || hl % 2) { free(cp); aj_free(l); FAIL(E_INTERNAL, "the recorded carry is damaged (the lease is kept)"); }
+        for (size_t i = 0; i < cn; i++) { int hi = ch[2 * i] <= '9' ? ch[2 * i] - '0' : ch[2 * i] - 'a' + 10, lo = ch[2 * i + 1] <= '9' ? ch[2 * i + 1] - '0' : ch[2 * i + 1] - 'a' + 10; cp[i] = (char)(hi << 4 | lo); }
         { const char *rf[] = { "update-index", "-q", "--refresh", NULL }; aa_buf o0 = {0}; git(root, rf, &o0); aa_buf_free(&o0); } /* stat data a quick edit-and-undo left behind */
-        if (apply_patch_buf(root, cp, strlen(cp), true)) { aj_free(l); FAIL(E_UNAVAILABLE, "could not take the carried changes back out (the lease is kept)"); }
+        aa_buf now = {0}; int g = carry_diff(root, &now);
+        bool out = !g && now.n == 0; /* already taken out by an earlier, interrupted release */
+        bool same = !g && now.n == cn && !memcmp(now.p, cp, cn); aa_buf_free(&now);
+        aa_buf un = {0}; const char *ua[] = { "ls-files", "--others", "--exclude-standard", "-z", NULL }; bool extra = git(root, ua, &un) || un.n > 0; aa_buf_free(&un);
+        if (extra) { free(cp); aj_free(l); FAIL(E_CONFLICT, "the root has new files made during the test; remove them, then release (the lease is kept)"); }
+        if (!out && !same) { free(cp); aj_free(l); FAIL(E_CONFLICT, "the carried changes were changed during the test; commit or undo those edits, then release (the lease is kept)"); }
+        if (!out && apply_patch_buf(root, cp, cn, true)) { free(cp); aj_free(l); FAIL(E_UNAVAILABLE, "could not take the carried changes back out (the lease is kept)"); }
+        free(cp);
+        aj_del(l, "carry_hex"); aa_host_put(h, AC_COLL_SETTINGS, key, aj_clone(l)); /* a retry resumes from the switch back */
     }
     int dc = dirty_count(root);
     if (dc != 0) { aj_free(l); FAIL(E_CONFLICT, "the root has %d change%s made during the lease; commit or remove them, then release (the lease is kept)", dc < 0 ? 0 : dc, dc == 1 ? "" : "s"); }

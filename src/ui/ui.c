@@ -38,7 +38,7 @@ typedef struct {
 typedef struct { char key[48], value[96], source[16], choices[160], desc[200]; bool locked, user_ok, boolean; } set_t; /* one setting as the settings view shows it */
 
 enum { V_WORK, V_INBOX, V_NEW, V_PAIR, V_CANVAS, V_SETTINGS };
-enum { H_WM = 100, H_TAB = 1, H_SESSION, H_ALLOW, H_DENY, H_CHOICE, H_NEW, H_SEND, H_PROJECT, H_AGENT, H_MODE, H_BACK, H_STOP, H_INPUT, H_CHANGES, H_FSTAGE, H_FUNSTAGE, H_REVIEW, H_COMMIT, H_PALBG, H_PALBOX, H_PALROW, H_TILE, H_PANE, H_BULK, H_FOPEN, H_HSTAGE, H_MODEL, H_EFFORT, H_MENTION, H_STEPS, H_STPAGE, H_STFAIL, H_STEP, H_HUNSTAGE, H_HDISCARD, H_GROUP, H_SETCHOICE, H_SETRESET, H_SETEDIT, H_HTOGGLE, H_GHEAD, H_RESOLVE, H_GCONT, H_OPENEXT, H_TERM, H_ROOT };
+enum { H_WM = 100, H_TAB = 1, H_SESSION, H_ALLOW, H_DENY, H_CHOICE, H_NEW, H_SEND, H_PROJECT, H_AGENT, H_MODE, H_BACK, H_STOP, H_INPUT, H_CHANGES, H_FSTAGE, H_FUNSTAGE, H_REVIEW, H_COMMIT, H_PALBG, H_PALBOX, H_PALROW, H_TILE, H_PANE, H_BULK, H_FOPEN, H_HSTAGE, H_MODEL, H_EFFORT, H_MENTION, H_STEPS, H_STPAGE, H_STFAIL, H_STEP, H_HUNSTAGE, H_HDISCARD, H_GROUP, H_SETCHOICE, H_SETRESET, H_SETEDIT, H_HTOGGLE, H_GHEAD, H_RESOLVE, H_GCONT, H_OPENEXT, H_TERM, H_ROOT, H_PALDATE };
 typedef struct { double x, y, w, h; int kind, idx; char ref[96]; int rev; } hit_t; /* ref/rev: the object drawn */
 
 #define MAXS 512
@@ -1284,8 +1284,18 @@ static void palette_draw(aa_ui *u, aa_canvas *cv, double w, double h) {
     cv->stroke(cv->ctx, px + 0.5, py + 0.5, pw - 1, ph - 1, 10, 1, u->th.border);
     hit(u, 0, 0, w, h, H_PALBG, 0);
     hit(u, px, py, pw, ph, H_PALBOX, 0);
-    if (u->pql) { char q[160]; snprintf(q, sizeof q, "%.*s", (int)u->pql, u->pq); tx_fit(cv, px + 16, py + 14 + cv->ascent, pw - 32, q, AA_FONT_UI, u->th.text); }
-    else tx_fit(cv, px + 16, py + 14 + cv->ascent, pw - 32, "Search actions, sessions and history…", AA_FONT_UI, u->th.muted);
+    /* F040 a date picker for history: chips that set the since: word (typed since:/before: words work too) */
+    static const char *const dl[4] = { "Any time", "Today", "7 days", "30 days" };
+    static const char *const dw[4] = { "", "since:1d", "since:7d", "since:30d" };
+    double cx = px + pw - 10;
+    for (int k = 3; k >= 0; k--) {
+        double cw = ms(cv, dl[k], AA_FONT_UI) + 16; cx -= cw;
+        bool on = k ? strstr(u->pq, dw[k]) != NULL : !strstr(u->pq, "since:") && !strstr(u->pq, "before:");
+        pill(u, cv, cx, py + 9, cw, 26, dl[k], on, hovered(u, H_PALDATE, k), H_PALDATE, k); cx -= 4;
+    }
+    double qw = cx - px - 24;
+    if (u->pql) { char q[160]; snprintf(q, sizeof q, "%.*s", (int)u->pql, u->pq); tx_fit(cv, px + 16, py + 14 + cv->ascent, qw, q, AA_FONT_UI, u->th.text); }
+    else tx_fit(cv, px + 16, py + 14 + cv->ascent, qw, "Search actions, sessions and history…", AA_FONT_UI, u->th.muted);
     cv->seg(cv->ctx, px, py + 44, px + pw, py + 44, 1, u->th.border);
     cv->clip(cv->ctx, px, py + 45, pw, ph - 46);
     double yy = py + 50;
@@ -1659,6 +1669,18 @@ static bool activate(aa_ui *u, const hit_t *t) {
         aj *r = call(u, t->idx == 1 ? "root.release" : "root.lease", a.p, true); aa_buf_free(&a);
         if (r && aj_bool(r, "ok", false)) snprintf(u->status, sizeof u->status, t->idx == 1 ? "The root folder is back on %.80s." : "The root folder now runs this session's commit; Release root when done.", aj_str(r, "branch", ""));
         aj_free(r); aa_ui_refresh(u); return true; }
+    case H_PALDATE: if (u->pal && t->idx >= 0 && t->idx < 4) { /* drop the query's date words, then add the chosen one */
+        static const char *const dw[4] = { "", "since:1d", "since:7d", "since:30d" };
+        char nq[sizeof u->pq]; size_t nl = 0;
+        for (const char *w = u->pq; *w; ) {
+            while (*w == ' ') w++;
+            size_t wl = strcspn(w, " "); if (!wl) break;
+            if (strncmp(w, "since:", 6) && strncmp(w, "before:", 7) && nl + wl + 1 < sizeof nq) { if (nl) nq[nl++] = ' '; memcpy(nq + nl, w, wl); nl += wl; }
+            w += wl;
+        }
+        if (*dw[t->idx] && nl + strlen(dw[t->idx]) + 1 < sizeof nq) { if (nl) nq[nl++] = ' '; memcpy(nq + nl, dw[t->idx], strlen(dw[t->idx])); nl += strlen(dw[t->idx]); }
+        nq[nl] = 0; memcpy(u->pq, nq, nl + 1); u->pql = nl; pal_update(u);
+    } return true;
     case H_TERM: u->term_on = !u->term_on; u->steps_on = false; u->changes = false; u->find_on = false; if (u->term_on) term_load(u); return true;
     case H_STEPS: u->steps_on = !u->steps_on; u->term_on = false; u->changes = false; u->st_open = -1; free(u->st_out); u->st_out = NULL;
         if (u->steps_on) { u->st_page = 0; steps_load(u); if (u->nsf) { u->st_page = u->sf[0] / ST_PAGE; steps_load(u); step_open(u, u->sf[0]); } } /* opens on the first failure */

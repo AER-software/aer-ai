@@ -2447,6 +2447,8 @@ char q2[600];
         snprintf(qq, sizeof qq, "{\"session_id\":\"%s\",\"carry\":true}", S);
         aj *r = call(&CLI, "root.lease", qq); CHECK(ok(r)); aj_free(r);
         snprintf(c2, sizeof c2, "cd '%s' && test \"$(cat a.txt)\" = v3 && test \"$(cat n.txt)\" = staged && cd '%s' && test \"$(cat a.txt)\" = v3", rd, wtp); CHECK(system(c2) == 0); /* the worktree keeps its own */
+        { char q3[200]; snprintf(q3, sizeof q3, "{\"session_id\":\"%s\"}", S); aj *rst = call(&CLI, "root.status", q3);
+          CHECK(aj_bool(aj_get(rst, "lease"), "carried", false) && !aj_get(aj_get(rst, "lease"), "carry_hex") && !aj_get(aj_get(rst, "lease"), "carry_patch")); aj_free(rst); } /* the patch stays in the host */
         snprintf(qq, sizeof qq, "{\"session_id\":\"%s\"}", S);
         r = call(&CLI, "root.release", qq); CHECK(ok(r)); aj_free(r);
         snprintf(c2, sizeof c2, "cd '%s' && test \"$(cat a.txt)\" = v1 && test ! -e n.txt && test -z \"$(git status --porcelain)\" && test \"$(git symbolic-ref --short HEAD)\" = main", rd); CHECK(system(c2) == 0);
@@ -2457,7 +2459,9 @@ char q2[600];
         snprintf(qq, sizeof qq, "{\"session_id\":\"%s\"}", S);
         r = call(&CLI, "root.release", qq); CHECK_STR(errcode(r), "conflict"); aj_free(r);
         r = call(&CLI, "root.status", qq); CHECK(aj_bool(r, "leased", false)); aj_free(r);
-        snprintf(c2, sizeof c2, "cd '%s' && echo v3 > a.txt", rd); CHECK(system(c2) == 0);
+        snprintf(c2, sizeof c2, "cd '%s' && echo v3 > a.txt && echo junk > new.txt", rd); CHECK(system(c2) == 0);
+        r = call(&CLI, "root.release", qq); CHECK_STR(errcode(r), "conflict"); aj_free(r); /* a new file made during the test */
+        snprintf(c2, sizeof c2, "rm '%s/new.txt'", rd); CHECK(system(c2) == 0);
         r = call(&CLI, "root.release", qq); CHECK(ok(r)); aj_free(r);
         snprintf(c2, sizeof c2, "cd '%s' && test \"$(cat a.txt)\" = v1 && test -z \"$(git status --porcelain)\"", rd); CHECK(system(c2) == 0);
     }

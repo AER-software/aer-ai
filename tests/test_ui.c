@@ -296,6 +296,15 @@ int main(void) {
         CHECK(find("Found") != NULL); aa_ui_key(u, AA_KEY_ESCAPE, 0); draw(u, 1100, 720);
         CHECK(aa_ui_shortcut(u, "k", AA_MOD_CMD)); aa_ui_text(u, "since:2999-01-01 moonlight"); draw(u, 1100, 720);
         CHECK(find("Found") == NULL); aa_ui_key(u, AA_KEY_ESCAPE, 0); draw(u, 1100, 720);
+        /* the date chips replace the date word: a future bound finds nothing, Today finds the turn, Any time drops the bound */
+        CHECK(aa_ui_shortcut(u, "k", AA_MOD_CMD)); aa_ui_text(u, "moonlight before:2001-01-01"); draw(u, 1100, 720); CHECK(find("Found") == NULL);
+        { const rec *c = NULL; for (int i = 0; i < nR; i++) if (!strcmp(R[i].s, "Today")) c = &R[i];
+          CHECK(c != NULL); if (c) { aa_ui_pointer(u, AA_PTR_DOWN, c->x + 2, c->y - 4); aa_ui_pointer(u, AA_PTR_UP, c->x + 2, c->y - 4); } draw(u, 1100, 720); }
+        CHECK(find("moonlight since:1d") != NULL && find("Found") != NULL);
+        { const rec *c = NULL; for (int i = 0; i < nR; i++) if (!strcmp(R[i].s, "Any time")) c = &R[i];
+          if (c) { aa_ui_pointer(u, AA_PTR_DOWN, c->x + 2, c->y - 4); aa_ui_pointer(u, AA_PTR_UP, c->x + 2, c->y - 4); } draw(u, 1100, 720); }
+        { bool bare = false; for (int i = 0; i < nR; i++) if (!strcmp(R[i].s, "moonlight")) bare = true; CHECK(bare); }
+        aa_ui_key(u, AA_KEY_ESCAPE, 0); draw(u, 1100, 720);
         CHECK(aa_ui_shortcut(u, "k", AA_MOD_CMD)); draw(u, 1100, 720);
         CHECK(find("Search actions, sessions and history") != NULL);
         aa_ui_text(u, "moonlight"); draw(u, 1100, 720);
