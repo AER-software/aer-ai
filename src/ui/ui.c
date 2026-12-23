@@ -37,7 +37,7 @@ typedef struct {
 } dec_t;
 
 enum { V_WORK, V_INBOX, V_NEW, V_PAIR, V_CANVAS };
-enum { H_WM = 100, H_TAB = 1, H_SESSION, H_ALLOW, H_DENY, H_CHOICE, H_NEW, H_SEND, H_PROJECT, H_AGENT, H_MODE, H_BACK, H_STOP, H_INPUT, H_CHANGES, H_FSTAGE, H_FUNSTAGE, H_REVIEW, H_COMMIT, H_PALBG, H_PALBOX, H_PALROW, H_TILE, H_PANE, H_BULK, H_FOPEN, H_HSTAGE, H_MODEL, H_EFFORT, H_MENTION, H_STEPS, H_STPAGE, H_STFAIL, H_STEP };
+enum { H_WM = 100, H_TAB = 1, H_SESSION, H_ALLOW, H_DENY, H_CHOICE, H_NEW, H_SEND, H_PROJECT, H_AGENT, H_MODE, H_BACK, H_STOP, H_INPUT, H_CHANGES, H_FSTAGE, H_FUNSTAGE, H_REVIEW, H_COMMIT, H_PALBG, H_PALBOX, H_PALROW, H_TILE, H_PANE, H_BULK, H_FOPEN, H_HSTAGE, H_MODEL, H_EFFORT, H_MENTION, H_STEPS, H_STPAGE, H_STFAIL, H_STEP, H_HUNSTAGE, H_HDISCARD };
 typedef struct { double x, y, w, h; int kind, idx; char ref[48]; int rev; } hit_t; /* ref/rev: the object drawn */
 
 #define MAXS 512
@@ -79,6 +79,7 @@ struct aa_ui {
     /* F022 steps: one page of the latest turn's steps, failing ones listed, one step opened */
     bool steps_on; int st_page, st_pages, st_total, nst, nsf, st_open; int sf[8];
     struct { int index; bool ok; char op[24], detail[160]; long tp, tf; } st[15]; char st_final[200], *st_out;
+    bool hk_staged; int hk_confirm; int64_t hk_confirm_at; /* staged hunks shown; a discard waiting for its second click */
     char hk_path[256]; int nhk; bool hk_more; struct { char id[80]; char *text; } hk[32];
     /* F018 model and reasoning-effort pickers in New: per-agent capabilities, the agent's enabled models */
     int agcap[24]; char models[16][96]; int nmod, model_sel, effort_sel, models_for;
@@ -717,13 +718,18 @@ static void changes_panel(aa_ui *u, aa_canvas *cv, double x, double y, double w,
         tx(cv, x, yy + cv->ascent + 4, mark, AA_FONT_MONO, u->files[i].conflict ? u->th.red : u->files[i].staged ? u->th.green : u->th.muted);
         bool open = !strcmp(u->files[i].path, u->hk_path);
         tx_fit(cv, x + 20, yy + cv->ascent + 4, w - 20 - uw - sw - 24, u->files[i].path, AA_FONT_MONO, open ? u->th.accent : u->th.text);
-        if (u->files[i].unstaged && !u->files[i].untracked) hit_ref(u, x, yy, w - uw - sw - 24, rh, H_FOPEN, i, "", 0); /* opens its hunks */
+        if ((u->files[i].unstaged || u->files[i].staged) && !u->files[i].untracked) hit_ref(u, x, yy, w - uw - sw - 24, rh, H_FOPEN, i, "", 0); /* opens its hunks (unstaged ones first) */
         if (u->files[i].unstaged || u->files[i].untracked) button(u, cv, x + w - uw - 8 - sw, yy, "Stage", false, H_FSTAGE, i);
         if (u->files[i].staged) button(u, cv, x + w - uw, yy, "Unstage", false, H_FUNSTAGE, i);
         yy += rh + 4;
         for (int k = 0; open && k < u->nhk && yy < y + h; k++) { /* the diff, one line per row: + green, - red, @@ accent */
-            double hw = ms(cv, "Stage hunk", AA_FONT_UI) + 24;
-            button(u, cv, x + w - hw, yy, "Stage hunk", false, H_HSTAGE, k);
+            double hw = ms(cv, "Confirm discard", AA_FONT_UI) + 24;
+            if (u->hk_staged) button(u, cv, x + w - hw, yy, "Unstage hunk", false, H_HUNSTAGE, k);
+            else {
+                button(u, cv, x + w - hw, yy, "Stage hunk", false, H_HSTAGE, k);
+                bool armed = u->hk_confirm == k && now_ms() - u->hk_confirm_at < 4000; /* destructive: a second click confirms */
+                button(u, cv, x + w - hw, yy + (u->touch ? 44 : 28) + 6, armed ? "Confirm discard" : "Discard", armed, H_HDISCARD, k);
+            }
             for (const char *l = u->hk[k].text; *l && yy < y + h;) {
                 const char *e = strchr(l, '\n'); size_t n = e ? (size_t)(e - l) : strlen(l);
                 char line[400]; snprintf(line, sizeof line, "%.*s", (int)(n < 399 ? n : 399), l);
@@ -741,7 +747,7 @@ static void hunks_clear(aa_ui *u) { for (int i = 0; i < u->nhk; i++) free(u->hk[
 static void hunks_load(aa_ui *u) { /* the open file's unstaged hunks, ids from the host (each re-checked against the file when staged) */
     hunks_clear(u);
     if (!u->hk_path[0]) return;
-    aa_buf a = {0}; aa_buf_puts(&a, "{\"session_id\":"); jesc(&a, u->sel); aa_buf_puts(&a, ",\"path\":"); jesc(&a, u->hk_path); aa_buf_putc(&a, '}');
+    aa_buf a = {0}; aa_buf_puts(&a, "{\"session_id\":"); jesc(&a, u->sel); aa_buf_puts(&a, ",\"path\":"); jesc(&a, u->hk_path); aa_buf_puts(&a, u->hk_staged ? ",\"staged\":true}" : "}");
     aj *r = call(u, "git.hunks", a.p, false); aa_buf_free(&a);
     for (const aj *x = r && aj_get(r, "hunks") ? aj_get(r, "hunks")->child : NULL; x; x = x->next) {
         if (u->nhk >= 32) { u->hk_more = true; break; }
@@ -1348,7 +1354,17 @@ static bool activate(aa_ui *u, const hit_t *t) {
     case H_STFAIL: u->st_page = t->idx / ST_PAGE; steps_load(u); step_open(u, t->idx); return true;
     case H_STEP: step_open(u, t->idx); return true;
     case H_FSTAGE: git_file(u, "git.stage", t->idx); return true;
-    case H_FOPEN: if (t->idx < u->nfiles) { if (!strcmp(u->hk_path, u->files[t->idx].path)) u->hk_path[0] = 0; else cpy(u->hk_path, sizeof u->hk_path, u->files[t->idx].path); hunks_load(u); } return true;
+    case H_FOPEN: if (t->idx < u->nfiles) {
+        if (!strcmp(u->hk_path, u->files[t->idx].path)) u->hk_path[0] = 0;
+        else { cpy(u->hk_path, sizeof u->hk_path, u->files[t->idx].path); u->hk_staged = !u->files[t->idx].unstaged; }
+        u->hk_confirm = -1; hunks_load(u);
+    } return true;
+    case H_HUNSTAGE: case H_HDISCARD: if (t->idx < u->nhk) {
+        if (t->kind == H_HDISCARD && !(u->hk_confirm == t->idx && now_ms() - u->hk_confirm_at < 4000)) { u->hk_confirm = t->idx; u->hk_confirm_at = now_ms(); return true; }
+        u->hk_confirm = -1;
+        aa_buf a = {0}; aa_buf_puts(&a, "{\"session_id\":"); jesc(&a, u->sel); aa_buf_puts(&a, ",\"path\":"); jesc(&a, u->hk_path); aa_buf_puts(&a, ",\"hunk_id\":"); jesc(&a, u->hk[t->idx].id); aa_buf_putc(&a, '}');
+        aj_free(call(u, t->kind == H_HDISCARD ? "git.discard" : "git.unstage", a.p, true)); aa_buf_free(&a); aa_ui_refresh(u);
+    } return true;
     case H_HSTAGE: if (t->idx < u->nhk) {
         aa_buf a = {0}; aa_buf_puts(&a, "{\"session_id\":"); jesc(&a, u->sel); aa_buf_puts(&a, ",\"path\":"); jesc(&a, u->hk_path); aa_buf_puts(&a, ",\"hunk_id\":"); jesc(&a, u->hk[t->idx].id); aa_buf_putc(&a, '}');
         aj_free(call(u, "git.stage", a.p, true)); aa_buf_free(&a); aa_ui_refresh(u);

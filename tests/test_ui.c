@@ -190,6 +190,15 @@ int main(void) {
             CHECK(system(cmd) == 0); /* only that hunk is staged */
             nst = 0; for (int i = 0; i < nR; i++) if (!strcmp(R[i].s, "Stage hunk")) nst++;
             CHECK(nst == 1); /* the list re-read: one left */
+            /* discard needs a second click; then the change is gone from the file (the host keeps a recovery patch) */
+            CHECK(click(u, "Discard")); draw(u, 1100, 720);
+            snprintf(cmd, sizeof cmd, "cd '%s' && git diff h.txt | grep -q '^+twenty-eight'", proj); CHECK(system(cmd) == 0); /* not yet */
+            CHECK(click(u, "Confirm discard")); draw(u, 1100, 720);
+            snprintf(cmd, sizeof cmd, "cd '%s' && ! git diff h.txt | grep -q 'twenty-eight' && git diff --cached h.txt | grep -q '^+two'", proj); CHECK(system(cmd) == 0);
+            /* a staged-only file opens to its staged hunks: Unstage hunk */
+            CHECK(click(u, "h.txt")); draw(u, 1100, 720); CHECK(click(u, "h.txt")); draw(u, 1100, 720);
+            CHECK(click(u, "Unstage hunk")); draw(u, 1100, 720);
+            snprintf(cmd, sizeof cmd, "cd '%s' && ! git diff --cached h.txt | grep -q '^+two' && git diff h.txt | grep -q '^+two'", proj); CHECK(system(cmd) == 0);
         }
         CHECK(click(u, "Transcript")); draw(u, 1100, 720);
     }
