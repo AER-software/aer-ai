@@ -38,7 +38,7 @@ typedef struct {
 typedef struct { char key[48], value[96], source[16], choices[160], desc[200]; bool locked, user_ok, boolean; } set_t; /* one setting as the settings view shows it */
 
 enum { V_WORK, V_INBOX, V_NEW, V_PAIR, V_CANVAS, V_SETTINGS };
-enum { H_WM = 100, H_TAB = 1, H_SESSION, H_ALLOW, H_DENY, H_CHOICE, H_NEW, H_SEND, H_PROJECT, H_AGENT, H_MODE, H_BACK, H_STOP, H_INPUT, H_CHANGES, H_FSTAGE, H_FUNSTAGE, H_REVIEW, H_COMMIT, H_PALBG, H_PALBOX, H_PALROW, H_TILE, H_PANE, H_BULK, H_FOPEN, H_HSTAGE, H_MODEL, H_EFFORT, H_MENTION, H_STEPS, H_STPAGE, H_STFAIL, H_STEP, H_HUNSTAGE, H_HDISCARD, H_GROUP, H_SETCHOICE, H_SETRESET, H_SETEDIT, H_HTOGGLE };
+enum { H_WM = 100, H_TAB = 1, H_SESSION, H_ALLOW, H_DENY, H_CHOICE, H_NEW, H_SEND, H_PROJECT, H_AGENT, H_MODE, H_BACK, H_STOP, H_INPUT, H_CHANGES, H_FSTAGE, H_FUNSTAGE, H_REVIEW, H_COMMIT, H_PALBG, H_PALBOX, H_PALROW, H_TILE, H_PANE, H_BULK, H_FOPEN, H_HSTAGE, H_MODEL, H_EFFORT, H_MENTION, H_STEPS, H_STPAGE, H_STFAIL, H_STEP, H_HUNSTAGE, H_HDISCARD, H_GROUP, H_SETCHOICE, H_SETRESET, H_SETEDIT, H_HTOGGLE, H_GHEAD };
 typedef struct { double x, y, w, h; int kind, idx; char ref[96]; int rev; } hit_t; /* ref/rev: the object drawn */
 
 #define MAXS 512
@@ -82,6 +82,7 @@ struct aa_ui {
     struct { int index; bool ok; char op[24], detail[160]; long tp, tf; } st[15]; char st_final[200], *st_out;
     /* F014 settings view: the effective value of each setting and where it came from; edits go to the user layer */
     int nset, set_edit; char set_buf[200]; double set_scroll; /* set_edit: the row whose value is being typed, -1 none */ set_t set[24];
+    int ngcol; char gcol[16][512]; /* collapsed groups by key ("p:" prefix for a pinned run) */
     int grouped; int ngr; /* 0 in order, 1 by folder, 2 by host */ struct { char key[512]; bool pinned; int count; } gr[32]; /* F004 the list by folder: runs in list order */
     bool hk_staged; char hk_confirm[80], hk_confirm_sid[48], hk_confirm_path[256]; int64_t hk_confirm_at; /* the discard armed by a first click: that hunk, session and file */ /* staged hunks shown; a discard waiting for its second click */
     char hk_path[256]; int nhk; bool hk_more; struct { char id[80]; char *text; } hk[32];
@@ -456,6 +457,8 @@ static void reorder(aa_ui *u, int from, int to) {
     aa_ui_refresh(u);
 }
 void aa_ui_set_pointer_mods(aa_ui *u, int mods) { u->pmods = mods; }
+static void gcol_key(const aa_ui *u, int g, char *out, size_t n) { snprintf(out, n, "%d%s:%s", u->grouped, u->gr[g].pinned ? "p" : "", u->gr[g].key); }
+static int gcol_find(const aa_ui *u, int g) { char k[540]; gcol_key(u, g, k, sizeof k); for (int i = 0; i < u->ngcol; i++) if (!strncmp(u->gcol[i], k, sizeof u->gcol[0] - 1)) return i; return -1; }
 static void session_list(aa_ui *u, aa_canvas *cv, double x, double y, double w, double h) {
     cv->fill(cv->ctx, x, y, w, h, 0, u->th.surface);
     cv->clip(cv->ctx, x, y, w, h);
@@ -473,11 +476,13 @@ static void session_list(aa_ui *u, aa_canvas *cv, double x, double y, double w, 
             if (ghead) {
                 const char *k = u->gr[gi].key, *b = u->grouped == 2 ? NULL : strrchr(k, '/'); b = b && b[1] ? b + 1 : (*k ? k : u->grouped == 2 ? "This computer" : "No folder");
                 if (u->grouped == 2 && !strcmp(k, "local")) b = "This computer";
-                char gh[300]; snprintf(gh, sizeof gh, "%s%s · %d", u->gr[gi].pinned ? "Pinned · " : "", b, u->gr[gi].count);
-                if (yy + cv->line > y && yy < y + h) tx_fit(cv, x + 16, yy + 6 + cv->ascent, w - 32, gh, AA_FONT_BOLD, u->th.muted);
+                bool shut = gcol_find(u, gi) >= 0;
+                char gh[300]; snprintf(gh, sizeof gh, "%s %s%s · %d", shut ? "▸" : "▾", u->gr[gi].pinned ? "Pinned · " : "", b, u->gr[gi].count);
+                if (yy + cv->line > y && yy < y + h) { tx_fit(cv, x + 16, yy + 6 + cv->ascent, w - 32, gh, AA_FONT_BOLD, u->th.muted); hit(u, x + 8, yy, w - 16, cv->line + 12, H_GHEAD, gi); }
                 yy += cv->line + 12; ghead = false;
             }
             gleft--;
+            if (gcol_find(u, gi) >= 0) { yy -= rh + 2; continue; } /* a collapsed group: its rows take no space */
         }
         if (yy + rh < y || yy > y + h) { continue; }
         sess_t *s = &u->ss[i];
@@ -1523,6 +1528,11 @@ static bool activate(aa_ui *u, const hit_t *t) {
         if (t->idx < u->nset && u->set_edit != t->idx) { u->set_edit = t->idx; cpy(u->set_buf, sizeof u->set_buf, u->set[t->idx].value); }
         return true;
     case H_GROUP: u->grouped = (u->grouped + 1) % 3; aa_ui_refresh(u); return true;
+    case H_GHEAD: if (t->idx < u->ngr) {
+        int f = gcol_find(u, t->idx);
+        if (f >= 0) { memmove(u->gcol[f], u->gcol[f + 1], (size_t)(u->ngcol - f - 1) * sizeof u->gcol[0]); u->ngcol--; }
+        else if (u->ngcol < 16) { char k[540]; gcol_key(u, t->idx, k, sizeof k); cpy(u->gcol[u->ngcol++], sizeof u->gcol[0], k); }
+    } return true;
     case H_STEPS: u->steps_on = !u->steps_on; u->changes = false; u->st_open = -1; free(u->st_out); u->st_out = NULL;
         if (u->steps_on) { u->st_page = 0; steps_load(u); if (u->nsf) { u->st_page = u->sf[0] / ST_PAGE; steps_load(u); step_open(u, u->sf[0]); } } /* opens on the first failure */
         return true;

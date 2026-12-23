@@ -381,13 +381,19 @@ int main(void) {
     }
     { /* F004 the list grouped by folder: a header with the folder's name and count before its sessions */
         draw(u, 1100, 720); CHECK(click(u, "By folder")); draw(u, 1100, 720);
-        bool head = false; for (int i = 0; i < nR; i++) if (R[i].x < 260 && !strncmp(R[i].s, "proj · ", 7) && atoi(R[i].s + 7) > 0) head = true;
-        CHECK(head);
+        const rec *hd = NULL; for (int i = 0; i < nR; i++) if (R[i].x < 260 && !strncmp(R[i].s, "▾ proj · ", 11) && atoi(R[i].s + 11) > 0) hd = &R[i];
+        bool head = hd != NULL; CHECK(head);
+        int rows0 = 0; for (int i = 0; i < nR; i++) if (R[i].x < 260 && R[i].x > 30 && list_y(R[i].s) >= 0) rows0++;
+        if (hd) { double hx = hd->x + 4, hy = hd->y - 4; aa_ui_pointer(u, AA_PTR_DOWN, hx, hy); aa_ui_pointer(u, AA_PTR_UP, hx, hy); draw(u, 1100, 720); }
+        CHECK(find("▸ proj · ") != NULL); /* collapsed: its sessions are hidden */
+        { int rows1 = 0; for (int i = 0; i < nR; i++) if (R[i].x < 260 && R[i].x > 30 && list_y(R[i].s) >= 0) rows1++; CHECK(rows1 < rows0); }
+        hd = find("▸ proj · "); if (hd) { double hx = hd->x + 4, hy = hd->y - 4; aa_ui_pointer(u, AA_PTR_DOWN, hx, hy); aa_ui_pointer(u, AA_PTR_UP, hx, hy); draw(u, 1100, 720); }
+        CHECK(find("▾ proj · ") != NULL);
         CHECK(click(u, "By host")); draw(u, 1100, 720);
-        head = false; for (int i = 0; i < nR; i++) if (R[i].x < 260 && !strncmp(R[i].s, "This computer · ", 16)) head = true;
+        head = false; for (int i = 0; i < nR; i++) if (R[i].x < 260 && strstr(R[i].s, "This computer · ")) head = true;
         CHECK(head);
         CHECK(click(u, "In order")); draw(u, 1100, 720);
-        head = false; for (int i = 0; i < nR; i++) if (R[i].x < 260 && !strncmp(R[i].s, "proj · ", 7)) head = true;
+        head = false; for (int i = 0; i < nR; i++) if (R[i].x < 260 && strstr(R[i].s, "proj · ")) head = true;
         CHECK(!head);
     }
     { /* F014 the settings view: choices, toggles and Reset write the person's own layer */
