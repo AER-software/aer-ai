@@ -508,6 +508,15 @@ int main(void) {
         snprintf(q, sizeof q, "{\"session_id\":\"%s\",\"path\":\"t.txt\",\"relative_to\":\"checkout\",\"reveal\":true,\"dry_run\":true}", g);
         r = call(&CLI, "open.editor", q); CHECK(!aj_bool(r, "ok", false)); aj_free(r);
         snprintf(cmd, sizeof cmd, "cd '%s' && git config --unset core.worktree", rp); CHECK(system(cmd) == 0);
+        /* or at a folder above it: it holds the session folder but is wider than the checkout */
+        snprintf(cmd, sizeof cmd, "cd '%s' && git config core.worktree '%s'", rp, root); CHECK(system(cmd) == 0);
+        snprintf(q, sizeof q, "{\"session_id\":\"%s\",\"path\":\"t.txt\"}", g);
+        r = call(&CLI, "git.hunks", q); CHECK(!aj_bool(r, "ok", false)); aj_free(r);
+        snprintf(q, sizeof q, "{\"session_id\":\"%s\",\"path\":\"subrepo/t.txt\",\"relative_to\":\"checkout\",\"reveal\":true,\"dry_run\":true}", g);
+        r = call(&CLI, "open.editor", q); CHECK_STR(errcode(r), "permission_denied"); aj_free(r);
+        snprintf(cmd, sizeof cmd, "cd '%s' && git config --unset core.worktree", rp); CHECK(system(cmd) == 0);
+        snprintf(q, sizeof q, "{\"session_id\":\"%s\",\"path\":\"t.txt\"}", g);
+        r = call(&CLI, "git.hunks", q); CHECK(aj_bool(r, "ok", false)); aj_free(r); /* back to normal */
     }
     { /* F004/F005: pin first, snooze hides until due, settle filter, batch update, order sort, grouping */
         char o1[48], o2[48], o3[48];

@@ -83,11 +83,13 @@ int main(void) {
 
     /* 2. empty state, both layouts */
     aa_ui *u = aa_ui_new(st, true, false, false);
+    if (!system("command -v fleet >/dev/null 2>&1")) { fprintf(stderr, "fleet is installed here: refusing to run UI tests that could open it\n"); return 1; }
     CHECK(u != NULL && aa_ui_connected(u));
     draw(u, 1100, 720); CHECK(find("No sessions yet") != NULL);
     aa_ui_set_compact(u, true); draw(u, 390, 844); CHECK(find("No sessions yet") != NULL);
     aa_ui_set_compact(u, false);
     CHECK(aer_ai_connect(st, 0, &cl) == AER_AI_OK);
+    { char *o = NULL; CHECK(aer_ai_call(cl, "settings.set", "{\"key\":\"editor.preferred\",\"value\":\"fleet\",\"layer\":\"user\"}", 10, &o) == AER_AI_OK); aer_ai_free(o); } /* not installed: a stray click never opens a real editor */
 
     /* 3. approval: clicking Allow once resolves it and the turn finishes */
     char s1[48], s2[48];
@@ -211,7 +213,6 @@ int main(void) {
             CHECK(aa_ui_shortcut(u, "k", AA_MOD_CMD)); aa_ui_text(u, "Merge the branch"); aa_ui_key(u, AA_KEY_ENTER, 0); draw(u, 1100, 720);
             CHECK(strstr(aa_ui_status(u), "conflicts") != NULL);
             CHECK(find("Merge in progress · 1 conflict") != NULL && find("Continue") == NULL); /* not until resolved */
-            { char *o = NULL; CHECK(aer_ai_call(cl, "settings.set", "{\"key\":\"editor.preferred\",\"value\":\"fleet\",\"layer\":\"user\"}", 10, &o) == AER_AI_OK); aer_ai_free(o); } /* not installed here: nothing opens */
             CHECK(click(u, "Open")); draw(u, 1100, 720); CHECK(strstr(aa_ui_status(u), "fleet is not on PATH") != NULL);
             CHECK(click(u, "Open in editor")); draw(u, 1100, 720); CHECK(strstr(aa_ui_status(u), "fleet is not on PATH") != NULL);
             CHECK(click(u, "Take theirs")); draw(u, 1100, 720);
@@ -226,9 +227,28 @@ int main(void) {
             CHECK(click(u, "Abort")); draw(u, 1100, 720); CHECK(find("Merge in progress") != NULL);
             CHECK(click(u, "Confirm abort")); draw(u, 1100, 720); CHECK(find("Merge in progress") == NULL);
             CHECK(strstr(aa_ui_status(u), "Opened") == NULL);
-            { char *o = NULL; CHECK(aer_ai_call(cl, "settings.revert", "{\"key\":\"editor.preferred\",\"layer\":\"user\"}", 10, &o) == AER_AI_OK); aer_ai_free(o); }
             snprintf(cmd, sizeof cmd, "cd '%s' && test \"$(git rev-parse HEAD)\" = \"$(cat ../head0)\" && test -z \"$(git status --porcelain)\"", proj); CHECK(system(cmd) == 0);
         }
+        CHECK(click(u, "Transcript")); draw(u, 1100, 720);
+    }
+    { /* F054 root test mode from Changes: the root folder runs the session's commit, then goes back */
+        char rd[400], sid[48], q[700], *o = NULL, wtp[600] = "";
+        snprintf(rd, sizeof rd, "%s/r54ui", root);
+        snprintf(cmd, sizeof cmd, "mkdir -p '%s' && cd '%s' && git init -q -b main && echo v1 > a.txt && git add . && git -c user.email=t@t -c user.name=t commit -qm init", rd, rd); CHECK(system(cmd) == 0);
+        open_sess(rd, "Root test", "echo", ",\"worktree\":true", sid); CHECK(wait_state(sid, "succeeded"));
+        snprintf(q, sizeof q, "{\"session_id\":\"%s\"}", sid);
+        if (aer_ai_call(cl, "session.read", q, 10, &o) == AER_AI_OK && o) { const char *p = strstr(o, "\"cwd\":\""); if (p) snprintf(wtp, sizeof wtp, "%.*s", (int)strcspn(p + 7, "\""), p + 7); }
+        aer_ai_free(o); o = NULL; CHECK(wtp[0] != 0);
+        snprintf(cmd, sizeof cmd, "cd '%s' && echo v2 > a.txt && git -c user.email=t@t -c user.name=t commit -qam v2", wtp); CHECK(system(cmd) == 0);
+        char lk[96]; snprintf(lk, sizeof lk, "aerai://session/%s", sid); CHECK(aa_ui_open_link(u, lk)); draw(u, 1100, 720);
+        CHECK(click(u, "Changes")); draw(u, 1100, 720);
+        CHECK(find("Run this session's commit in the root folder") != NULL);
+        CHECK(click(u, "Test in root")); draw(u, 1100, 720);
+        CHECK(find("Testing in the root folder") != NULL);
+        snprintf(cmd, sizeof cmd, "test \"$(cat '%s/a.txt')\" = v2", rd); CHECK(system(cmd) == 0);
+        CHECK(click(u, "Release root")); draw(u, 1100, 720);
+        CHECK(find("Run this session's commit in the root folder") != NULL);
+        snprintf(cmd, sizeof cmd, "cd '%s' && test \"$(cat a.txt)\" = v1 && test \"$(git symbolic-ref --short HEAD)\" = main", rd); CHECK(system(cmd) == 0);
         CHECK(click(u, "Transcript")); draw(u, 1100, 720);
     }
     { /* F003: drafts stay with their session across switches and a restart; a sent message leaves none */
@@ -449,12 +469,16 @@ int main(void) {
         CHECK(au != NULL);
         if (au) { aa_ui_pointer(u, AA_PTR_DOWN, au->x + 2, au->y - 4); aa_ui_pointer(u, AA_PTR_UP, au->x + 2, au->y - 4); draw(u, 1100, 720); }
         CHECK(aer_ai_call(cl, "settings.get", "{\"key\":\"session.mode\"}", 10, &o) == AER_AI_OK && o && strstr(o, "\"value\":\"auto\"") && strstr(o, "\"source\":\"user\"")); aer_ai_free(o); o = NULL;
-        CHECK(click(u, "Reset")); draw(u, 1100, 720);
+        { const rec *mr = find("session.mode"), *rs = NULL; /* the Reset on that setting's row (editor.preferred is set for this run too) */
+          for (int i = 0; mr && i < nR; i++) if (!strcmp(R[i].s, "Reset") && R[i].y > mr->y && (!rs || R[i].y < rs->y)) rs = &R[i];
+          CHECK(rs != NULL); if (rs) { aa_ui_pointer(u, AA_PTR_DOWN, rs->x + 2, rs->y - 4); aa_ui_pointer(u, AA_PTR_UP, rs->x + 2, rs->y - 4); } draw(u, 1100, 720); }
         CHECK(aer_ai_call(cl, "settings.get", "{\"key\":\"session.mode\"}", 10, &o) == AER_AI_OK && o && strstr(o, "\"value\":\"ask\"")); aer_ai_free(o); o = NULL;
         { const rec *off = NULL; for (int i = 0; i < nR && !off; i++) if (!strcmp(R[i].s, "Off")) off = &R[i]; /* the first toggle: session.worktree */
           CHECK(off != NULL); if (off) { aa_ui_pointer(u, AA_PTR_DOWN, off->x + 2, off->y - 4); aa_ui_pointer(u, AA_PTR_UP, off->x + 2, off->y - 4); } draw(u, 1100, 720); }
         CHECK(aer_ai_call(cl, "settings.get", "{\"key\":\"session.worktree\"}", 10, &o) == AER_AI_OK && o && strstr(o, "\"value\":\"true\"")); aer_ai_free(o); o = NULL;
-        CHECK(click(u, "Reset")); draw(u, 1100, 720);
+        { const rec *mr = find("session.worktree"), *rs = NULL;
+          for (int k = 0; mr && k < nR; k++) if (!strcmp(R[k].s, "Reset") && R[k].y > mr->y && (!rs || R[k].y < rs->y)) rs = &R[k];
+          CHECK(rs != NULL); if (rs) { aa_ui_pointer(u, AA_PTR_DOWN, rs->x + 2, rs->y - 4); aa_ui_pointer(u, AA_PTR_UP, rs->x + 2, rs->y - 4); } draw(u, 1100, 720); }
         CHECK(aer_ai_call(cl, "settings.get", "{\"key\":\"session.worktree\"}", 10, &o) == AER_AI_OK && o && strstr(o, "\"value\":\"false\"")); aer_ai_free(o); o = NULL;
         /* a number: click its value, type, Return; a value the host refuses is not stored */
         { const rec *v = NULL; for (int i = 0; i < nR; i++) if (!strcmp(R[i].s, "256")) v = &R[i]; /* terminal.retention_mb */

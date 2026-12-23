@@ -39,6 +39,8 @@ MCP clients; event sources (HMAC-signed webhooks); scheduled and routed runs.
 - A coordinator's planner is read-only (mode plan), and its reply is data: only step names, roles, prompts and order are taken from it, and nothing runs until the starter approves the exact steps (by digest); planned workers ask first unless the starter chose otherwise.
 - @path suggestions offer only names that the host reads back as that one file (never an agent: bare names go in as ./name) and that contain no control or bidi characters.
 - Merge and rebase are person-only, use the same hardened git runs as commits (no hooks, no repository merge drivers, pinned program keys), never start with uncommitted changes, and an abort returns the checkout to where it was.
+- Git path commands run from the checkout's top folder only when it is the nearest folder upward with a .git entry; a repository's core.worktree cannot widen what they or open.editor reach.
+- App tests set an editor that is not installed, so a stray click in a test cannot open a real editor.
 - Destructive buttons in the app (hunk discard) confirm on a second click bound to the same object, not a list position.
 - Coordinators advanced by the host act as exactly the caller who started them, re-checked before each step: a revoked device or one without work scope stops the coordinator.
 - Plain shells are for a person at this computer only: agents, schedules, routes and paired devices cannot open one or type into one; no queued input; the host re-checks before starting one (a shell runs commands with no approval).

@@ -386,13 +386,7 @@ static void write_conflicts(aa_jw *w, const char *cwd) {
 }
 /* paths that `target` has and HEAD lacks, present on disk (ignored files, e.g. .env): checking target out would overwrite them silently */
 /* git prints paths from the top of the checkout; the session folder can be below it */
-static bool top_of(const char *cwd, char *out, size_t n) { /* and it must hold cwd: a repository's core.worktree can point anywhere */
-    const char *a[] = { "rev-parse", "--show-toplevel", NULL }; char t[PATH_MAX], rt[PATH_MAX], rc[PATH_MAX];
-    if (!git_line(cwd, a, t, sizeof t) || !realpath(t, rt) || !realpath(cwd, rc)) return false;
-    size_t L = strlen(rt);
-    if (strncmp(rc, rt, L) || (rc[L] != '/' && rc[L] != 0 && strcmp(rt, "/"))) return false;
-    snprintf(out, n, "%s", rt); return true;
-}
+static bool top_of(const char *cwd, char *out, size_t n) { return aa_git_top(cwd, out, n); }
 /* replay: a rebase also writes, one by one, the paths its replayed commits (target..HEAD) add, even ones deleted again later */
 static int ignored_clash(const char *cwd, const char *target, bool replay, aa_buf *hit) {
     char root[PATH_MAX]; if (!top_of(cwd, root, sizeof root)) return -1;

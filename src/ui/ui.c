@@ -38,7 +38,7 @@ typedef struct {
 typedef struct { char key[48], value[96], source[16], choices[160], desc[200]; bool locked, user_ok, boolean; } set_t; /* one setting as the settings view shows it */
 
 enum { V_WORK, V_INBOX, V_NEW, V_PAIR, V_CANVAS, V_SETTINGS };
-enum { H_WM = 100, H_TAB = 1, H_SESSION, H_ALLOW, H_DENY, H_CHOICE, H_NEW, H_SEND, H_PROJECT, H_AGENT, H_MODE, H_BACK, H_STOP, H_INPUT, H_CHANGES, H_FSTAGE, H_FUNSTAGE, H_REVIEW, H_COMMIT, H_PALBG, H_PALBOX, H_PALROW, H_TILE, H_PANE, H_BULK, H_FOPEN, H_HSTAGE, H_MODEL, H_EFFORT, H_MENTION, H_STEPS, H_STPAGE, H_STFAIL, H_STEP, H_HUNSTAGE, H_HDISCARD, H_GROUP, H_SETCHOICE, H_SETRESET, H_SETEDIT, H_HTOGGLE, H_GHEAD, H_RESOLVE, H_GCONT, H_OPENEXT, H_TERM };
+enum { H_WM = 100, H_TAB = 1, H_SESSION, H_ALLOW, H_DENY, H_CHOICE, H_NEW, H_SEND, H_PROJECT, H_AGENT, H_MODE, H_BACK, H_STOP, H_INPUT, H_CHANGES, H_FSTAGE, H_FUNSTAGE, H_REVIEW, H_COMMIT, H_PALBG, H_PALBOX, H_PALROW, H_TILE, H_PANE, H_BULK, H_FOPEN, H_HSTAGE, H_MODEL, H_EFFORT, H_MENTION, H_STEPS, H_STPAGE, H_STFAIL, H_STEP, H_HUNSTAGE, H_HDISCARD, H_GROUP, H_SETCHOICE, H_SETRESET, H_SETEDIT, H_HTOGGLE, H_GHEAD, H_RESOLVE, H_GCONT, H_OPENEXT, H_TERM, H_ROOT };
 typedef struct { double x, y, w, h; int kind, idx; char ref[96]; int rev; } hit_t; /* ref/rev: the object drawn */
 
 #define MAXS 512
@@ -60,6 +60,7 @@ struct aa_ui {
     unsigned frame; /* counts aa_ui_draw calls */
     char shown_dec[48]; int shown_rev; int64_t shown_since; /* approval panel drawn in the last frame */
     hit_t hits[400]; int nhits, hover, pressed;
+    int root_lease; /* F054: 0 free, 1 this session tests in the root, 2 another session does */
     char git_op[8]; int64_t abort_armed; /* F063: a merge or rebase in progress; Abort waits for a second click */
     bool changes; struct { char path[256]; bool staged, unstaged, untracked, conflict; } files[64]; int nfiles; bool files_more;
     char pv_id[24]; char *pv_diff; bool pv_empty;
@@ -266,6 +267,9 @@ void aa_ui_refresh(aa_ui *u) {
         aa_buf a = {0}; aa_buf_puts(&a, "{\"session_id\":"); jesc(&a, u->sel); aa_buf_putc(&a, '}');
         aj *r = call(u, "git.status", a.p, false);
         aa_buf_free(&a);
+        { aa_buf ra = {0}; aa_buf_puts(&ra, "{\"session_id\":"); jesc(&ra, u->sel); aa_buf_putc(&ra, '}');
+          aj *rs = call(u, "root.status", ra.p, false); aa_buf_free(&ra); const aj *l = rs ? aj_get(rs, "lease") : NULL;
+          u->root_lease = !l ? 0 : !strcmp(aj_str(l, "session", ""), u->sel) ? 1 : 2; aj_free(rs); }
         u->nfiles = 0; u->files_more = false; cpy(u->git_op, sizeof u->git_op, r ? aj_str(r, "in_progress", "") : "");
         for (aj *f = r && aj_get(r, "files") ? aj_get(r, "files")->child : NULL; f; f = f->next) {
             if (u->nfiles >= 64) { u->files_more = true; break; }
@@ -820,6 +824,13 @@ static void changes_panel(aa_ui *u, aa_canvas *cv, double x, double y, double w,
     }
     if (any_staged) button(u, cv, x + w - ms(cv, "Review commit", AA_FONT_UI) - 24, yy, "Review commit", true, H_REVIEW, 0);
     yy += rh + 12;
+    { /* F054 root test mode: the repository's main folder on this session's commit, under a lease */
+        double ry = yy;
+        const char *rl = u->root_lease == 1 ? "Testing in the root folder" : u->root_lease == 2 ? "The root folder is being tested by another session" : "Run this session's commit in the root folder";
+        tx(cv, x, ry + cv->ascent + 4, rl, AA_FONT_UI, u->root_lease == 1 ? u->th.accent : u->th.muted);
+        if (u->root_lease != 2) { const char *bl = u->root_lease == 1 ? "Release root" : "Test in root"; button(u, cv, x + w - ms(cv, bl, AA_FONT_UI) - 24, ry, bl, u->root_lease == 1, H_ROOT, u->root_lease); }
+        yy = ry + rh + 12;
+    }
     /* fixed columns: Unstage at the right edge, Stage left of it */
     double uw = ms(cv, "Unstage", AA_FONT_UI) + 24, sw = ms(cv, "Stage", AA_FONT_UI) + 24;
     for (int i = 0; i < u->nfiles && yy < y + h; i++) {
@@ -1642,6 +1653,11 @@ static bool activate(aa_ui *u, const hit_t *t) {
         aa_buf a = {0}; aa_buf_puts(&a, "{\"scope\":\"ui-collapsed\",\"text\":"); aa_json_escape(&a, b.p ? b.p : "", b.n); aa_buf_putc(&a, '}');
         aj_free(call(u, "draft.set", a.p, false)); aa_buf_free(&a); aa_buf_free(&b);
     } return true;
+    case H_ROOT: {
+        aa_buf a = {0}; aa_buf_puts(&a, "{\"session_id\":"); jesc(&a, u->sel); aa_buf_putc(&a, '}');
+        aj *r = call(u, t->idx == 1 ? "root.release" : "root.lease", a.p, true); aa_buf_free(&a);
+        if (r && aj_bool(r, "ok", false)) snprintf(u->status, sizeof u->status, t->idx == 1 ? "The root folder is back on %.80s." : "The root folder now runs this session's commit; Release root when done.", aj_str(r, "branch", ""));
+        aj_free(r); aa_ui_refresh(u); return true; }
     case H_TERM: u->term_on = !u->term_on; u->steps_on = false; u->changes = false; u->find_on = false; if (u->term_on) term_load(u); return true;
     case H_STEPS: u->steps_on = !u->steps_on; u->term_on = false; u->changes = false; u->st_open = -1; free(u->st_out); u->st_out = NULL;
         if (u->steps_on) { u->st_page = 0; steps_load(u); if (u->nsf) { u->st_page = u->sf[0] / ST_PAGE; steps_load(u); step_open(u, u->sf[0]); } } /* opens on the first failure */

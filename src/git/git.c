@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 extern char **environ;
@@ -246,4 +247,22 @@ int aa_git_restore(const char *wt, const char *to, const char *expected, bool fo
     }
     aa_buf_free(&gone);
     return 0;
+}
+
+bool aa_git_top(const char *cwd, char *out, size_t n) {
+    char rc[PATH_MAX], d[PATH_MAX + 8], rt[PATH_MAX]; struct stat st;
+    if (!realpath(cwd, rc)) return false;
+    snprintf(d, sizeof d, "%s", rc);
+    for (;;) { /* nearest folder upward holding .git (folder, or file for a linked worktree) */
+        char g[PATH_MAX + 16]; snprintf(g, sizeof g, "%s/.git", strcmp(d, "/") ? d : "");
+        if (!lstat(g, &st)) break;
+        char *sl = strrchr(d, '/'); if (!sl || !strcmp(d, "/")) return false;
+        if (sl == d) d[1] = 0; else *sl = 0;
+    }
+    aa_buf o = {0}; const char *a[] = { "rev-parse", "--show-toplevel", NULL };
+    int r = aa_git(rc, a, &o, 20000);
+    while (o.n && (o.p[o.n - 1] == '\n' || o.p[o.n - 1] == '\r')) o.n--;
+    char t[PATH_MAX]; snprintf(t, sizeof t, "%.*s", (int)o.n, o.p ? o.p : ""); aa_buf_free(&o);
+    if (r || !t[0] || !realpath(t, rt) || strcmp(rt, d)) return false; /* git's top is that folder, nothing wider */
+    snprintf(out, n, "%s", rt); return true;
 }

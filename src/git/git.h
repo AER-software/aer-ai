@@ -10,6 +10,9 @@ typedef struct { bool is_git; char root[1024]; char branch[256]; char head[64]; 
 int aa_git_inspect(const char *path, aa_repo *out); /* 0 ok (is_git may be false) */
 /* Run git with argv (no "git" in argv). out may be NULL. Returns exit code, or <0 on spawn error. */
 int aa_git(const char *cwd, const char *const *args, aa_buf *out, int timeout_ms);
+/* The top folder of the checkout holding cwd (real path): the nearest folder upward with a .git entry,
+ * and git must agree; false when a repository's core.worktree points anywhere else. */
+bool aa_git_top(const char *cwd, char *out, size_t n);
 /* same, with extra environment entries (e.g. GIT_CONFIG_COUNT pins) */
 int aa_git_env(const char *cwd, const char *const *args, const char *const *env, aa_buf *out, int timeout_ms);
 /* Creates a worktree at dest on new branch from base ("" = HEAD). */

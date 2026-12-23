@@ -24,14 +24,8 @@ CMD(c_open_editor) {
     char root[PATH_MAX], full[PATH_MAX], want[PATH_MAX];
     if (!realpath(aj_str(s, "cwd", "."), root)) FAIL(E_NOT_FOUND, "the session folder is gone");
     if (sarg(a, "relative_to") && !strcmp(sarg(a, "relative_to"), "checkout")) { /* git's paths count from the top of the checkout */
-        aa_buf t = {0}; const char *ta[] = { "rev-parse", "--show-toplevel", NULL };
-        if (aa_git(root, ta, &t, 10000) || !t.n) { aa_buf_free(&t); FAIL(E_NOT_FOUND, "not a git checkout"); }
-        while (t.n && t.p[t.n - 1] == '\n') t.n--;
-        char tp[PATH_MAX]; snprintf(tp, sizeof tp, "%.*s", (int)t.n, t.p); aa_buf_free(&t);
-        char sess[PATH_MAX]; snprintf(sess, sizeof sess, "%s", root);
-        if (!realpath(tp, root)) FAIL(E_NOT_FOUND, "the checkout is gone");
-        size_t tl = strlen(root); /* the top must hold the session folder: a repository's core.worktree can point anywhere */
-        if (strncmp(sess, root, tl) || (sess[tl] != '/' && sess[tl] != 0)) FAIL(E_DENIED, "the checkout's work tree is outside the session folder's repository");
+        char tp[PATH_MAX]; snprintf(tp, sizeof tp, "%s", root);
+        if (!aa_git_top(tp, root, sizeof root)) FAIL(E_DENIED, "not a git checkout, or its work tree is set elsewhere (core.worktree)");
     }
     snprintf(want, sizeof want, "%s/%s", root, rel);
     if (rel[0] == '/' ? !realpath(rel, full) : !realpath(want, full)) FAIL(E_NOT_FOUND, "no such file");
