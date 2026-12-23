@@ -63,9 +63,12 @@ static const struct { const char *alias, *id; } ALIAS[] = {
     { "kiro-cli", "kiro" }, { "aer-ai-fake-agent", "fixture" }, { "@fixture", "fixture" },
 };
 
+/* a plain terminal: the person's own shell, typed into; not an agent, so not listed by aa_profiles */
+static const aa_profile SHELL_P = { "shell", "Shell", "sh", AL_TERMINAL, AP_PTY, AC_STEER | AC_STATUS, "", "your login shell", "none", "documented" };
 const aa_profile *aa_profiles(size_t *n) { *n = sizeof P / sizeof *P; return P; }
 const aa_profile *aa_profile_find(const char *k) {
     if (!k) return NULL;
+    if (!strcmp(k, "shell")) return &SHELL_P;
     for (size_t i = 0; i < sizeof ALIAS / sizeof *ALIAS; i++) if (!strcasecmp(ALIAS[i].alias, k)) k = ALIAS[i].id;
     for (size_t i = 0; i < sizeof P / sizeof *P; i++) if (!strcmp(P[i].id, k) || !strcmp(P[i].exe, k)) return &P[i];
     return NULL;
@@ -114,6 +117,7 @@ void aa_probe_profile(const aa_profile *p, const char *checkout, const char *ove
         }
     }
     pthread_mutex_unlock(&probe_mu);
+    if (p == &SHELL_P) { snprintf(o->version, sizeof o->version, "shell"); o->st = PS_READY; return; } /* shells have no common version flag */
     const char *argv[] = { o->path, p->version_flag, NULL };
     char out[512]; int code = -1;
     r = aa_run_capture(argv, NULL, 5000, out, sizeof out, &code);
@@ -225,6 +229,7 @@ int aa_build_argv(const aa_profile *p, const char *exe, const aa_start *st, aa_s
         aa_strv_push(a, st->task ? st->task : "");
         return 0;
     case AP_ACP: case AP_PTY:
+        if (p == &SHELL_P) { aa_strv_push(a, "-i"); return 0; } /* the person's shell: messages are typed into it after it starts */
         if (st->mode == AM_ASK || st->mode == AM_PLAN) {
             if (!(p->caps & AC_APPROVAL)) {
                 /* no approval hooks: cannot promise ask-first; refuse rather than silently escalate */

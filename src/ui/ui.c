@@ -963,7 +963,7 @@ static void palette_draw(aa_ui *u, aa_canvas *cv, double w, double h) {
     for (int i = 0; i < u->npr && yy < py + ph; i++, yy += rh) {
         bool cur = i == u->psel;
         if (cur) { cv->fill(cv->ctx, px + 6, yy, pw - 12, rh - 2, 6, u->th.raised); cv->fill(cv->ctx, px + 6, yy + 6, 3, rh - 14, 1.5, u->th.accent); }
-        static const char *const kinds[] = { "Action", "Session", "Found" };
+        static const char *const kinds[] = { "Action", "Session", "Found", "Terminal" }; /* indexed by PK_* */
         double kw = ms(cv, "Session", AA_FONT_UI) + 16;
         tx(cv, px + 16, yy + (rh - cv->line) / 2 + cv->ascent, kinds[u->pr[i].kind], AA_FONT_UI, u->th.muted);
         char row[340]; snprintf(row, sizeof row, "%s%s%s", u->pr[i].label, u->pr[i].sub[0] ? "  ·  " : "", u->pr[i].sub);
@@ -1055,7 +1055,7 @@ static void submit(aa_ui *u) {
 }
 static size_t prev_cp(const char *s, size_t i);
 /* ---------- F008 palette and shortcuts ---------- */
-enum { PK_ACTION, PK_SESSION, PK_HIT };
+enum { PK_ACTION, PK_SESSION, PK_HIT, PK_TERM };
 enum { A_NEW, A_INBOX, A_SESSIONS, A_CHANGES, A_BACK, A_STOP, A_RETRY, A_FORK, A__N };
 static const char *const ACTIONS[A__N] = { "New session", "Inbox", "Sessions", "Show changes / transcript", "Back to the previous session", "Stop this session", "Retry the last message", "Fork this session with the composer text" };
 static const char *const BIND_ACTIONS[] = { "palette", "new", "inbox", "changes", NULL };
@@ -1086,6 +1086,15 @@ static void pal_update(aa_ui *u) {
             pal_add(u, PK_HIT, 0, aj_str(x, "snippet", ""), aj_str(x, "title", ""), aj_str(x, "session_id", ""), (long long)aj_num(x, "seq", -1));
         }
         aj_free(r);
+        if (u->rest_sel[0]) { /* F037 the open session's whole saved terminal output, newest first */
+            aa_buf b = {0}; aa_buf_puts(&b, "{\"session_id\":"); jesc(&b, u->rest_sel); aa_buf_puts(&b, ",\"query\":"); aa_json_escape(&b, u->pq, u->pql); aa_buf_puts(&b, ",\"max_results\":6,\"newest_first\":true}");
+            aj *tr = call(u, "terminal.search", b.p, false); aa_buf_free(&b);
+            for (aj *x = tr && aj_get(tr, "matches") ? aj_get(tr, "matches")->child : NULL; x; x = x->next) {
+                char sub[64]; snprintf(sub, sizeof sub, "Terminal line %lld", (long long)aj_num(x, "line", 0));
+                pal_add(u, PK_TERM, 0, aj_str(x, "text", ""), sub, u->rest_sel, -1);
+            }
+            aj_free(tr);
+        }
     }
 }
 static void pal_open(aa_ui *u) {

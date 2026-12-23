@@ -77,7 +77,7 @@ int main(void) {
     if (!cli || !fa) { fprintf(stderr, "AA_CLI/AA_FAKE_AGENT not set\n"); return 1; }
     char tmpl[] = "/tmp/aa_ui_XXXXXX", rbuf[PATH_MAX], *root = realpath(mkdtemp(tmpl), rbuf), st[300], proj[300], cmd[900];
     snprintf(st, sizeof st, "%s/state", root); snprintf(proj, sizeof proj, "%s/proj", root);
-    setenv("AER_AI_EXE", cli, 1); setenv("AER_AI_NO_FSYNC", "1", 1);
+    setenv("AER_AI_EXE", cli, 1); setenv("AER_AI_NO_FSYNC", "1", 1); setenv("SHELL", "/bin/sh", 1); /* the host's plain terminals: not the person's own startup files */
     snprintf(cmd, sizeof cmd, "mkdir -p '%s' && cd '%s' && git init -q && git config user.email t@t && git config user.name t && echo x > a && git add a && git commit -qm i", proj, proj);
     CHECK(system(cmd) == 0);
 
@@ -316,6 +316,27 @@ int main(void) {
         aa_ui_pointer(u, AA_PTR_DOWN, lx + 3, 90); aa_ui_pointer(u, AA_PTR_UP, lx + 3, 90); draw(u, 1100, 720);
         aa_ui_describe(u, d, sizeof d); CHECK(strstr(d, "Selected: Left pane") != NULL);
         CHECK(aer_ai_call(cl, "layout.get", "{\"name\":\"main\"}", 10, &o) == AER_AI_OK); CHECK(o && strstr(o, "\"focus\":1") ); aer_ai_free(o); o = NULL; /* the host's focus moved */
+    }
+    { /* F037 the palette searches the open session's saved terminal output */
+        char *o = NULL, q[600], tid[48] = "";
+        snprintf(q, sizeof q, "{\"cwd\":\"%s\",\"kind\":\"terminal\",\"title\":\"Shell find\",\"worktree\":false}", proj);
+        CHECK(aer_ai_call(cl, "session.open", q, 10, &o) == AER_AI_OK);
+        { const char *p = o ? strstr(o, "\"id\":\"") : NULL; if (p) { p += 6; size_t i = 0; while (p[i] && p[i] != '"' && i < 47) { tid[i] = p[i]; i++; } tid[i] = 0; } }
+        aer_ai_free(o); o = NULL; CHECK(tid[0] != 0);
+        snprintf(q, sizeof q, "{\"session_id\":\"%s\",\"prompt\":\"echo pal-marker-$((6*7))\"}", tid); /* the first message starts the shell */
+        { CHECK(aer_ai_call(cl, "session.send", q, 10, &o) == AER_AI_OK); } aer_ai_free(o); o = NULL;
+        bool seen = false;
+        for (int i = 0; i < 100 && !seen; i++) { snprintf(q, sizeof q, "{\"session_id\":\"%s\",\"query\":\"pal-marker-42\"}", tid);
+            if (aer_ai_call(cl, "terminal.search", q, 10, &o) == AER_AI_OK && o && !strstr(o, "\"total_matches\":0")) seen = true;
+            aer_ai_free(o); o = NULL;
+            if (!seen) usleep(50000);
+        }
+        CHECK(seen); /* the shell's output (42, not the typed $((6*7))) reached the log */
+        char lk[96]; snprintf(lk, sizeof lk, "aerai://session/%s", tid); CHECK(aa_ui_open_link(u, lk)); draw(u, 1100, 720);
+        CHECK(aa_ui_shortcut(u, "k", AA_MOD_CMD)); aa_ui_text(u, "pal-marker-42"); draw(u, 1100, 720);
+        { bool row = false; for (int i = 0; i < nR; i++) if (strstr(R[i].s, "pal-marker-42") && strstr(R[i].s, "Terminal line")) row = true; CHECK(row); } /* the output line, labelled with its line number */
+        aa_ui_key(u, AA_KEY_ESCAPE, 0); draw(u, 1100, 720);
+        snprintf(q, sizeof q, "{\"session_id\":\"%s\"}", tid); CHECK(aer_ai_call(cl, "session.stop", q, 10, &o) == AER_AI_OK); aer_ai_free(o); o = NULL;
     }
     { /* an Allow on an Inbox card counts only once that card was drawn unchanged for 600 ms */
         char si[48]; open_sess(proj, "Inbox allow", "exec", ",\"fixture_args\":[\"--exec\",\"true\"]", si);

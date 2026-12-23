@@ -1170,6 +1170,21 @@ char q2[600];
         r = call(&CLI, "terminal.search", qq); CHECK(aj_num(r, "total_matches", 1) == 0); aj_free(r);
         snprintf(qq, sizeof qq, "{\"session_id\":\"%s\",\"query\":\"[redacted]\"}", TS);
         r = call(&CLI, "terminal.search", qq); CHECK(aj_num(r, "total_matches", 0) == 1 && aj_num(r, "lines_scanned", 0) == 1000000); aj_free(r);
+        { /* a plain terminal is the person's shell: the first message starts it and is typed in; agents cannot open or type into one */
+            char q3[400]; snprintf(q3, sizeof q3, "{\"cwd\":\"%s\",\"title\":\"sh\"}", proj);
+            char *oldsh = getenv("SHELL") ? strdup(getenv("SHELL")) : NULL; setenv("SHELL", "/bin/sh", 1); /* not the person's own startup files */
+            aj *r3 = call(&CLI, "terminals.create", q3); if (oldsh) { setenv("SHELL", oldsh, 1); free(oldsh); } CHECK(ok(r3)); char SH[48]; snprintf(SH, sizeof SH, "%s", aj_str(aj_get(r3, "terminal"), "id", "")); aj_free(r3);
+            snprintf(q3, sizeof q3, "{\"session_id\":\"%s\",\"prompt\":\"echo sh-marker-$((6*7))\"}", SH);
+            r3 = call(&CLI, "session.send", q3); if (!ok(r3)) fprintf(stderr, "send: %s\n", aj_str(aj_get(r3, "error"), "message", "")); CHECK(ok(r3)); aj_free(r3);
+            double got = 0;
+            for (int i = 0; i < 300 && got < 1; i++) { aa_host_step(H, 20); snprintf(q3, sizeof q3, "{\"session_id\":\"%s\",\"query\":\"sh-marker-42\"}", SH); r3 = call(&CLI, "terminal.search", q3); got = aj_num(r3, "total_matches", 0); aj_free(r3); }
+            CHECK(got >= 1); /* the shell ran it: 42, not the typed $((6*7)) */
+            { aa_caller ag = { "agent", "x", SH, "local-user", "" };
+              snprintf(q3, sizeof q3, "{\"session_id\":\"%s\",\"prompt\":\"rm -rf x\"}", SH); r3 = call(&ag, "session.send", q3); CHECK(!ok(r3)); aj_free(r3);
+              snprintf(q3, sizeof q3, "{\"cwd\":\"%s\"}", proj); r3 = call(&ag, "terminals.create", q3); CHECK_STR(errcode(r3), "permission_denied"); aj_free(r3); }
+            snprintf(q3, sizeof q3, "{\"session_id\":\"%s\"}", SH); r3 = call(&CLI, "session.stop", q3); aj_free(r3);
+            for (int i = 0; i < 100; i++) aa_host_step(H, 10);
+        }
         { /* retention: a small size limit rotates and counts what goes; an age limit removes old files */
             char T2[48]; char q2[400]; snprintf(q2, sizeof q2, "{\"cwd\":\"%s\",\"agent\":\"fixture\",\"title\":\"term37b\",\"worktree\":false}", proj); open_sess(q2, T2);
             aa_host_term_set_keep(H, 1u << 20); /* rotation at 512 KiB */

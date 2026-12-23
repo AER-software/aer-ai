@@ -674,7 +674,7 @@ int aa_host_start_run(aa_host *h, const char *sid, const char *prompt, aa_buf *e
     if (*aj_str(s, "migrating", "") || aj_get(s, "moved_to")) { aj_free(s); aa_buf_puts(err, "this session is moving or has moved to another machine; it runs only there"); return -1; } /* F096 one writer */
     const aa_profile *p = aa_profile_find(aj_str(s, "agent", "fixture"));
     if (!p) { aj_free(s); aa_buf_puts(err, "unknown agent profile"); return -1; }
-    if (h->o.fixture_only && p->proto != AP_FIXTURE) { aj_free(s); aa_buf_puts(err, "offline test mode: only the fixture agent can run"); return -1; }
+    if (h->o.fixture_only && p->proto != AP_FIXTURE && strcmp(p->id, "shell")) { aj_free(s); aa_buf_puts(err, "offline test mode: only the fixture agent can run"); return -1; }
     int st = aa_state_parse(aj_str(s, "state", "queued"));
     if (st >= 0 && st != AA_ST_QUEUED && !aa_state_terminal((aa_state)st) && st != AA_ST_INTERRUPTED && st != AA_ST_UNCERTAIN) {
         aj_free(s); aa_buf_puts(err, "session is busy"); return -1;
@@ -870,9 +870,11 @@ static int spawn_agent(aa_host *h, const char *sid, int job, aj *s, const aa_pro
     aj_set_str(s, "token_digest", tokdg);
     if (aj_get(s, "replay_prefix")) aj_set_str(s, "replay_prefix", "");
     aj_set_str(s, "state", "starting");
+    bool type_in = r->prof->proto == AP_CLAUDE_STREAM || (!strcmp(p->id, "shell") && *prompt);
+    char *first = type_in ? strdup(prompt) : NULL; /* prompt may point into s, which the store owns (and frees) after sess_save */
     sess_save(h, sid, s);
     aa_host_transition(h, sid, AA_EV_SPAWNED);
-    if (r->prof->proto == AP_CLAUDE_STREAM) aa_host_send_input(h, sid, "user", NULL, false, prompt);
+    if (first) { aa_host_send_input(h, sid, "user", NULL, false, first); free(first); }
     return 0;
 }
 

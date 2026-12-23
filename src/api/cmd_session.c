@@ -126,6 +126,7 @@ int cmd_open_session(aa_host *h, const aa_caller *c, const aj *a, char sid[48], 
     const aa_profile *p = aa_profile_find(agent);
     bool terminal = !strcmp(kind, "terminal") || !strcmp(kind, "shell");
     if (!p && !terminal) FAIL(E_INVALID, "unknown agent '%s'; run `aer-ai agents` to list profiles", agent);
+    if (terminal && c && c->session_id) FAIL(E_DENIED, "agents do not open shells; a shell runs commands with no approval");
     const char *parent = cmd_caller_session(c, a, "parent_session_id");
     aj *ps = parent ? visible_session(h, c, parent) : NULL;
     if (parent && !ps) FAIL(E_NOT_FOUND, "parent session not found");
@@ -466,6 +467,7 @@ static int send_core(ARGS) {
     aj *s0 = sid ? controlled_session(h, c, sid) : NULL;
     if (!s0) FAIL(E_NOT_FOUND, "session not found");
     if (!prompt) FAIL(E_INVALID, "prompt is required");
+    if (!strcmp(aj_str(s0, "agent", ""), "shell") && c && c->session_id) FAIL(E_DENIED, "agents do not type into shells");
     if (aj_bool(s0, "read_only", false)) FAIL(E_CONFLICT, "this session is in use in %s elsewhere, so it is read-only here; import it again when it is idle", aj_str(s0, "imported_from", "another app"));
     if (!strcmp(aj_str(s0, "surface", "chat"), "terminal") && aa_profile_find(aj_str(s0, "agent", "")) && aa_profile_find(aj_str(s0, "agent", ""))->proto != AP_PTY)
         FAIL(E_CONFLICT, "this conversation is open in the agent's terminal; type there, or switch back to chat to send"); /* F017: never a second writer */
