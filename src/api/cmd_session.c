@@ -1159,6 +1159,7 @@ CMD(c_session_redact) {
     aj *s = sid ? visible_session(h, c, sid) : NULL;
     if (!s) FAIL(E_NOT_FOUND, "session not found");
     if (strlen(needle) < 4 || strlen(needle) > (1u << 20)) FAIL(E_INVALID, "text to redact must be 4 characters to 1 MiB");
+    if (cmd_root_carry_held(h, sid)) FAIL(E_CONFLICT, "this session's root test still holds its carried changes; release the root first (root.release), then redact");
     aa_transcript *t = aa_host_transcript(h, sid);
     int n = 0;
     for (size_t k = 0; t && k < t->n; k++) {
@@ -1217,6 +1218,7 @@ CMD(c_session_purge) {
     aj *s = sid ? visible_session(h, c, sid) : NULL;
     if (!s) FAIL(E_NOT_FOUND, "session not found");
     if (live_state(aj_str(s, "state", ""))) FAIL(E_CONFLICT, "stop the session before purging it");
+    if (cmd_root_carry_held(h, sid)) FAIL(E_CONFLICT, "this session's root test still holds its carried changes; release the root first (root.release), then purge");
     aa_coll *ds = aa_host_coll(h, AC_COLL_DECISIONS);
     for (size_t i = ds->n; i-- > 0;) if (!strcmp(aj_str(ds->o[i].v, "session", ""), sid)) aa_host_del(h, AC_COLL_DECISIONS, ds->o[i].id);
     aa_host_transcript_drop(h, sid);

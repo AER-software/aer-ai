@@ -656,6 +656,13 @@ static int dirty_count(const char *root) {
     int n = 0; for (size_t i = 0; i < o.n; i++) if (!o.p[i]) n++;
     aa_buf_free(&o); return n;
 }
+/* a root lease of this session still holding its carried patch (text redaction or purge would miss it) */
+bool cmd_root_carry_held(aa_host *h, const char *sid) {
+    aa_coll *st = aa_host_coll(h, AC_COLL_SETTINGS);
+    for (size_t i = 0; i < st->n; i++)
+        if (!strncmp(st->o[i].id, "root_lease:", 11) && !strcmp(aj_str(st->o[i].v, "session", ""), sid) && *aj_str(st->o[i].v, "carry_hex", "")) return true;
+    return false;
+}
 static void write_lease(aa_jw *w, const aj *l) { /* named fields only: the carried patch stays in the host */
     jw_key(w, "lease"); jw_obj(w);
     static const char *const k[] = { "root", "session", "prev_ref", "prev_sha", "target", "stash", "state", NULL };

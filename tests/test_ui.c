@@ -475,6 +475,23 @@ int main(void) {
         head = false; for (int i = 0; i < nR; i++) if (R[i].x < 260 && strstr(R[i].s, "proj · ")) head = true;
         CHECK(!head);
     }
+    { /* F085/F087 the Automations view: schedules (pause, resume, run now), routes and sources */
+        char *o = NULL, q[700];
+        snprintf(q, sizeof q, "{\"name\":\"Nightly check\",\"prompt\":\"check\",\"in_minutes\":600,\"cwd\":\"%s\",\"agent\":\"fixture\",\"fixture_scenario\":\"echo\"}", proj);
+        CHECK(aer_ai_call(cl, "schedule.create", q, 10, &o) == AER_AI_OK && o && strstr(o, "\"ok\":true")); aer_ai_free(o); o = NULL;
+        snprintf(q, sizeof q, "{\"kind\":\"folder\",\"path\":\"%s\",\"name\":\"proj folder\"}", proj);
+        CHECK(aer_ai_call(cl, "sources.connect", q, 10, &o) == AER_AI_OK); aer_ai_free(o); o = NULL;
+        CHECK(aa_ui_shortcut(u, "k", AA_MOD_CMD)); aa_ui_text(u, "Automations"); aa_ui_key(u, AA_KEY_ENTER, 0); draw(u, 1100, 720);
+        CHECK(find("Nightly check") != NULL && find("proj folder · folder") != NULL && find("No routes") != NULL);
+        CHECK(click(u, "Pause")); draw(u, 1100, 720);
+        CHECK(aer_ai_call(cl, "schedule.list", "{}", 10, &o) == AER_AI_OK && o && strstr(o, "\"paused\":true")); aer_ai_free(o); o = NULL;
+        { bool p2 = false; for (int i = 0; i < nR; i++) if (!strncmp(R[i].s, "Paused · ", 9)) p2 = true; CHECK(p2); }
+        CHECK(click(u, "Resume")); draw(u, 1100, 720);
+        CHECK(aer_ai_call(cl, "schedule.list", "{}", 10, &o) == AER_AI_OK && o && strstr(o, "\"paused\":false")); aer_ai_free(o); o = NULL;
+        CHECK(click(u, "Run now")); draw(u, 1100, 720);
+        CHECK(strstr(aa_ui_status(u), "Started a run of Nightly check") != NULL);
+        CHECK(click(u, "1  Sessions")); draw(u, 1100, 720); CHECK(find("No routes") == NULL);
+    }
     { /* F014 the settings view: choices, toggles and Reset write the person's own layer */
         char *o = NULL;
         CHECK(aa_ui_shortcut(u, "k", AA_MOD_CMD)); aa_ui_text(u, "Settings"); aa_ui_key(u, AA_KEY_ENTER, 0); draw(u, 1100, 720);

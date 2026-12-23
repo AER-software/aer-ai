@@ -2455,6 +2455,7 @@ char q2[600];
         /* a test that edits the carried changes: release refuses, the lease stays */
         snprintf(qq, sizeof qq, "{\"session_id\":\"%s\",\"carry\":true}", S);
         r = call(&CLI, "root.lease", qq); CHECK(ok(r)); aj_free(r);
+        { char q4[300]; snprintf(q4, sizeof q4, "{\"session_id\":\"%s\",\"text\":\"v3 secret\"}", S); aj *rr = call(&CLI, "session.redact", q4); CHECK_STR(errcode(rr), "conflict"); aj_free(rr); } /* the carried patch is not reachable by redaction: release first */
         snprintf(c2, sizeof c2, "cd '%s' && echo edited > a.txt", rd); CHECK(system(c2) == 0);
         snprintf(qq, sizeof qq, "{\"session_id\":\"%s\"}", S);
         r = call(&CLI, "root.release", qq); CHECK_STR(errcode(r), "conflict"); aj_free(r);

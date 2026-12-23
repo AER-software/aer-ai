@@ -37,8 +37,8 @@ typedef struct {
 } dec_t;
 typedef struct { char key[48], value[96], source[16], choices[160], desc[200]; bool locked, user_ok, boolean; } set_t; /* one setting as the settings view shows it */
 
-enum { V_WORK, V_INBOX, V_NEW, V_PAIR, V_CANVAS, V_SETTINGS };
-enum { H_WM = 100, H_TAB = 1, H_SESSION, H_ALLOW, H_DENY, H_CHOICE, H_NEW, H_SEND, H_PROJECT, H_AGENT, H_MODE, H_BACK, H_STOP, H_INPUT, H_CHANGES, H_FSTAGE, H_FUNSTAGE, H_REVIEW, H_COMMIT, H_PALBG, H_PALBOX, H_PALROW, H_TILE, H_PANE, H_BULK, H_FOPEN, H_HSTAGE, H_MODEL, H_EFFORT, H_MENTION, H_STEPS, H_STPAGE, H_STFAIL, H_STEP, H_HUNSTAGE, H_HDISCARD, H_GROUP, H_SETCHOICE, H_SETRESET, H_SETEDIT, H_HTOGGLE, H_GHEAD, H_RESOLVE, H_GCONT, H_OPENEXT, H_TERM, H_ROOT, H_PALDATE };
+enum { V_WORK, V_INBOX, V_NEW, V_PAIR, V_CANVAS, V_SETTINGS, V_AUTO };
+enum { H_WM = 100, H_TAB = 1, H_SESSION, H_ALLOW, H_DENY, H_CHOICE, H_NEW, H_SEND, H_PROJECT, H_AGENT, H_MODE, H_BACK, H_STOP, H_INPUT, H_CHANGES, H_FSTAGE, H_FUNSTAGE, H_REVIEW, H_COMMIT, H_PALBG, H_PALBOX, H_PALROW, H_TILE, H_PANE, H_BULK, H_FOPEN, H_HSTAGE, H_MODEL, H_EFFORT, H_MENTION, H_STEPS, H_STPAGE, H_STFAIL, H_STEP, H_HUNSTAGE, H_HDISCARD, H_GROUP, H_SETCHOICE, H_SETRESET, H_SETEDIT, H_HTOGGLE, H_GHEAD, H_RESOLVE, H_GCONT, H_OPENEXT, H_TERM, H_ROOT, H_PALDATE, H_SCHRUN, H_SCHPAUSE, H_ROUTEON };
 typedef struct { double x, y, w, h; int kind, idx; char ref[96]; int rev; } hit_t; /* ref/rev: the object drawn */
 
 #define MAXS 512
@@ -85,6 +85,9 @@ struct aa_ui {
     bool steps_on; int st_page, st_pages, st_total, nst, nsf, st_open; int sf[8];
     struct { int index; bool ok; char op[24], detail[160]; long tp, tf; } st[15]; char st_final[200], *st_out;
     /* F014 settings view: the effective value of each setting and where it came from; edits go to the user layer */
+    /* F085/F087 the Automations view: schedules, routes (event -> agent) and the sources they listen to */
+    int nsch, nrt, nsrc; struct { char id[48], name[120], desc[200], next[64], last[48]; bool paused; } sch[16];
+    struct { char id[48], desc[240]; bool on; } rt[16]; struct { char name[120], kind[16], problem[160]; bool working; } src[16];
     int nset, set_edit; char set_buf[200]; double set_scroll; /* set_edit: the row whose value is being typed, -1 none */ set_t set[24];
     int ngcol; bool gcol_loaded; char gcol[16][512]; /* collapsed groups by key ("p:" prefix for a pinned run) */
     int grouped; int ngr; /* 0 in order, 1 by folder, 2 by host, 3 by parent */ struct { char key[512]; bool pinned; int count; } gr[32]; /* F004 the list by folder: runs in list order */
@@ -1052,6 +1055,62 @@ static void term_panel(aa_ui *u, aa_canvas *cv, double x, double y, double w, do
     }
     cv->unclip(cv->ctx);
 }
+static void auto_load(aa_ui *u) {
+    u->nsch = u->nrt = u->nsrc = 0;
+    aj *r = call(u, "schedule.list", "{}", false);
+    for (const aj *x = r && aj_get(r, "schedules") ? aj_get(r, "schedules")->child : NULL; x && u->nsch < 16; x = x->next) {
+        cpy(u->sch[u->nsch].id, sizeof u->sch[0].id, aj_str(x, "id", "")); cpy_shown(u->sch[u->nsch].name, sizeof u->sch[0].name, aj_str(x, "name", aj_str(x, "prompt", "")));
+        cpy_shown(u->sch[u->nsch].desc, sizeof u->sch[0].desc, aj_str(x, "description", "")); cpy_shown(u->sch[u->nsch].next, sizeof u->sch[0].next, aj_str(x, "next_run_text", ""));
+        const aj *rr = aj_get(x, "recent_runs"); const aj *lr = rr && rr->len ? aj_at(rr, rr->len - 1) : NULL;
+        cpy_shown(u->sch[u->nsch].last, sizeof u->sch[0].last, lr ? aj_str(lr, "outcome", aj_str(lr, "state", "")) : "");
+        u->sch[u->nsch].paused = aj_bool(x, "paused", false); u->nsch++;
+    }
+    aj_free(r);
+    r = call(u, "routes.list", "{}", false);
+    for (const aj *x = r && aj_get(r, "routes") ? aj_get(r, "routes")->child : NULL; x && u->nrt < 16; x = x->next) {
+        cpy(u->rt[u->nrt].id, sizeof u->rt[0].id, aj_str(x, "id", "")); cpy_shown(u->rt[u->nrt].desc, sizeof u->rt[0].desc, aj_str(x, "description", "")); u->rt[u->nrt].on = aj_bool(x, "on", true); u->nrt++;
+    }
+    aj_free(r);
+    r = call(u, "sources.list", "{}", false);
+    for (const aj *x = r && aj_get(r, "sources") ? aj_get(r, "sources")->child : NULL; x && u->nsrc < 16; x = x->next) {
+        cpy_shown(u->src[u->nsrc].name, sizeof u->src[0].name, aj_str(x, "name", "")); cpy_shown(u->src[u->nsrc].kind, sizeof u->src[0].kind, aj_str(x, "kind", ""));
+        cpy_shown(u->src[u->nsrc].problem, sizeof u->src[0].problem, aj_str(x, "problem", "")); u->src[u->nsrc].working = aj_bool(x, "working", false); u->nsrc++;
+    }
+    aj_free(r);
+}
+static void auto_view(aa_ui *u, aa_canvas *cv, double x, double y, double w, double h) {
+    cv->fill(cv->ctx, x, y, w, h, 0, u->th.bg);
+    cv->clip(cv->ctx, x, y, w, h);
+    double pad = 24, yy = y + 16, bh = u->touch ? 44 : 28;
+    tx(cv, x + pad, yy + cv->ascent, "Schedules", AA_FONT_BOLD, u->th.text); yy += cv->line + 10;
+    if (!u->nsch) { tx(cv, x + pad, yy + cv->ascent, "No schedules.", AA_FONT_UI, u->th.muted); yy += cv->line + 10; }
+    for (int i = 0; i < u->nsch; i++) {
+        double rw = ms(cv, "Run now", AA_FONT_UI) + 24, pw2 = ms(cv, "Resume", AA_FONT_UI) + 24;
+        tx_fit(cv, x + pad, yy + cv->ascent, w - 2 * pad - rw - pw2 - 24, u->sch[i].name, AA_FONT_UI, u->th.text);
+        button_ref(u, cv, x + w - pad - rw, yy - 4, "Run now", false, H_SCHRUN, i, u->sch[i].id, 0);
+        button_ref(u, cv, x + w - pad - rw - 8 - pw2, yy - 4, u->sch[i].paused ? "Resume" : "Pause", false, H_SCHPAUSE, i, u->sch[i].id, u->sch[i].paused);
+        yy += cv->line + 4;
+        char sub[400]; snprintf(sub, sizeof sub, "%s%s%s%s%s", u->sch[i].paused ? "Paused · " : "", u->sch[i].desc, u->sch[i].next[0] && !u->sch[i].paused ? " · next " : "", u->sch[i].paused ? "" : u->sch[i].next, u->sch[i].last[0] ? " · last: " : "");
+        if (u->sch[i].last[0]) { size_t L = strlen(sub); snprintf(sub + L, sizeof sub - L, "%s", u->sch[i].last); }
+        tx_fit(cv, x + pad, yy + cv->ascent, w - 2 * pad - rw - pw2 - 24, sub, AA_FONT_UI, u->th.muted);
+        yy += cv->line + bh / 2 + 8;
+    }
+    yy += 8; tx(cv, x + pad, yy + cv->ascent, "Routes", AA_FONT_BOLD, u->th.text); yy += cv->line + 10;
+    if (!u->nrt) { tx(cv, x + pad, yy + cv->ascent, "No routes: events start no agents.", AA_FONT_UI, u->th.muted); yy += cv->line + 10; }
+    for (int i = 0; i < u->nrt; i++) {
+        double ow = ms(cv, "Off", AA_FONT_UI) + 24;
+        tx_fit(cv, x + pad, yy + cv->ascent, w - 2 * pad - ow - 16, u->rt[i].desc, AA_FONT_UI, u->rt[i].on ? u->th.text : u->th.muted);
+        button_ref(u, cv, x + w - pad - ow, yy - 4, u->rt[i].on ? "On" : "Off", u->rt[i].on, H_ROUTEON, i, u->rt[i].id, u->rt[i].on);
+        yy += cv->line + bh / 2 + 8;
+    }
+    yy += 8; tx(cv, x + pad, yy + cv->ascent, "Sources", AA_FONT_BOLD, u->th.text); yy += cv->line + 10;
+    if (!u->nsrc) { tx(cv, x + pad, yy + cv->ascent, "No sources connected.", AA_FONT_UI, u->th.muted); yy += cv->line + 10; }
+    for (int i = 0; i < u->nsrc; i++) {
+        char ln[400]; snprintf(ln, sizeof ln, "%s · %s · %s%s%s", u->src[i].name, u->src[i].kind, u->src[i].working ? "working" : "not working", u->src[i].problem[0] ? ": " : "", u->src[i].problem);
+        tx_fit(cv, x + pad, yy + cv->ascent, w - 2 * pad, ln, AA_FONT_UI, u->src[i].working ? u->th.text : u->th.red); yy += cv->line + 8;
+    }
+    cv->unclip(cv->ctx);
+}
 static void settings_load(aa_ui *u) {
     u->nset = 0;
     aj *r = call(u, "settings.get", "{}", false);
@@ -1263,6 +1322,7 @@ static void draw_views(aa_ui *u, aa_canvas *cv, double w, double h) {
     if (u->view == V_NEW) { new_view(u, cv, 0, top, w, bh); return; }
     if (u->view == V_CANVAS) { canvas_view(u, cv, 0, top, w, bh); return; }
     if (u->view == V_SETTINGS) { settings_view(u, cv, 0, top, w, bh); return; }
+    if (u->view == V_AUTO) { auto_view(u, cv, 0, top, w, bh); return; }
     if (u->compact) {
         if (u->detail && sel_sess(u)) workspace_main(u, cv, 0, top, w, bh);
         else session_list(u, cv, 0, top, w, bh);
@@ -1396,8 +1456,8 @@ static void submit(aa_ui *u) {
 static size_t prev_cp(const char *s, size_t i);
 /* ---------- F008 palette and shortcuts ---------- */
 enum { PK_ACTION, PK_SESSION, PK_HIT, PK_TERM };
-enum { A_NEW, A_INBOX, A_SESSIONS, A_CHANGES, A_BACK, A_STOP, A_RETRY, A_FORK, A_SETTINGS, A_MERGE, A_REBASE, A__N };
-static const char *const ACTIONS[A__N] = { "New session", "Inbox", "Sessions", "Show changes / transcript", "Back to the previous session", "Stop this session", "Retry the last message", "Fork this session with the composer text", "Settings", "Merge the branch named in the composer into this session", "Rebase this session onto the branch named in the composer" };
+enum { A_NEW, A_INBOX, A_SESSIONS, A_CHANGES, A_BACK, A_STOP, A_RETRY, A_FORK, A_SETTINGS, A_MERGE, A_REBASE, A_AUTO, A__N };
+static const char *const ACTIONS[A__N] = { "New session", "Inbox", "Sessions", "Show changes / transcript", "Back to the previous session", "Stop this session", "Retry the last message", "Fork this session with the composer text", "Settings", "Merge the branch named in the composer into this session", "Rebase this session onto the branch named in the composer", "Automations" };
 static const char *const BIND_ACTIONS[] = { "palette", "new", "inbox", "changes", NULL };
 static const char *const BIND_DEFAULT[] = { "k", "n", "i", "g", NULL };
 static const char *const RESERVED[] = { "q", "w", "v", "c", "x", "a", "z", NULL }; /* the platform's own Cmd/Ctrl keys */
@@ -1548,6 +1608,7 @@ static void run_action(aa_ui *u, int a) {
           }
           aj_free(r); aa_ui_refresh(u); }
         break;
+    case A_AUTO: u->view = V_AUTO; auto_load(u); break;
     case A_SETTINGS: u->view = V_SETTINGS; u->set_edit = -1; settings_load(u); break;
     case A_FORK: /* F027: a new session in the same folder that starts from a labelled summary of this one */
         if (!u->sel[0]) break;
@@ -1669,6 +1730,15 @@ static bool activate(aa_ui *u, const hit_t *t) {
         aj *r = call(u, t->idx == 1 ? "root.release" : "root.lease", a.p, true); aa_buf_free(&a);
         if (r && aj_bool(r, "ok", false)) snprintf(u->status, sizeof u->status, t->idx == 1 ? "The root folder is back on %.80s." : "The root folder now runs this session's commit; Release root when done.", aj_str(r, "branch", ""));
         aj_free(r); aa_ui_refresh(u); return true; }
+    case H_SCHRUN: case H_SCHPAUSE: case H_ROUTEON: { /* bound to the object drawn: a reload can reorder the rows */
+        bool rt = t->kind == H_ROUTEON; int n = rt ? u->nrt : u->nsch;
+        if (t->idx >= n || strcmp(t->ref, rt ? u->rt[t->idx].id : u->sch[t->idx].id)) return true;
+        aa_buf a = {0}; aa_buf_puts(&a, rt ? "{\"route_id\":" : "{\"schedule_id\":"); jesc(&a, t->ref);
+        if (rt) aa_buf_puts(&a, t->rev ? ",\"on\":false" : ",\"on\":true");
+        aa_buf_putc(&a, '}');
+        aj *r = call(u, rt ? "routes.update" : t->kind == H_SCHRUN ? "schedule.run" : t->rev ? "schedule.resume" : "schedule.pause", a.p, true); aa_buf_free(&a);
+        if (r && aj_bool(r, "ok", false) && t->kind == H_SCHRUN) snprintf(u->status, sizeof u->status, "Started a run of %.80s.", u->sch[t->idx].name);
+        aj_free(r); auto_load(u); return true; }
     case H_PALDATE: if (u->pal && t->idx >= 0 && t->idx < 4) { /* drop the query's date words, then add the chosen one */
         static const char *const dw[4] = { "", "since:1d", "since:7d", "since:30d" };
         char nq[sizeof u->pq]; size_t nl = 0;
