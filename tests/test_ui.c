@@ -398,6 +398,19 @@ int main(void) {
         CHECK(aer_ai_call(cl, "settings.get", "{\"key\":\"session.worktree\"}", 10, &o) == AER_AI_OK && o && strstr(o, "\"value\":\"true\"")); aer_ai_free(o); o = NULL;
         CHECK(click(u, "Reset")); draw(u, 1100, 720);
         CHECK(aer_ai_call(cl, "settings.get", "{\"key\":\"session.worktree\"}", 10, &o) == AER_AI_OK && o && strstr(o, "\"value\":\"false\"")); aer_ai_free(o); o = NULL;
+        /* a number: click its value, type, Return; a value the host refuses is not stored */
+        { const rec *v = NULL; for (int i = 0; i < nR; i++) if (!strcmp(R[i].s, "256")) v = &R[i]; /* terminal.retention_mb */
+          CHECK(v != NULL);
+          if (v) { aa_ui_pointer(u, AA_PTR_DOWN, v->x + 2, v->y - 4); aa_ui_pointer(u, AA_PTR_UP, v->x + 2, v->y - 4); draw(u, 1100, 720); }
+          for (int i = 0; i < 3; i++) aa_ui_key(u, AA_KEY_BACKSPACE, 0);
+          aa_ui_text(u, "64"); aa_ui_key(u, AA_KEY_ENTER, 0); draw(u, 1100, 720);
+          CHECK(aer_ai_call(cl, "settings.get", "{\"key\":\"terminal.retention_mb\"}", 10, &o) == AER_AI_OK && o && strstr(o, "\"value\":\"64\"")); aer_ai_free(o); o = NULL;
+          const rec *v2 = NULL; for (int i = 0; i < nR; i++) if (!strcmp(R[i].s, "64")) v2 = &R[i];
+          if (v2) { aa_ui_pointer(u, AA_PTR_DOWN, v2->x + 2, v2->y - 4); aa_ui_pointer(u, AA_PTR_UP, v2->x + 2, v2->y - 4); draw(u, 1100, 720); }
+          for (int i = 0; i < 3; i++) aa_ui_key(u, AA_KEY_BACKSPACE, 0);
+          aa_ui_text(u, "0"); aa_ui_key(u, AA_KEY_ENTER, 0); draw(u, 1100, 720); /* below the minimum */
+          CHECK(aer_ai_call(cl, "settings.get", "{\"key\":\"terminal.retention_mb\"}", 10, &o) == AER_AI_OK && o && strstr(o, "\"value\":\"64\"")); aer_ai_free(o); o = NULL;
+          CHECK(aer_ai_call(cl, "settings.revert", "{\"key\":\"terminal.retention_mb\",\"layer\":\"user\"}", 10, &o) == AER_AI_OK); aer_ai_free(o); o = NULL; }
         aa_ui_key(u, AA_KEY_ESCAPE, 0); draw(u, 1100, 720);
     }
     { /* F018 the New view offers the agent's enabled models when it can pick one, effort only where supported */
