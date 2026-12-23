@@ -1423,7 +1423,7 @@ CMD(c_device_revoke) {
  * a restart restores it. Agents have no access. */
 /* key draft:<org>:<scope>; a session scope must be a session the caller can see */
 static int draft_key(aa_host *h, const aa_caller *c, const char *sc, char *id, size_t n, aa_buf *err) {
-    if (strcmp(sc, "new")) { aj *s = obj_get(h, AC_COLL_SESSIONS, sc); if (!s || !cmd_visible(h, c, s)) { aa_buf_puts(err, "session not found"); return E_NOT_FOUND; } }
+    if (strcmp(sc, "new") && strcmp(sc, "ui-collapsed")) { aj *s = obj_get(h, AC_COLL_SESSIONS, sc); if (!s || !cmd_visible(h, c, s)) { aa_buf_puts(err, "session not found"); return E_NOT_FOUND; } }
     snprintf(id, n, "draft:%s:%s", c && c->org ? c->org : "", sc);
     return 0;
 }

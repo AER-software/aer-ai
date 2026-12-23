@@ -82,7 +82,7 @@ struct aa_ui {
     struct { int index; bool ok; char op[24], detail[160]; long tp, tf; } st[15]; char st_final[200], *st_out;
     /* F014 settings view: the effective value of each setting and where it came from; edits go to the user layer */
     int nset, set_edit; char set_buf[200]; double set_scroll; /* set_edit: the row whose value is being typed, -1 none */ set_t set[24];
-    int ngcol; char gcol[16][512]; /* collapsed groups by key ("p:" prefix for a pinned run) */
+    int ngcol; bool gcol_loaded; char gcol[16][512]; /* collapsed groups by key ("p:" prefix for a pinned run) */
     int grouped; int ngr; /* 0 in order, 1 by folder, 2 by host, 3 by parent */ struct { char key[512]; bool pinned; int count; } gr[32]; /* F004 the list by folder: runs in list order */
     bool hk_staged; char hk_confirm[80], hk_confirm_sid[48], hk_confirm_path[256]; int64_t hk_confirm_at; /* the discard armed by a first click: that hunk, session and file */ /* staged hunks shown; a discard waiting for its second click */
     char hk_path[256]; int nhk; bool hk_more; struct { char id[80]; char *text; } hk[32];
@@ -175,6 +175,12 @@ static void hunks_load(aa_ui *u);
 void aa_ui_refresh(aa_ui *u) {
     u->stale = true;
     if (u->view == V_PAIR) return;
+    if (!u->gcol_loaded) { /* collapsed groups are kept for the person by the host, like a draft */
+        u->gcol_loaded = true; u->ngcol = 0;
+        aj *g = call(u, "draft.get", "{\"scope\":\"ui-collapsed\"}", false);
+        for (const char *t = g ? aj_str(g, "text", "") : ""; *t && u->ngcol < 16; ) { size_t n = strcspn(t, "\n"); if (n && n < sizeof u->gcol[0]) snprintf(u->gcol[u->ngcol++], sizeof u->gcol[0], "%.*s", (int)n, t); t += n; if (*t) t++; }
+        aj_free(g);
+    }
     aj *v = call(u, "session.list", u->grouped == 1 ? "{\"sort\":\"order\",\"group_by\":\"folder\"}" : u->grouped == 2 ? "{\"sort\":\"order\",\"group_by\":\"host\"}" : u->grouped == 3 ? "{\"sort\":\"order\",\"group_by\":\"parent\"}" : "{\"sort\":\"order\"}", false); /* a person's order where set, else most recent */
     if (v) {
         u->nss = 0; u->ngr = 0;
@@ -1537,6 +1543,10 @@ static bool activate(aa_ui *u, const hit_t *t) {
         int f = gcol_find(u, t->idx);
         if (f >= 0) { memmove(u->gcol[f], u->gcol[f + 1], (size_t)(u->ngcol - f - 1) * sizeof u->gcol[0]); u->ngcol--; }
         else if (u->ngcol < 16) { char k[540]; gcol_key(u, t->idx, k, sizeof k); cpy(u->gcol[u->ngcol++], sizeof u->gcol[0], k); }
+        /* shortcut: a group key containing a newline is not kept across restarts; fine for folder, host and session-id keys */
+        aa_buf b = {0}; for (int i = 0; i < u->ngcol; i++) { if (i) aa_buf_putc(&b, '\n'); aa_buf_puts(&b, u->gcol[i]); }
+        aa_buf a = {0}; aa_buf_puts(&a, "{\"scope\":\"ui-collapsed\",\"text\":"); aa_json_escape(&a, b.p ? b.p : "", b.n); aa_buf_putc(&a, '}');
+        aj_free(call(u, "draft.set", a.p, false)); aa_buf_free(&a); aa_buf_free(&b);
     } return true;
     case H_STEPS: u->steps_on = !u->steps_on; u->changes = false; u->st_open = -1; free(u->st_out); u->st_out = NULL;
         if (u->steps_on) { u->st_page = 0; steps_load(u); if (u->nsf) { u->st_page = u->sf[0] / ST_PAGE; steps_load(u); step_open(u, u->sf[0]); } } /* opens on the first failure */

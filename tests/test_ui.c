@@ -387,6 +387,8 @@ int main(void) {
         if (hd) { double hx = hd->x + 4, hy = hd->y - 4; aa_ui_pointer(u, AA_PTR_DOWN, hx, hy); aa_ui_pointer(u, AA_PTR_UP, hx, hy); draw(u, 1100, 720); }
         CHECK(find("▸ proj · ") != NULL); /* collapsed: its sessions are hidden */
         { int rows1 = 0; for (int i = 0; i < nR; i++) if (R[i].x < 260 && R[i].x > 30 && list_y(R[i].s) >= 0) rows1++; CHECK(rows1 < rows0); }
+        aa_ui_free(u); u = aa_ui_new(st, true, false, false); CHECK(u != NULL); draw(u, 1100, 720); /* restart: the group stays collapsed */
+        CHECK(click(u, "By folder")); draw(u, 1100, 720); CHECK(find("▸ proj · ") != NULL);
         hd = find("▸ proj · "); if (hd) { double hx = hd->x + 4, hy = hd->y - 4; aa_ui_pointer(u, AA_PTR_DOWN, hx, hy); aa_ui_pointer(u, AA_PTR_UP, hx, hy); draw(u, 1100, 720); }
         CHECK(find("▾ proj · ") != NULL);
         CHECK(click(u, "By host")); draw(u, 1100, 720);
