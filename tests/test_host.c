@@ -2355,6 +2355,15 @@ char q2[600];
                 snprintf(qq, sizeof qq, "{\"source\":\"hook29\",\"event\":\"ping\",\"project\":\"%s\",\"agent\":\"fixture\",\"prompt\":\"handle it\"}", cd);
                 r = call(&ags, "routes.create", qq); CHECK(ok(r)); aj_free(r);
                 aa_coll *rc = aa_host_coll(H, AC_COLL_ROUTES); CHECK(rc->n && !strcmp(aj_str(rc->o[rc->n - 1].v, "deny_tools", ""), "Bash,WebFetch"));
+                { /* a person switching the agent's route off and on does not adopt it: its limits and maker stay */
+                    char rid[48], mm[16], cb[48]; snprintf(rid, sizeof rid, "%s", rc->o[rc->n - 1].id);
+                    snprintf(mm, sizeof mm, "%s", aj_str(rc->o[rc->n - 1].v, "max_mode", "")); snprintf(cb, sizeof cb, "%s", aj_str(rc->o[rc->n - 1].v, "created_by_session", ""));
+                    char q5[200]; snprintf(q5, sizeof q5, "{\"route_id\":\"%s\",\"on\":false}", rid); r = call(&CLI, "routes.update", q5); CHECK(ok(r)); aj_free(r);
+                    snprintf(q5, sizeof q5, "{\"route_id\":\"%s\",\"on\":true}", rid); r = call(&CLI, "routes.update", q5); CHECK(ok(r)); aj_free(r);
+                    const aj *rv = aa_coll_get(aa_host_coll(H, AC_COLL_ROUTES), rid)->v;
+                    CHECK(*cb && !strcmp(aj_str(rv, "created_by_session", ""), cb) && !strcmp(aj_str(rv, "max_mode", ""), mm) && strcmp(mm, "full"));
+                    rc = aa_host_coll(H, AC_COLL_ROUTES);
+                }
                 r = call(&CLI, "events.ingest", "{\"source\":\"hook29\",\"event\":\"ping\",\"payload\":{\"id\":\"e1\",\"title\":\"hello\"}}"); aj_free(r);
                 int64_t te = aa_mono_ms() + 1500; while (aa_mono_ms() < te) aa_host_step(H, 20);
                 const aj *thr = aj_get(aa_coll_get(aa_host_coll(H, AC_COLL_ROUTES), rc->o[rc->n - 1].id)->v, "threads");
@@ -2452,10 +2461,13 @@ char q2[600];
         snprintf(qq, sizeof qq, "{\"session_id\":\"%s\"}", S);
         r = call(&CLI, "root.release", qq); CHECK(ok(r)); aj_free(r);
         snprintf(c2, sizeof c2, "cd '%s' && test \"$(cat a.txt)\" = v1 && test ! -e n.txt && test -z \"$(git status --porcelain)\" && test \"$(git symbolic-ref --short HEAD)\" = main", rd); CHECK(system(c2) == 0);
+        { char jc[1600]; snprintf(jc, sizeof jc, "! grep -rq 'carry_hex' '%s' 2>/dev/null", aa_host_dir(H)); CHECK(system(jc) == 0); } /* the store was rewritten: no carried patch left in the journal */
         /* a test that edits the carried changes: release refuses, the lease stays */
         snprintf(qq, sizeof qq, "{\"session_id\":\"%s\",\"carry\":true}", S);
         r = call(&CLI, "root.lease", qq); CHECK(ok(r)); aj_free(r);
-        { char q4[300]; snprintf(q4, sizeof q4, "{\"session_id\":\"%s\",\"text\":\"v3 secret\"}", S); aj *rr = call(&CLI, "session.redact", q4); CHECK_STR(errcode(rr), "conflict"); aj_free(rr); } /* the carried patch is not reachable by redaction: release first */
+        { char q4[300]; snprintf(q4, sizeof q4, "{\"session_id\":\"%s\",\"text\":\"v3 secret\"}", S); aj *rr = call(&CLI, "session.redact", q4); CHECK_STR(errcode(rr), "conflict"); aj_free(rr);
+          snprintf(q4, sizeof q4, "{\"session_id\":\"%s\"}", S); rr = call(&CLI, "session.purge", q4);
+          CHECK_STR(errcode(rr), "conflict"); CHECK(strstr(aj_str(aj_get(rr, "error"), "message", ""), "root test") || strstr(aj_str(aj_get(rr, "error"), "message", ""), "stop the session")); aj_free(rr); } /* the carried patch is not reachable by redaction: release first */
         snprintf(c2, sizeof c2, "cd '%s' && echo edited > a.txt", rd); CHECK(system(c2) == 0);
         snprintf(qq, sizeof qq, "{\"session_id\":\"%s\"}", S);
         r = call(&CLI, "root.release", qq); CHECK_STR(errcode(r), "conflict"); aj_free(r);

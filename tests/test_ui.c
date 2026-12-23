@@ -483,6 +483,16 @@ int main(void) {
         CHECK(aer_ai_call(cl, "sources.connect", q, 10, &o) == AER_AI_OK); aer_ai_free(o); o = NULL;
         CHECK(aa_ui_shortcut(u, "k", AA_MOD_CMD)); aa_ui_text(u, "Automations"); aa_ui_key(u, AA_KEY_ENTER, 0); draw(u, 1100, 720);
         CHECK(find("Nightly check") != NULL && find("proj folder · folder") != NULL && find("No routes") != NULL);
+        snprintf(q, sizeof q, "{\"source\":\"proj folder\",\"event\":\"change\",\"project\":\"%s\",\"agent\":\"fixture\",\"prompt\":\"look\",\"name\":\"on change\"}", proj);
+        CHECK(aer_ai_call(cl, "routes.create", q, 10, &o) == AER_AI_OK && o && strstr(o, "\"ok\":true")); aer_ai_free(o); o = NULL;
+        CHECK(aa_ui_shortcut(u, "k", AA_MOD_CMD)); aa_ui_text(u, "Automations"); aa_ui_key(u, AA_KEY_ENTER, 0); draw(u, 1100, 720); /* reloads */
+        CHECK(find("No routes") == NULL);
+        { const rec *b = NULL; for (int i = 0; i < nR; i++) if (!strcmp(R[i].s, "On")) b = &R[i];
+          CHECK(b != NULL); if (b) { aa_ui_pointer(u, AA_PTR_DOWN, b->x + 2, b->y - 4); aa_ui_pointer(u, AA_PTR_UP, b->x + 2, b->y - 4); } draw(u, 1100, 720); }
+        CHECK(aer_ai_call(cl, "routes.list", "{}", 10, &o) == AER_AI_OK && o && strstr(o, "\"on\":false")); aer_ai_free(o); o = NULL;
+        { const rec *b = NULL; for (int i = 0; i < nR; i++) if (!strcmp(R[i].s, "Off")) b = &R[i];
+          CHECK(b != NULL); if (b) { aa_ui_pointer(u, AA_PTR_DOWN, b->x + 2, b->y - 4); aa_ui_pointer(u, AA_PTR_UP, b->x + 2, b->y - 4); } draw(u, 1100, 720); }
+        CHECK(aer_ai_call(cl, "routes.list", "{}", 10, &o) == AER_AI_OK && o && strstr(o, "\"on\":true")); aer_ai_free(o); o = NULL;
         CHECK(click(u, "Pause")); draw(u, 1100, 720);
         CHECK(aer_ai_call(cl, "schedule.list", "{}", 10, &o) == AER_AI_OK && o && strstr(o, "\"paused\":true")); aer_ai_free(o); o = NULL;
         { bool p2 = false; for (int i = 0; i < nR; i++) if (!strncmp(R[i].s, "Paused · ", 9)) p2 = true; CHECK(p2); }

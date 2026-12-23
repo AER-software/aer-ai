@@ -762,6 +762,7 @@ CMD(c_root_release) {
     aj *l = aj_clone(l0);
     const char *root = aj_str(l, "root", ""), *ref = aj_str(l, "prev_ref", ""), *sha = aj_str(l, "prev_sha", ""), *stash = aj_str(l, "stash", "");
     const char *ch = aj_str(l, "carry_hex", "");
+    bool had_carry = *ch != 0 || aj_bool(l, "carried", false);
     if (*ch) { /* carried changes come back out only when the root shows exactly them, and nothing else */
         size_t hl = strlen(ch), cn = hl / 2; char *cp = malloc(cn + 1);
         if (!cp || hl % 2) { free(cp); aj_free(l); FAIL(E_INTERNAL, "the recorded carry is damaged (the lease is kept)"); }
@@ -775,7 +776,7 @@ CMD(c_root_release) {
         if (!out && !same) { free(cp); aj_free(l); FAIL(E_CONFLICT, "the carried changes were changed during the test; commit or undo those edits, then release (the lease is kept)"); }
         if (!out && apply_patch_buf(root, cp, cn, true)) { free(cp); aj_free(l); FAIL(E_UNAVAILABLE, "could not take the carried changes back out (the lease is kept)"); }
         free(cp);
-        aj_del(l, "carry_hex"); aa_host_put(h, AC_COLL_SETTINGS, key, aj_clone(l)); /* a retry resumes from the switch back */
+        aj_del(l, "carry_hex"); aj_set_bool(l, "carried", true); aa_host_put(h, AC_COLL_SETTINGS, key, aj_clone(l)); /* a retry resumes from the switch back */
     }
     int dc = dirty_count(root);
     if (dc != 0) { aj_free(l); FAIL(E_CONFLICT, "the root has %d change%s made during the lease; commit or remove them, then release (the lease is kept)", dc < 0 ? 0 : dc, dc == 1 ? "" : "s"); }
@@ -794,6 +795,7 @@ CMD(c_root_release) {
         if (restored) { char ent[32]; snprintf(ent, sizeof ent, "stash@{%d}", idx); const char *dr[] = { "stash", "drop", ent, NULL }; aa_buf o3 = {0}; aa_git(root, dr, &o3, 20000); aa_buf_free(&o3); }
     }
     aa_host_del(h, AC_COLL_SETTINGS, key);
+    if (had_carry && aa_host_checkpoint(h)) jw_kstr(w, "note", "released, but the store could not be rewritten yet: the carried patch stays in the journal until the next rewrite"); /* the patch leaves the journal too */
     jw_kbool(w, "released", true); jw_kstr(w, "branch", *br ? br : sha);
     if (*stash) { jw_kbool(w, "files_restored", restored); if (!restored) jw_kstr(w, "kept_in_stash", stash); }
     aj_free(l);

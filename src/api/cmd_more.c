@@ -982,8 +982,13 @@ CMD(c_route_update) {
         for (const aj *x = g->child; x; x = x->next) if (x->t != AJ_STR || strncmp(x->s, "post:", 5) || strlen(x->s) < 6 || strlen(x->s) > 300 || strchr(x->s, '*')) { aj_free(r); FAIL(E_INVALID, "a grant reads post:<channel or URL>, with no wildcards"); }
     }
     for (const aj *x = a->child; x; x = x->next) if (strcmp(x->key, "route_id") && strcmp(x->key, "_deadline") && strcmp(x->key, "threads") && strcmp(x->key, "max_mode") && strcmp(x->key, "created_by_session")) aj_set(r, x->key, aj_clone(x));
-    stamp_cap(h, c, r); stamp_deny(h, c, r); /* only ever widened: an agent's edit cannot clear it */
-    if (!c || !c->session_id) aj_set_str(r, "created_by_session", ""); /* a person's edit makes it theirs */
+    bool only_on = true; /* switching a route on or off is not a review of what it does */
+    for (const aj *x = a->child; x; x = x->next) if (strcmp(x->key, "route_id") && strcmp(x->key, "_deadline") && strcmp(x->key, "on")) only_on = false;
+    if (!only_on) {
+        stamp_cap(h, c, r); /* only ever widened by a person: an agent's edit cannot raise it */
+        if (!c || !c->session_id) aj_set_str(r, "created_by_session", ""); /* a person's edit makes it theirs */
+    }
+    stamp_deny(h, c, r);
     aa_host_put(h, AC_COLL_ROUTES, id, r);
     aa_buf b = {0}; route_sentence(obj_get(h, AC_COLL_ROUTES, id), &b); jw_kstr(w, "description", aa_buf_cstr(&b)); aa_buf_free(&b);
     return 0;
