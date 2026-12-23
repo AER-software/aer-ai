@@ -686,6 +686,7 @@ static int set_paused(aa_host *h, const aa_caller *c, const aj *a, aa_jw *w, aa_
     const char *id = sarg(a, "schedule_id");
     aj *s0 = sched_ctl(h, c, id); if (!s0) FAIL(E_NOT_FOUND, "schedule not found");
     aj *s = aj_clone(s0); aj_set_bool(s, "paused", p);
+    if (c && c->session_id) stamp_cap(h, c, s); /* an agent resuming its schedule brings it down to its own current mode */
     aa_host_put(h, AC_COLL_SCHEDULES, id, s);
     if (!p) arm(h, id);
     jw_kbool(w, "paused", p);
@@ -984,10 +985,9 @@ CMD(c_route_update) {
     for (const aj *x = a->child; x; x = x->next) if (strcmp(x->key, "route_id") && strcmp(x->key, "_deadline") && strcmp(x->key, "threads") && strcmp(x->key, "max_mode") && strcmp(x->key, "created_by_session")) aj_set(r, x->key, aj_clone(x));
     bool only_on = true; /* switching a route on or off is not a review of what it does */
     for (const aj *x = a->child; x; x = x->next) if (strcmp(x->key, "route_id") && strcmp(x->key, "_deadline") && strcmp(x->key, "on")) only_on = false;
-    if (!only_on) {
-        stamp_cap(h, c, r); /* only ever widened by a person: an agent's edit cannot raise it */
-        if (!c || !c->session_id) aj_set_str(r, "created_by_session", ""); /* a person's edit makes it theirs */
-    }
+    bool agent = c && c->session_id;
+    if (agent || !only_on) stamp_cap(h, c, r); /* an agent's edit only ever lowers it; a person's real edit sets it */
+    if (!agent && !only_on) aj_set_str(r, "created_by_session", ""); /* a person's edit makes it theirs */
     stamp_deny(h, c, r);
     aa_host_put(h, AC_COLL_ROUTES, id, r);
     aa_buf b = {0}; route_sentence(obj_get(h, AC_COLL_ROUTES, id), &b); jw_kstr(w, "description", aa_buf_cstr(&b)); aa_buf_free(&b);

@@ -2362,6 +2362,10 @@ char q2[600];
                     snprintf(q5, sizeof q5, "{\"route_id\":\"%s\",\"on\":true}", rid); r = call(&CLI, "routes.update", q5); CHECK(ok(r)); aj_free(r);
                     const aj *rv = aa_coll_get(aa_host_coll(H, AC_COLL_ROUTES), rid)->v;
                     CHECK(*cb && !strcmp(aj_str(rv, "created_by_session", ""), cb) && !strcmp(aj_str(rv, "max_mode", ""), mm) && strcmp(mm, "full"));
+                    /* the agent itself, its session now in plan mode, switches the route on: the limit drops to plan */
+                    snprintf(q5, sizeof q5, "{\"session_id\":\"%s\",\"mode\":\"plan\"}", S); r = call(&CLI, "session.update", q5); CHECK(ok(r)); aj_free(r);
+                    snprintf(q5, sizeof q5, "{\"route_id\":\"%s\",\"on\":true}", rid); r = call(&ags, "routes.update", q5); CHECK(ok(r)); aj_free(r);
+                    CHECK_STR(aj_str(aa_coll_get(aa_host_coll(H, AC_COLL_ROUTES), rid)->v, "max_mode", ""), "plan");
                     rc = aa_host_coll(H, AC_COLL_ROUTES);
                 }
                 r = call(&CLI, "events.ingest", "{\"source\":\"hook29\",\"event\":\"ping\",\"payload\":{\"id\":\"e1\",\"title\":\"hello\"}}"); aj_free(r);
