@@ -492,6 +492,22 @@ int main(void) {
         r = call(&CLI, "git.discard", q); CHECK(aj_bool(r, "ok", false)); aj_free(r);
         snprintf(cmd, sizeof cmd, "cd '%s' && git diff --cached --name-only | grep -qx sub/u.txt && ! grep -q x28 t.txt && grep -q two t.txt", rp);
         CHECK(system(cmd) == 0);
+        snprintf(q, sizeof q, "{\"session_id\":\"%s\",\"path\":\"t.txt\",\"relative_to\":\"checkout\",\"editor\":\"code\",\"dry_run\":true,\"reveal\":true}", g);
+        r = call(&CLI, "open.editor", q);
+        if (aj_bool(r, "ok", false)) { const aj *av = aj_at(aj_get(r, "argv"), 2); CHECK(av && av->s && strstr(av->s, "/subrepo/t.txt")); } /* git's path, from the top */
+        else CHECK_STR(errcode(r), "unavailable"); /* no xdg-open here: the path itself was found */
+        aj_free(r);
+        snprintf(q, sizeof q, "{\"session_id\":\"%s\",\"path\":\"t.txt\",\"reveal\":true,\"dry_run\":true}", g);
+        r = call(&CLI, "open.editor", q); CHECK_STR(errcode(r), "not_found"); aj_free(r); /* from the session folder there is no t.txt */
+        snprintf(q, sizeof q, "{\"session_id\":\"%s\",\"path\":\"../x\",\"relative_to\":\"checkout\",\"reveal\":true,\"dry_run\":true}", g);
+        r = call(&CLI, "open.editor", q); CHECK(!aj_bool(r, "ok", false)); aj_free(r); /* still only inside the checkout */
+        /* a checkout whose config points its work tree elsewhere: the top must contain the session folder */
+        snprintf(cmd, sizeof cmd, "mkdir -p '%s/elsewhere' && seq 1 5 > '%s/elsewhere/t.txt' && cd '%s' && git config core.worktree '%s/elsewhere'", root, root, rp, root); CHECK(system(cmd) == 0);
+        snprintf(q, sizeof q, "{\"session_id\":\"%s\",\"path\":\"t.txt\"}", g);
+        r = call(&CLI, "git.hunks", q); CHECK(!aj_bool(r, "ok", false)); aj_free(r);
+        snprintf(q, sizeof q, "{\"session_id\":\"%s\",\"path\":\"t.txt\",\"relative_to\":\"checkout\",\"reveal\":true,\"dry_run\":true}", g);
+        r = call(&CLI, "open.editor", q); CHECK(!aj_bool(r, "ok", false)); aj_free(r);
+        snprintf(cmd, sizeof cmd, "cd '%s' && git config --unset core.worktree", rp); CHECK(system(cmd) == 0);
     }
     { /* F004/F005: pin first, snooze hides until due, settle filter, batch update, order sort, grouping */
         char o1[48], o2[48], o3[48];

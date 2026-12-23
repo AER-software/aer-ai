@@ -1657,7 +1657,7 @@ static bool activate(aa_ui *u, const hit_t *t) {
         aj_free(call(u, "git.resolve", a.p, true)); aa_buf_free(&a); aa_ui_refresh(u); return true; }
     case H_OPENEXT: {
         if (t->idx >= 0 && (t->idx >= u->nfiles || strncmp(t->ref, u->files[t->idx].path, sizeof t->ref - 1))) return true;
-        aa_buf a = {0}; aa_buf_puts(&a, "{\"session_id\":"); jesc(&a, u->sel); aa_buf_puts(&a, ",\"path\":"); jesc(&a, t->idx >= 0 ? u->files[t->idx].path : "."); aa_buf_putc(&a, '}');
+        aa_buf a = {0}; aa_buf_puts(&a, "{\"session_id\":"); jesc(&a, u->sel); aa_buf_puts(&a, ",\"path\":"); jesc(&a, t->idx >= 0 ? u->files[t->idx].path : "."); if (t->idx >= 0) aa_buf_puts(&a, ",\"relative_to\":\"checkout\""); aa_buf_putc(&a, '}');
         aj *r = call(u, "open.editor", a.p, true); aa_buf_free(&a);
         if (r && aj_bool(r, "ok", false)) snprintf(u->status, sizeof u->status, "Opened in your editor.");
         aj_free(r); return true; }
