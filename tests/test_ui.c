@@ -375,6 +375,14 @@ int main(void) {
         CHECK(click(u, "Allow once")); CHECK(wait_state(si, "succeeded"));
         aa_ui_refresh(u); draw(u, 1100, 720); CHECK(click(u, "Sessions")); draw(u, 1100, 720);
     }
+    { /* F004 the list grouped by folder: a header with the folder's name and count before its sessions */
+        draw(u, 1100, 720); CHECK(click(u, "By folder")); draw(u, 1100, 720);
+        bool head = false; for (int i = 0; i < nR; i++) if (R[i].x < 260 && !strncmp(R[i].s, "proj · ", 7) && atoi(R[i].s + 7) > 0) head = true;
+        CHECK(head);
+        CHECK(click(u, "In order")); draw(u, 1100, 720);
+        head = false; for (int i = 0; i < nR; i++) if (R[i].x < 260 && !strncmp(R[i].s, "proj · ", 7)) head = true;
+        CHECK(!head);
+    }
     { /* F018 the New view offers the agent's enabled models when it can pick one, effort only where supported */
         char *o = NULL; char d[512];
         CHECK(aer_ai_call(cl, "models.set", "{\"agent\":\"fixture\",\"id\":\"fx-large\",\"alias\":\"large\"}", 10, &o) == AER_AI_OK); aer_ai_free(o); o = NULL;

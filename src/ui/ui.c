@@ -37,7 +37,7 @@ typedef struct {
 } dec_t;
 
 enum { V_WORK, V_INBOX, V_NEW, V_PAIR, V_CANVAS };
-enum { H_WM = 100, H_TAB = 1, H_SESSION, H_ALLOW, H_DENY, H_CHOICE, H_NEW, H_SEND, H_PROJECT, H_AGENT, H_MODE, H_BACK, H_STOP, H_INPUT, H_CHANGES, H_FSTAGE, H_FUNSTAGE, H_REVIEW, H_COMMIT, H_PALBG, H_PALBOX, H_PALROW, H_TILE, H_PANE, H_BULK, H_FOPEN, H_HSTAGE, H_MODEL, H_EFFORT, H_MENTION, H_STEPS, H_STPAGE, H_STFAIL, H_STEP, H_HUNSTAGE, H_HDISCARD };
+enum { H_WM = 100, H_TAB = 1, H_SESSION, H_ALLOW, H_DENY, H_CHOICE, H_NEW, H_SEND, H_PROJECT, H_AGENT, H_MODE, H_BACK, H_STOP, H_INPUT, H_CHANGES, H_FSTAGE, H_FUNSTAGE, H_REVIEW, H_COMMIT, H_PALBG, H_PALBOX, H_PALROW, H_TILE, H_PANE, H_BULK, H_FOPEN, H_HSTAGE, H_MODEL, H_EFFORT, H_MENTION, H_STEPS, H_STPAGE, H_STFAIL, H_STEP, H_HUNSTAGE, H_HDISCARD, H_GROUP };
 typedef struct { double x, y, w, h; int kind, idx; char ref[96]; int rev; } hit_t; /* ref/rev: the object drawn */
 
 #define MAXS 512
@@ -79,6 +79,7 @@ struct aa_ui {
     /* F022 steps: one page of the latest turn's steps, failing ones listed, one step opened */
     bool steps_on; int st_page, st_pages, st_total, nst, nsf, st_open; int sf[8];
     struct { int index; bool ok; char op[24], detail[160]; long tp, tf; } st[15]; char st_final[200], *st_out;
+    bool grouped; int ngr; struct { char key[512]; bool pinned; int count; } gr[32]; /* F004 the list by folder: runs in list order */
     bool hk_staged; char hk_confirm[80], hk_confirm_sid[48], hk_confirm_path[256]; int64_t hk_confirm_at; /* the discard armed by a first click: that hunk, session and file */ /* staged hunks shown; a discard waiting for its second click */
     char hk_path[256]; int nhk; bool hk_more; struct { char id[80]; char *text; } hk[32];
     /* F018 model and reasoning-effort pickers in New: per-agent capabilities, the agent's enabled models */
@@ -168,9 +169,12 @@ static void hunks_load(aa_ui *u);
 void aa_ui_refresh(aa_ui *u) {
     u->stale = true;
     if (u->view == V_PAIR) return;
-    aj *v = call(u, "session.list", "{\"sort\":\"order\"}", false); /* a person's order where set, else most recent */
+    aj *v = call(u, "session.list", u->grouped ? "{\"sort\":\"order\",\"group_by\":\"folder\"}" : "{\"sort\":\"order\"}", false); /* a person's order where set, else most recent */
     if (v) {
-        u->nss = 0;
+        u->nss = 0; u->ngr = 0;
+        for (aj *g = u->grouped && aj_get(v, "groups") ? aj_get(v, "groups")->child : NULL; g && u->ngr < 32; g = g->next) {
+            cpy_shown(u->gr[u->ngr].key, sizeof u->gr[0].key, aj_str(g, "key", "")); u->gr[u->ngr].pinned = aj_bool(g, "pinned", false); u->gr[u->ngr].count = AJ_INT(int, g, "count", 0); u->ngr++;
+        }
         for (aj *s = aj_get(v, "sessions") ? aj_get(v, "sessions")->child : NULL; s && u->nss < MAXS; s = s->next) {
             sess_t *x = &u->ss[u->nss++];
             cpy(x->id, sizeof x->id, aj_str(s, "id", "")); cpy(x->title, sizeof x->title, aj_str(s, "title", "")); cpy(x->agent, sizeof x->agent, aj_str(s, "agent", ""));
@@ -453,9 +457,22 @@ static void session_list(aa_ui *u, aa_canvas *cv, double x, double y, double w, 
     double rh = cv->line * 2 + 16; if (u->touch && rh < 56) rh = 56;
     double yy = y + 8 - u->list_scroll;
     tx(cv, x + 16, yy + cv->ascent + 4, u->nss ? "Sessions" : "No sessions yet", AA_FONT_UI, u->th.muted);
+    if (u->nss) { const char *gl = u->grouped ? "In order" : "By folder"; double gw = ms(cv, gl, AA_FONT_UI) + 16;
+        tx(cv, x + w - 16 - gw + 8, yy + cv->ascent + 4, gl, AA_FONT_UI, u->th.accent); hit(u, x + w - 16 - gw, yy, gw, cv->line + 8, H_GROUP, 0); }
     yy += cv->line + 12;
+    int gi = 0, gleft = u->ngr ? u->gr[0].count : 0; bool ghead = u->ngr > 0;
     if (!u->nss) wrap(cv, x + 16, yy, w - 32, "Press + to start one in a project folder.", strlen("Press + to start one in a project folder."), AA_FONT_UI, u->th.muted, true);
     for (int i = 0; i < u->nss; i++, yy += rh + 2) {
+        if (u->ngr) { /* a header before each folder's run: its name and count */
+            while (gleft == 0 && gi + 1 < u->ngr) { gi++; gleft = u->gr[gi].count; ghead = true; }
+            if (ghead) {
+                const char *k = u->gr[gi].key, *b = strrchr(k, '/'); b = b && b[1] ? b + 1 : (*k ? k : "No folder");
+                char gh[300]; snprintf(gh, sizeof gh, "%s%s · %d", u->gr[gi].pinned ? "Pinned · " : "", b, u->gr[gi].count);
+                if (yy + cv->line > y && yy < y + h) tx_fit(cv, x + 16, yy + 6 + cv->ascent, w - 32, gh, AA_FONT_BOLD, u->th.muted);
+                yy += cv->line + 12; ghead = false;
+            }
+            gleft--;
+        }
         if (yy + rh < y || yy > y + h) { continue; }
         sess_t *s = &u->ss[i];
         bool cur = !strcmp(s->id, u->sel) && !u->compact, hov = hovered(u, H_SESSION, i), picked = msel_has(u, s->id) >= 0;
@@ -1378,6 +1395,7 @@ static bool activate(aa_ui *u, const hit_t *t) {
     case H_INPUT: u->input_focus = true; return true;
     case H_WM: u->wm_action = t->idx; return true;
     case H_CHANGES: u->changes = !u->changes; u->steps_on = false; review(u, false); aa_ui_refresh(u); return true;
+    case H_GROUP: u->grouped = !u->grouped; aa_ui_refresh(u); return true;
     case H_STEPS: u->steps_on = !u->steps_on; u->changes = false; u->st_open = -1; free(u->st_out); u->st_out = NULL;
         if (u->steps_on) { u->st_page = 0; steps_load(u); if (u->nsf) { u->st_page = u->sf[0] / ST_PAGE; steps_load(u); step_open(u, u->sf[0]); } } /* opens on the first failure */
         return true;
@@ -1421,7 +1439,7 @@ bool aa_ui_pointer(aa_ui *u, aa_ptr kind, double x, double y) {
     }
     if (kind == AA_PTR_LEAVE) { u->dragging = false; u->drag_from = -1; }
     if (kind == AA_PTR_MOVE || kind == AA_PTR_LEAVE) { bool ch = i != u->hover; u->hover = i; return ch; }
-    if (kind == AA_PTR_DOWN) { u->pressed = i; u->drag_from = i >= 0 && u->hits[i].kind == H_SESSION ? u->hits[i].idx : -1; u->down_y = y; u->dragging = false; u->drag_to = -1; return false; }
+    if (kind == AA_PTR_DOWN) { u->pressed = i; u->drag_from = i >= 0 && u->hits[i].kind == H_SESSION && !u->grouped ? u->hits[i].idx : -1; /* the person's order is set in the ungrouped list */ u->down_y = y; u->dragging = false; u->drag_to = -1; return false; }
     if (u->dragging) { int f = u->drag_from, t2 = u->drag_to; u->dragging = false; u->drag_from = u->drag_to = -1; u->pressed = -1; reorder(u, f, t2); return true; }
     u->drag_from = -1;
     /* fires on release inside the same target (design: Pressed) */
