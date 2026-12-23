@@ -317,6 +317,18 @@ int main(void) {
         aa_ui_describe(u, d, sizeof d); CHECK(strstr(d, "Selected: Left pane") != NULL);
         CHECK(aer_ai_call(cl, "layout.get", "{\"name\":\"main\"}", 10, &o) == AER_AI_OK); CHECK(o && strstr(o, "\"focus\":1") ); aer_ai_free(o); o = NULL; /* the host's focus moved */
     }
+    { /* F022 Steps: the turn's steps a page at a time; it opens on the failing step with its output */
+        char sf[48]; open_sess(proj, "Steps view", "exec", ",\"fixture_args\":[\"--exec\",\"sh\",\"-c\",\"exit 3\",\"--\"]", sf);
+        CHECK(wait_state(sf, "waiting_approval"));
+        char lk[96]; snprintf(lk, sizeof lk, "aerai://session/%s", sf); CHECK(aa_ui_open_link(u, lk)); aa_ui_refresh(u); draw(u, 1100, 720);
+        usleep(650000); draw(u, 1100, 720); CHECK(click(u, "Allow once"));
+        CHECK(wait_state(sf, "failed")); /* the command failed, so the turn did */
+        aa_ui_refresh(u); draw(u, 1100, 720);
+        CHECK(click(u, "Steps")); draw(u, 1100, 720);
+        CHECK(find("Failed:") != NULL && find("Chat") != NULL);
+        { bool step = false, out = false; for (int i = 0; i < nR; i++) { if (strstr(R[i].s, "Step ") && strstr(R[i].s, "failed")) step = true; if (!strncmp(R[i].s, "command fail", 12)) out = true; } CHECK(step && out); }
+        CHECK(click(u, "Chat")); draw(u, 1100, 720); CHECK(find("Failed:") == NULL);
+    }
     { /* F037 the palette searches the open session's saved terminal output */
         char *o = NULL, q[600], tid[48] = "";
         snprintf(q, sizeof q, "{\"cwd\":\"%s\",\"kind\":\"terminal\",\"title\":\"Shell find\",\"worktree\":false}", proj);

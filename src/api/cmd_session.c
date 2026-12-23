@@ -126,7 +126,10 @@ int cmd_open_session(aa_host *h, const aa_caller *c, const aj *a, char sid[48], 
     const aa_profile *p = aa_profile_find(agent);
     bool terminal = !strcmp(kind, "terminal") || !strcmp(kind, "shell");
     if (!p && !terminal) FAIL(E_INVALID, "unknown agent '%s'; run `aer-ai agents` to list profiles", agent);
-    if (terminal && c && c->session_id) FAIL(E_DENIED, "agents do not open shells; a shell runs commands with no approval");
+    bool shell = terminal || (p && !strcmp(p->id, "shell"));
+    if (shell && !terminal) FAIL(E_INVALID, "a shell opens only as a plain terminal (kind terminal)");
+    /* a shell runs whatever it is given with no approval: only a person at this computer opens one (not agents, schedules, routes or devices) */
+    if (shell && !local_person(c)) FAIL(E_DENIED, "a shell is opened only by a person at this computer; it runs commands with no approval");
     const char *parent = cmd_caller_session(c, a, "parent_session_id");
     aj *ps = parent ? visible_session(h, c, parent) : NULL;
     if (parent && !ps) FAIL(E_NOT_FOUND, "parent session not found");
@@ -250,7 +253,7 @@ int cmd_open_session(aa_host *h, const aa_caller *c, const aj *a, char sid[48], 
     if (terminal) { /* plain terminal: the user's shell in a PTY, no AI involvement */
         aj *s2 = obj_copy(h, AC_COLL_SESSIONS, sid);
         const char *sh = getenv("SHELL") && getenv("SHELL")[0] == '/' ? getenv("SHELL") : "/bin/sh";
-        aj_set_str(s2, "agent", "shell"); aj_set_str(s2, "exe", sh);
+        aj_set_str(s2, "agent", "shell"); aj_set_str(s2, "exe", sh); aj_set_bool(s2, "shell_by_person", true);
         aa_host_put(h, AC_COLL_SESSIONS, sid, s2);
     }
     const char *prompt = sarg(a, "prompt");
@@ -467,7 +470,7 @@ static int send_core(ARGS) {
     aj *s0 = sid ? controlled_session(h, c, sid) : NULL;
     if (!s0) FAIL(E_NOT_FOUND, "session not found");
     if (!prompt) FAIL(E_INVALID, "prompt is required");
-    if (!strcmp(aj_str(s0, "agent", ""), "shell") && c && c->session_id) FAIL(E_DENIED, "agents do not type into shells");
+    if (!strcmp(aj_str(s0, "agent", ""), "shell") && !local_person(c)) FAIL(E_DENIED, "only a person at this computer types into a shell");
     if (aj_bool(s0, "read_only", false)) FAIL(E_CONFLICT, "this session is in use in %s elsewhere, so it is read-only here; import it again when it is idle", aj_str(s0, "imported_from", "another app"));
     if (!strcmp(aj_str(s0, "surface", "chat"), "terminal") && aa_profile_find(aj_str(s0, "agent", "")) && aa_profile_find(aj_str(s0, "agent", ""))->proto != AP_PTY)
         FAIL(E_CONFLICT, "this conversation is open in the agent's terminal; type there, or switch back to chat to send"); /* F017: never a second writer */
@@ -492,6 +495,7 @@ static int send_core(ARGS) {
             jw_kstr(w, "delivery", "steered");
             return 0;
         }
+        if (!strcmp(aj_str(s, "agent", ""), "shell")) { aj_free(s); FAIL(E_CONFLICT, "a shell takes input only while it runs; nothing is queued for later"); }
         aj *q = aj_clone(aj_get(s, "queue")); if (!q || q->t != AJ_ARR) { aj_free(q); q = aj_new(AJ_ARR); }
         if (q->len >= 64) { aj_free(q); aj_free(s); FAIL(E_CONFLICT, "queue is full (64)"); }
         aj_push(q, aj_new_str(prompt)); aj_set(s, "queue", q);
@@ -601,6 +605,7 @@ CMD(c_session_update) {
     if (sarg(a, "mode")) { int m = aa_mode_parse(sarg(a, "mode")); if (m < 0) { aj_free(s); FAIL(E_INVALID, "bad mode"); }
         if (m > cmd_caller_mode_cap(h, c)) { aj_free(s); FAIL(E_DENIED, "an agent cannot raise a mode above its own"); } aj_set_str(s, "mode", sarg(a, "mode")); }
     if (sarg(a, "model")) aj_set_str(s, "model", sarg(a, "model"));
+    if ((aj_get(a, "queue") || aj_get(a, "resume_queue")) && !strcmp(aj_str(s, "agent", ""), "shell")) { aj_free(s); FAIL(E_CONFLICT, "a shell has no message queue"); }
     if (aj_get(a, "queue")) { aj *q = aj_get(a, "queue"); if (q->t != AJ_ARR || q->len > 64) { aj_free(s); FAIL(E_INVALID, "queue must be an array of at most 64 messages"); } aj_set(s, "queue", aj_clone(q)); }
     if (aj_get(a, "resume_queue")) aj_set_bool(s, "queue_paused", !aj_bool(a, "resume_queue", false));
     aa_host_put(h, AC_COLL_SESSIONS, sid, s);

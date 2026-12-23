@@ -37,7 +37,7 @@ typedef struct {
 } dec_t;
 
 enum { V_WORK, V_INBOX, V_NEW, V_PAIR, V_CANVAS };
-enum { H_WM = 100, H_TAB = 1, H_SESSION, H_ALLOW, H_DENY, H_CHOICE, H_NEW, H_SEND, H_PROJECT, H_AGENT, H_MODE, H_BACK, H_STOP, H_INPUT, H_CHANGES, H_FSTAGE, H_FUNSTAGE, H_REVIEW, H_COMMIT, H_PALBG, H_PALBOX, H_PALROW, H_TILE, H_PANE, H_BULK, H_FOPEN, H_HSTAGE, H_MODEL, H_EFFORT, H_MENTION };
+enum { H_WM = 100, H_TAB = 1, H_SESSION, H_ALLOW, H_DENY, H_CHOICE, H_NEW, H_SEND, H_PROJECT, H_AGENT, H_MODE, H_BACK, H_STOP, H_INPUT, H_CHANGES, H_FSTAGE, H_FUNSTAGE, H_REVIEW, H_COMMIT, H_PALBG, H_PALBOX, H_PALROW, H_TILE, H_PANE, H_BULK, H_FOPEN, H_HSTAGE, H_MODEL, H_EFFORT, H_MENTION, H_STEPS, H_STPAGE, H_STFAIL, H_STEP };
 typedef struct { double x, y, w, h; int kind, idx; char ref[48]; int rev; } hit_t; /* ref/rev: the object drawn */
 
 #define MAXS 512
@@ -76,6 +76,9 @@ struct aa_ui {
     /* F005 multi-select and F004 drag reorder in the session list */
     char mids[64][48]; int nm; int pmods; int drag_from, drag_to; double down_y, drag_y; bool dragging;
     /* F060 one file's unstaged hunks, open in the Changes panel */
+    /* F022 steps: one page of the latest turn's steps, failing ones listed, one step opened */
+    bool steps_on; int st_page, st_pages, st_total, nst, nsf, st_open; int sf[8];
+    struct { int index; bool ok; char op[24], detail[160]; } st[15]; char st_final[200], *st_out;
     char hk_path[256]; int nhk; bool hk_more; struct { char id[80]; char *text; } hk[32];
     /* F018 model and reasoning-effort pickers in New: per-agent capabilities, the agent's enabled models */
     int agcap[24]; char models[16][96]; int nmod, model_sel, effort_sel, models_for;
@@ -295,7 +298,7 @@ aa_ui *aa_ui_new(const char *state_dir, bool dark, bool compact, bool touch) {
     aa_ui_refresh(u);
     return u;
 }
-void aa_ui_free(aa_ui *u) { if (!u) return; hunks_clear(u); if (u->connected && u->view != V_PAIR) draft_save(u); aj_free(u->events); free(u->pv_diff); aer_ai_disconnect(u->cl); memset(u->token, 0, sizeof u->token); free(u); }
+void aa_ui_free(aa_ui *u) { if (!u) return; hunks_clear(u); free(u->st_out); if (u->connected && u->view != V_PAIR) draft_save(u); aj_free(u->events); free(u->pv_diff); aer_ai_disconnect(u->cl); memset(u->token, 0, sizeof u->token); free(u); }
 bool aa_ui_connected(const aa_ui *u) { return u->connected; }
 const char *aa_ui_status(const aa_ui *u) { return u->status; }
 void aa_ui_set_dark(aa_ui *u, bool dark) { u->dark = dark; aa_theme_init(&u->th, dark); }
@@ -615,6 +618,75 @@ static void mention_overlay(aa_ui *u, aa_canvas *cv) {
 }
 
 /* F060/F063 in the app: per-file stage/unstage and a commit that contains exactly the reviewed diff */
+enum { ST_PAGE = 15 };
+static void steps_load(aa_ui *u) {
+    u->nst = u->nsf = 0; u->st_total = 0; u->st_final[0] = 0;
+    aa_buf a = {0}; aa_buf_puts(&a, "{\"session_id\":"); jesc(&a, u->sel); aa_buf_printf(&a, ",\"page\":%d,\"page_size\":%d}", u->st_page, ST_PAGE);
+    aj *r = call(u, "session.steps", a.p, false); aa_buf_free(&a);
+    if (!r || !aj_bool(r, "ok", false)) { aj_free(r); return; }
+    u->st_total = AJ_INT(int, r, "total_steps", 0); u->st_pages = AJ_INT(int, r, "pages", 1);
+    for (aj *x = aj_get(r, "steps") ? aj_get(r, "steps")->child : NULL; x && u->nst < ST_PAGE; x = x->next) {
+        u->st[u->nst].index = AJ_INT(int, x, "index", 0); u->st[u->nst].ok = aj_bool(x, "ok", true);
+        cpy_shown(u->st[u->nst].op, sizeof u->st[0].op, aj_str(x, "op", "")); cpy_shown(u->st[u->nst].detail, sizeof u->st[0].detail, aj_str(x, "detail", "")); u->nst++;
+    }
+    const aj *sm = aj_get(r, "summary");
+    for (aj *x = aj_get(sm, "failed_steps") ? aj_get(sm, "failed_steps")->child : NULL; x && u->nsf < 8; x = x->next) u->sf[u->nsf++] = (int)x->num;
+    cpy_shown(u->st_final, sizeof u->st_final, aj_str(sm, "final_answer", ""));
+    aj_free(r);
+}
+static void step_open(aa_ui *u, int idx) {
+    free(u->st_out); u->st_out = NULL; u->st_open = idx;
+    aa_buf a = {0}; aa_buf_puts(&a, "{\"session_id\":"); jesc(&a, u->sel); aa_buf_printf(&a, ",\"index\":%d}", idx);
+    aj *r = call(u, "session.step", a.p, false); aa_buf_free(&a);
+    if (!r || !aj_bool(r, "ok", false)) { aj_free(r); return; }
+    aa_buf o = {0}; const aj *st = aj_get(r, "step");
+    aa_buf_printf(&o, "Step %d · %s%s\n", idx, aj_str(st, "op", ""), aj_bool(st, "ok", true) ? "" : " · failed");
+    if (*aj_str(st, "detail", "")) aa_buf_printf(&o, "%s\n", aj_str(st, "detail", ""));
+    for (aj *x = aj_get(r, "output") ? aj_get(r, "output")->child : NULL; x; x = x->next) aa_buf_printf(&o, "%s\n", aj_str(x, "t", ""));
+    if (aj_num(r, "output_more", 0) > 0) aa_buf_printf(&o, "(%d more output lines)\n", (int)aj_num(r, "output_more", 0));
+    if (*aj_str(r, "related_patch", "")) aa_buf_printf(&o, "\nPatch (%s):\n%s", aj_str(r, "patch_scope", ""), aj_str(r, "related_patch", ""));
+    else if (*aj_str(r, "patch_note", "")) aa_buf_printf(&o, "\n%s", aj_str(r, "patch_note", ""));
+    aj_free(r);
+    /* each line made safe to show (controls and bidi visible), the line breaks kept */
+    size_t cap = 16384; u->st_out = malloc(cap); size_t n = 0; const char *t = aa_buf_cstr(&o);
+    while (u->st_out && *t && n + 2 < cap) {
+        size_t L = strcspn(t, "\n"); char line[1024]; snprintf(line, sizeof line, "%.*s", (int)(L < 1000 ? L : 1000), t);
+        char shown[2048]; cpy_shown(shown, sizeof shown, line);
+        int k = snprintf(u->st_out + n, cap - n, "%s\n", shown); if (k < 0 || (size_t)k >= cap - n) break;
+        n += (size_t)k; t += L + (t[L] == '\n');
+    }
+    if (u->st_out) u->st_out[n] = 0;
+    aa_buf_free(&o);
+}
+static void steps_panel(aa_ui *u, aa_canvas *cv, double x, double y, double w, double h) {
+    cv->clip(cv->ctx, x, y, w, h);
+    double yy = y;
+    char hd[96]; snprintf(hd, sizeof hd, "%d step%s · page %d of %d", u->st_total, u->st_total == 1 ? "" : "s", u->st_page + 1, u->st_pages ? u->st_pages : 1);
+    tx(cv, x, yy + 6 + cv->ascent, hd, AA_FONT_UI, u->th.muted);
+    double bx = x + ms(cv, hd, AA_FONT_UI) + 16;
+    if (u->st_page > 0) bx += button(u, cv, bx, yy, "‹ Prev", false, H_STPAGE, -1) + 8;
+    if (u->st_page + 1 < u->st_pages) bx += button(u, cv, bx, yy, "Next ›", false, H_STPAGE, 1) + 8;
+    yy += (u->touch ? 44 : 28) + 8;
+    if (u->nsf) { /* the summary: jump to a failing step */
+        tx(cv, x, yy + 6 + cv->ascent, "Failed:", AA_FONT_UI, u->th.red); double fx = x + ms(cv, "Failed:", AA_FONT_UI) + 10;
+        for (int i = 0; i < u->nsf; i++) { char lb[24]; snprintf(lb, sizeof lb, "Step %d", u->sf[i]); fx += button(u, cv, fx, yy, lb, false, H_STFAIL, u->sf[i]) + 8; }
+        yy += (u->touch ? 44 : 28) + 8;
+    }
+    if (u->st_final[0]) { char fa[240]; snprintf(fa, sizeof fa, "Final answer: %s", u->st_final); tx_fit(cv, x, yy + cv->ascent, w, fa, AA_FONT_UI, u->th.text); yy += cv->line + 8; }
+    double rh = u->touch ? 44 : cv->line + 8;
+    for (int i = 0; i < u->nst; i++, yy += rh) {
+        bool open = u->st[i].index == u->st_open;
+        if (open) cv->fill(cv->ctx, x, yy, w, rh, 6, u->th.raised);
+        char row[240]; snprintf(row, sizeof row, "%4d  %s %-6s  %s", u->st[i].index, u->st[i].ok ? " " : "✕", u->st[i].op, u->st[i].detail); /* ✕ as well as colour */
+        tx_fit(cv, x + 8, yy + (rh - cv->line) / 2 + cv->ascent, w - 16, row, AA_FONT_MONO, u->st[i].ok ? u->th.text : u->th.red);
+        hit(u, x, yy, w, rh, H_STEP, u->st[i].index);
+    }
+    if (u->st_out && yy + 8 < y + h) {
+        yy += 8; cv->seg(cv->ctx, x, yy, x + w, yy, 1, u->th.border); yy += 8;
+        wrap(cv, x, yy, w, u->st_out, strlen(u->st_out), AA_FONT_MONO, u->th.text, true);
+    }
+    cv->unclip(cv->ctx);
+}
 static void changes_panel(aa_ui *u, aa_canvas *cv, double x, double y, double w, double h) {
     cv->clip(cv->ctx, x, y, w, h);
     double yy = y, rh = u->touch ? 44 : 28;
@@ -761,6 +833,7 @@ static void workspace_main(aa_ui *u, aa_canvas *cv, double x, double y, double w
     bool stoppable = !strcmp(s->state, "running") || !strncmp(s->state, "waiting_", 8) || !strcmp(s->state, "queued") || !strcmp(s->state, "starting");
     if (stoppable) button(u, cv, x + w - pad - 64, yy - 6, "Stop", false, H_STOP, 0);
     if (s->branch[0]) button(u, cv, x + w - pad - (stoppable ? 64 + 8 : 0) - 86, yy - 6, u->changes ? "Transcript" : "Changes", u->changes, H_CHANGES, 0);
+    button(u, cv, x + w - pad - (stoppable ? 64 + 8 : 0) - (s->branch[0] ? 86 + 8 : 0) - 64, yy - 6, u->steps_on ? "Chat" : "Steps", u->steps_on, H_STEPS, 0);
     yy += cv->line + 2;
     char sub[700]; snprintf(sub, sizeof sub, "%s · %s · %s%s%s", s->agent, s->mode, state_label(s->state), s->cwd[0] ? " · " : "", s->cwd);
     tx_fit(cv, x + pad, yy + cv->ascent, w - 2 * pad, sub, AA_FONT_UI, u->th.muted);
@@ -776,7 +849,8 @@ static void workspace_main(aa_ui *u, aa_canvas *cv, double x, double y, double w
         if (strcmp(u->shown_dec, d->id) || u->shown_rev != d->rev) { cpy(u->shown_dec, sizeof u->shown_dec, d->id); u->shown_rev = d->rev; u->shown_since = now_ms(); }
         u->shown_drawn = true;
     }
-    if (u->changes && s->branch[0]) changes_panel(u, cv, x + pad, yy + 8, w - 2 * pad, bottom - yy - 8);
+    if (u->steps_on) steps_panel(u, cv, x + pad, yy + 8, w - 2 * pad, bottom - yy - 8);
+    else if (u->changes && s->branch[0]) changes_panel(u, cv, x + pad, yy + 8, w - 2 * pad, bottom - yy - 8);
     else transcript(u, cv, x + pad, yy + 8, w - 2 * pad, bottom - yy - 8);
 }
 
@@ -1156,7 +1230,7 @@ static void canvas_view(aa_ui *u, aa_canvas *cv, double x, double y, double w, d
 static void go_session(aa_ui *u, const char *sid0) {
     char sid[48]; cpy(sid, sizeof sid, sid0); /* sid0 may be u->prev_sel itself */
     cpy(u->prev_sel, sizeof u->prev_sel, u->sel);
-    cpy(u->sel, sizeof u->sel, sid); u->view = V_WORK; u->detail = true; u->tr_scroll = 0; u->changes = false; review(u, false);
+    cpy(u->sel, sizeof u->sel, sid); u->view = V_WORK; u->detail = true; u->tr_scroll = 0; u->changes = false; u->steps_on = false; review(u, false);
     aa_ui_refresh(u);
 }
 static void run_action(aa_ui *u, int a) {
@@ -1262,7 +1336,13 @@ static bool activate(aa_ui *u, const hit_t *t) {
     case H_SEND: submit(u); return true;
     case H_INPUT: u->input_focus = true; return true;
     case H_WM: u->wm_action = t->idx; return true;
-    case H_CHANGES: u->changes = !u->changes; review(u, false); aa_ui_refresh(u); return true;
+    case H_CHANGES: u->changes = !u->changes; u->steps_on = false; review(u, false); aa_ui_refresh(u); return true;
+    case H_STEPS: u->steps_on = !u->steps_on; u->changes = false; u->st_open = -1; free(u->st_out); u->st_out = NULL;
+        if (u->steps_on) { u->st_page = 0; steps_load(u); if (u->nsf) { u->st_page = u->sf[0] / ST_PAGE; steps_load(u); step_open(u, u->sf[0]); } } /* opens on the first failure */
+        return true;
+    case H_STPAGE: u->st_page += t->idx; if (u->st_page < 0) u->st_page = 0; if (u->st_pages && u->st_page >= u->st_pages) u->st_page = u->st_pages - 1; steps_load(u); return true;
+    case H_STFAIL: u->st_page = t->idx / ST_PAGE; steps_load(u); step_open(u, t->idx); return true;
+    case H_STEP: step_open(u, t->idx); return true;
     case H_FSTAGE: git_file(u, "git.stage", t->idx); return true;
     case H_FOPEN: if (t->idx < u->nfiles) { if (!strcmp(u->hk_path, u->files[t->idx].path)) u->hk_path[0] = 0; else cpy(u->hk_path, sizeof u->hk_path, u->files[t->idx].path); hunks_load(u); } return true;
     case H_HSTAGE: if (t->idx < u->nhk) {

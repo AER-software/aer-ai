@@ -37,7 +37,7 @@ MCP clients; event sources (HMAC-signed webhooks); scheduled and routed runs.
 
 - App approvals: a click or key approves only what was drawn unchanged for 600 ms with no overlay above it.
 - Coordinators advanced by the host act as exactly the caller who started them, re-checked before each step: a revoked device or one without work scope stops the coordinator.
-- Plain shells are for people: agents cannot open one or type into one (a shell runs commands with no approval).
+- Plain shells are for a person at this computer only: agents, schedules, routes and paired devices cannot open one or type into one; no queued input; the host re-checks before starting one (a shell runs commands with no approval). terminal.paste into a shell from a paired device with work scope is still allowed.
 - Terminal history on disk is bounded by terminal.retention_mb and terminal.retention_days.
 - Reasoning effort is one of five known words before it can reach an agent's argument (codex -c).
 - Folder watch descriptors have a process-wide budget (a quarter of the descriptor limit, at most 256); past it, sources fall back to 1 s scans.

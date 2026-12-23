@@ -1182,6 +1182,18 @@ char q2[600];
             { aa_caller ag = { "agent", "x", SH, "local-user", "" };
               snprintf(q3, sizeof q3, "{\"session_id\":\"%s\",\"prompt\":\"rm -rf x\"}", SH); r3 = call(&ag, "session.send", q3); CHECK(!ok(r3)); aj_free(r3);
               snprintf(q3, sizeof q3, "{\"cwd\":\"%s\"}", proj); r3 = call(&ag, "terminals.create", q3); CHECK_STR(errcode(r3), "permission_denied"); aj_free(r3); }
+            { /* the shell profile is reachable only as a person's plain terminal */
+              aa_caller ag = { "agent", "x", SH, "local-user", "" }, sch = { "schedule", "sc1", NULL, "scheduler", "" }, rt = { "route", "rt1", NULL, "router", "" }, ph = { "mobile", "dv1", NULL, "local-user", "" };
+              snprintf(q3, sizeof q3, "{\"cwd\":\"%s\",\"agent\":\"shell\",\"worktree\":false,\"prompt\":\"id\"}", proj);
+              r3 = call(&ag, "session.open", q3); CHECK(!ok(r3)); aj_free(r3);
+              r3 = call(&CLI, "session.open", q3); CHECK_STR(errcode(r3), "invalid_argument"); aj_free(r3); /* not as a chat agent, even for a person */
+              snprintf(q3, sizeof q3, "{\"cwd\":\"%s\",\"kind\":\"terminal\",\"worktree\":false,\"prompt\":\"id\"}", proj);
+              r3 = call(&sch, "session.open", q3); CHECK_STR(errcode(r3), "permission_denied"); aj_free(r3);
+              r3 = call(&rt, "session.open", q3); CHECK_STR(errcode(r3), "permission_denied"); aj_free(r3);
+              r3 = call(&ph, "session.open", q3); CHECK_STR(errcode(r3), "permission_denied"); aj_free(r3);
+              snprintf(q3, sizeof q3, "{\"session_id\":\"%s\",\"queue\":[\"rm -rf x\"]}", SH); r3 = call(&CLI, "session.update", q3); CHECK_STR(errcode(r3), "conflict"); aj_free(r3); /* no queue to deliver later */
+              snprintf(q3, sizeof q3, "{\"session_id\":\"%s\",\"prompt\":\"x\"}", SH); r3 = call(&ph, "session.send", q3); CHECK(!ok(r3)); aj_free(r3);
+            }
             snprintf(q3, sizeof q3, "{\"session_id\":\"%s\"}", SH); r3 = call(&CLI, "session.stop", q3); aj_free(r3);
             for (int i = 0; i < 100; i++) aa_host_step(H, 10);
         }
