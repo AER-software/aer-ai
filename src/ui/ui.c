@@ -1161,13 +1161,40 @@ static void pal_add(aa_ui *u, int kind, int idx, const char *label, const char *
     cpy(u->pr[u->npr].ref, sizeof u->pr[0].ref, ref ? ref : "");
     u->npr++;
 }
+/* "since:7d", "before:2026-12-01": a word in the palette query bounding history results; 0 if v is not a date. Hours, days, weeks back from now, or a local date's midnight */
+static int64_t pal_when(const char *v, size_t n) {
+    char b[16]; if (!n || n >= sizeof b) return 0; memcpy(b, v, n); b[n] = 0;
+    char *e; long k = strtol(b, &e, 10);
+    if (e != b && k > 0 && k < 100000 && e[1] == 0 && strchr("hdw", e[0])) return (int64_t)time(NULL) * 1000 - (int64_t)k * (e[0] == 'h' ? 3600000LL : e[0] == 'd' ? 86400000LL : 604800000LL);
+    int y, m, d; char tail;
+    if (sscanf(b, "%4d-%2d-%2d%c", &y, &m, &d, &tail) == 3 && m >= 1 && m <= 12 && d >= 1 && d <= 31) { struct tm tm = { .tm_year = y - 1900, .tm_mon = m - 1, .tm_mday = d, .tm_isdst = -1 }; time_t t = mktime(&tm); return t == (time_t)-1 ? 0 : (int64_t)t * 1000; }
+    return 0;
+}
+/* splits the query: plain words go to the search, since:/before: words to from/to (ms) */
+static size_t pal_terms(const char *q, size_t ql, char *out, size_t on, int64_t *from, int64_t *to) {
+    size_t n = 0; *from = *to = 0;
+    for (size_t i = 0; i < ql;) {
+        while (i < ql && q[i] == ' ') i++;
+        size_t j = i; while (j < ql && q[j] != ' ') j++;
+        const char *w = q + i; size_t wl = j - i; int64_t t;
+        if (wl > 6 && !strncmp(w, "since:", 6) && (t = pal_when(w + 6, wl - 6))) *from = t;
+        else if (wl > 7 && !strncmp(w, "before:", 7) && (t = pal_when(w + 7, wl - 7))) *to = t;
+        else if (wl && n + wl + 2 < on) { if (n) out[n++] = ' '; memcpy(out + n, w, wl); n += wl; }
+        i = j;
+    }
+    out[n] = 0; return n;
+}
 static void pal_update(aa_ui *u) {
     u->npr = 0; u->psel = 0;
     for (int i = 0; i < A__N; i++) if (ci_has(ACTIONS[i], u->pq, u->pql)) pal_add(u, PK_ACTION, i, ACTIONS[i], NULL, NULL, -1);
     int ns = 0;
     for (int i = 0; i < u->nss && ns < 8; i++) if (u->pql && ci_has(u->ss[i].title, u->pq, u->pql)) { pal_add(u, PK_SESSION, i, u->ss[i].title, u->ss[i].agent, u->ss[i].id, -1); ns++; }
-    if (u->pql >= 3) { /* history, archived included: a phrase from any turn */
-        aa_buf a = {0}; aa_buf_puts(&a, "{\"query\":"); aa_json_escape(&a, u->pq, u->pql); aa_buf_puts(&a, ",\"include_archived\":true,\"limit\":10}");
+    char hq[sizeof u->pq]; int64_t from, to; size_t hql = pal_terms(u->pq, u->pql, hq, sizeof hq, &from, &to);
+    if (hql >= 3) { /* history, archived included: a phrase from any turn, optionally within since:/before: */
+        aa_buf a = {0}; aa_buf_puts(&a, "{\"query\":"); aa_json_escape(&a, hq, hql); aa_buf_puts(&a, ",\"include_archived\":true,\"limit\":10");
+        if (from) aa_buf_printf(&a, ",\"from_ms\":%lld", (long long)from);
+        if (to) aa_buf_printf(&a, ",\"to_ms\":%lld", (long long)to);
+        aa_buf_putc(&a, '}');
         aj *r = call(u, "history.search", a.p, false); aa_buf_free(&a);
         for (aj *x = r && aj_get(r, "results") ? aj_get(r, "results")->child : NULL; x; x = x->next) {
             if (strcmp(aj_str(x, "where", ""), "transcript")) continue;
@@ -1175,7 +1202,7 @@ static void pal_update(aa_ui *u) {
         }
         aj_free(r);
         if (u->rest_sel[0]) { /* F037 the open session's whole saved terminal output, newest first */
-            aa_buf b = {0}; aa_buf_puts(&b, "{\"session_id\":"); jesc(&b, u->rest_sel); aa_buf_puts(&b, ",\"query\":"); aa_json_escape(&b, u->pq, u->pql); aa_buf_puts(&b, ",\"max_results\":6,\"newest_first\":true}");
+            aa_buf b = {0}; aa_buf_puts(&b, "{\"session_id\":"); jesc(&b, u->rest_sel); aa_buf_puts(&b, ",\"query\":"); aa_json_escape(&b, hq, hql); aa_buf_puts(&b, ",\"max_results\":6,\"newest_first\":true}");
             aj *tr = call(u, "terminal.search", b.p, false); aa_buf_free(&b);
             for (aj *x = tr && aj_get(tr, "matches") ? aj_get(tr, "matches")->child : NULL; x; x = x->next) {
                 char sub[64]; snprintf(sub, sizeof sub, "Terminal line %lld", (long long)aj_num(x, "line", 0));

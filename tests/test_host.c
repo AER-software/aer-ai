@@ -962,6 +962,13 @@ char q2[600];
             co = aa_coll_get(aa_host_coll(H, AC_COLL_SETTINGS), ck);
             CHECK(co && aj_get(aj_get(co->v, "summary"), "unresolved")->len == 1 && strstr(aj_at(aj_get(aj_get(co->v, "summary"), "unresolved"), 0)->s, "no JSON array"));
             r5 = call(&CLI, "coord.start", "{\"goal\":\"x\",\"cwd\":\"/tmp\",\"plan\":{},\"steps\":[{\"name\":\"a\",\"prompt\":\"p\"}]}"); CHECK_STR(errcode(r5), "invalid_argument"); aj_free(r5);
+            /* worker_mode bounds given and default steps too */
+            snprintf(qq, sizeof qq, "{\"goal\":\"bounded\",\"cwd\":\"%s\",\"agent\":\"fixture\",\"worker_mode\":\"ask\",\"steps\":[{\"name\":\"a\",\"prompt\":\"p\",\"mode\":\"full\"}]}", cd);
+            r5 = call(&CLI, "coord.start", qq); CHECK_STR(errcode(r5), "invalid_argument"); aj_free(r5);
+            snprintf(qq, sizeof qq, "{\"goal\":\"bounded default\",\"cwd\":\"%s\",\"agent\":\"fixture\",\"worker_mode\":\"plan\"}", cd);
+            r5 = call(&CLI, "coord.start", qq); CHECK(ok(r5));
+            { const aj *s0 = aj_at(aj_get(r5, "steps"), 0); aj *w0 = s0 ? obj_get_s(H, aj_str(s0, "session", "")) : NULL; CHECK(s0 && !strcmp(aj_str(s0, "mode", ""), "plan") && w0 && !strcmp(aj_str(w0, "mode", ""), "plan")); }
+            aj_free(r5);
             /* a planner that is stopped yields no plan: incomplete, never complete */
             snprintf(qq, sizeof qq, "{\"goal\":\"stopped plan\",\"cwd\":\"%s\",\"agent\":\"fixture\",\"plan\":{\"fixture_scenario\":\"hang\"}}", cd);
             r5 = call(&CLI, "coord.start", qq); CHECK(ok(r5)); snprintf(C5, sizeof C5, "%s", aj_str(r5, "coordinator_id", "")); aj_free(r5);

@@ -197,10 +197,17 @@ CMD(c_coord_start) {
     } else {
         if (parse_steps(in, false, steps, why, sizeof why)) { aj_free(steps); FAIL(E_INVALID, "%s", why); }
     }
-    for (aj *st = steps->child; st; st = st->next) aj_set_str(st, "state", "pending");
+    const char *wm = sarg(a, "worker_mode"); /* bounds every step: given, default or planned */
+    for (aj *st = steps->child; st; st = st->next) {
+        aj_set_str(st, "state", "pending");
+        if (!wm) continue;
+        if (!sarg(st, "mode")) aj_set_str(st, "mode", wm);
+        else if (aa_mode_parse(sarg(st, "mode")) > aa_mode_parse(wm)) { char nm[48]; snprintf(nm, sizeof nm, "%s", aj_str(st, "name", "")); aj_free(steps); FAIL(E_INVALID, "step %s asks for a wider mode than worker_mode %s", nm, wm); }
+    }
     char id[48]; aa_host_new_id(h, "co", id);
     aj *rec = aj_new(AJ_OBJ); aj_set_str(rec, "id", id); aj_set_str(rec, "goal", goal); aj_set_str(rec, "cwd", cwd); aj_set_str(rec, "org", c && c->org ? c->org : ""); aj_set_str(rec, "principal", c && c->principal ? c->principal : "");
     if (sarg(a, "agent")) aj_set_str(rec, "agent", sarg(a, "agent"));
+    if (wm) aj_set_str(rec, "worker_mode", wm);
     aj_set_str(rec, "by_kind", c && c->kind ? c->kind : "cli"); aj_set_str(rec, "by_client", c && c->client_id ? c->client_id : ""); /* the tick acts as exactly this caller */
     aj_set_str(rec, "state", "running"); aj_set(rec, "steps", steps);
     if (plan) { /* a read-only planning session proposes the steps */
@@ -218,7 +225,6 @@ CMD(c_coord_start) {
         if (r) { aj_free(rec); return r; }
         aj_set_str(rec, "plan_session", psid); aj_set_str(rec, "state", "planning");
         aj_set_num(rec, "plan_attempt", aj_num(obj_get(h, AC_COLL_SESSIONS, psid), "attempt", 1)); /* only this turn's reply counts */
-        if (sarg(a, "worker_mode")) aj_set_str(rec, "worker_mode", sarg(a, "worker_mode"));
     } else advance(h, c, rec);
     char k[80]; snprintf(k, sizeof k, "coord:%s", id); aa_host_put(h, AC_COLL_SETTINGS, k, rec);
     jw_kstr(w, "coordinator_id", id); jw_key(w, "steps"); jw_value(w, aj_get(coord_raw(h, id), "steps"));

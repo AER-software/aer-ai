@@ -235,6 +235,13 @@ int main(void) {
         snprintf(q, sizeof q, "{\"session_id\":\"%s\",\"archived\":true}", ar);
         CHECK(aer_ai_call(cl, "session.update", q, 10, &o) == AER_AI_OK); aer_ai_free(o); o = NULL;
         char lk[96]; snprintf(lk, sizeof lk, "aerai://session/%s", cur); CHECK(aa_ui_open_link(u, lk)); draw(u, 1100, 720);
+        /* F040 since:/before: bound the history hits by date */
+        CHECK(aa_ui_shortcut(u, "k", AA_MOD_CMD)); aa_ui_text(u, "before:2001-01-01 moonlight"); draw(u, 1100, 720);
+        CHECK(find("Found") == NULL); aa_ui_key(u, AA_KEY_ESCAPE, 0); draw(u, 1100, 720);
+        CHECK(aa_ui_shortcut(u, "k", AA_MOD_CMD)); aa_ui_text(u, "since:1d moonlight"); draw(u, 1100, 720);
+        CHECK(find("Found") != NULL); aa_ui_key(u, AA_KEY_ESCAPE, 0); draw(u, 1100, 720);
+        CHECK(aa_ui_shortcut(u, "k", AA_MOD_CMD)); aa_ui_text(u, "since:2999-01-01 moonlight"); draw(u, 1100, 720);
+        CHECK(find("Found") == NULL); aa_ui_key(u, AA_KEY_ESCAPE, 0); draw(u, 1100, 720);
         CHECK(aa_ui_shortcut(u, "k", AA_MOD_CMD)); draw(u, 1100, 720);
         CHECK(find("Search actions, sessions and history") != NULL);
         aa_ui_text(u, "moonlight"); draw(u, 1100, 720);
