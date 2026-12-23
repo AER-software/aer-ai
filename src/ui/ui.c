@@ -38,7 +38,7 @@ typedef struct {
 typedef struct { char key[48], value[96], source[16], choices[160], desc[200]; bool locked, user_ok, boolean; } set_t; /* one setting as the settings view shows it */
 
 enum { V_WORK, V_INBOX, V_NEW, V_PAIR, V_CANVAS, V_SETTINGS };
-enum { H_WM = 100, H_TAB = 1, H_SESSION, H_ALLOW, H_DENY, H_CHOICE, H_NEW, H_SEND, H_PROJECT, H_AGENT, H_MODE, H_BACK, H_STOP, H_INPUT, H_CHANGES, H_FSTAGE, H_FUNSTAGE, H_REVIEW, H_COMMIT, H_PALBG, H_PALBOX, H_PALROW, H_TILE, H_PANE, H_BULK, H_FOPEN, H_HSTAGE, H_MODEL, H_EFFORT, H_MENTION, H_STEPS, H_STPAGE, H_STFAIL, H_STEP, H_HUNSTAGE, H_HDISCARD, H_GROUP, H_SETCHOICE, H_SETRESET, H_SETEDIT, H_HTOGGLE, H_GHEAD, H_RESOLVE, H_GCONT };
+enum { H_WM = 100, H_TAB = 1, H_SESSION, H_ALLOW, H_DENY, H_CHOICE, H_NEW, H_SEND, H_PROJECT, H_AGENT, H_MODE, H_BACK, H_STOP, H_INPUT, H_CHANGES, H_FSTAGE, H_FUNSTAGE, H_REVIEW, H_COMMIT, H_PALBG, H_PALBOX, H_PALROW, H_TILE, H_PANE, H_BULK, H_FOPEN, H_HSTAGE, H_MODEL, H_EFFORT, H_MENTION, H_STEPS, H_STPAGE, H_STFAIL, H_STEP, H_HUNSTAGE, H_HDISCARD, H_GROUP, H_SETCHOICE, H_SETRESET, H_SETEDIT, H_HTOGGLE, H_GHEAD, H_RESOLVE, H_GCONT, H_OPENEXT };
 typedef struct { double x, y, w, h; int kind, idx; char ref[96]; int rev; } hit_t; /* ref/rev: the object drawn */
 
 #define MAXS 512
@@ -799,6 +799,9 @@ static void changes_panel(aa_ui *u, aa_canvas *cv, double x, double y, double w,
     char hd[96]; snprintf(hd, sizeof hd, "%d changed file%s%s", u->nfiles, u->nfiles == 1 ? "" : "s", u->files_more ? " (first 64)" : "");
     tx(cv, x, yy + cv->ascent + 4, u->nfiles ? hd : "No changes.", AA_FONT_UI, u->th.muted);
     bool any_staged = false; for (int i = 0; i < u->nfiles; i++) any_staged |= u->files[i].staged;
+    if (u->git_op[0]) any_staged = false; /* a commit here is the merge's own */
+    { double ow = ms(cv, "Open in editor", AA_FONT_UI) + 24; /* the folder in the person's editor (editor.preferred) */
+      button_ref(u, cv, x + w - ow - (any_staged ? ms(cv, "Review commit", AA_FONT_UI) + 32 : 0), yy, "Open in editor", false, H_OPENEXT, -1, ".", 0); }
     if (u->git_op[0]) { /* F063: a merge or rebase stopped here: resolve each file, then Continue (or Abort) */
         int nc = 0; for (int i = 0; i < u->nfiles; i++) nc += u->files[i].conflict;
         yy += rh + 8;
@@ -822,6 +825,8 @@ static void changes_panel(aa_ui *u, aa_canvas *cv, double x, double y, double w,
         if (u->files[i].conflict) { /* bound to this file: the list can change between draw and click */
             static const char *const lab[3] = { "Take mine", "Take theirs", "Mark resolved" };
             double bx = x + w;
+            { double opw = 0; for (int k = 0; k < 3; k++) opw += ms(cv, lab[k], AA_FONT_UI) + 30; /* edit it by hand, then Mark resolved */
+              button_ref(u, cv, bx - opw - ms(cv, "Open", AA_FONT_UI) - 24, yy, "Open", false, H_OPENEXT, i, u->files[i].path, 0); }
             for (int k = 2; k >= 0; k--) { bx -= ms(cv, lab[k], AA_FONT_UI) + 24; button_ref(u, cv, bx, yy, lab[k], false, H_RESOLVE, i * 3 + k, u->files[i].path, 0); bx -= 6; }
             yy += rh + 4; continue;
         }
@@ -1591,6 +1596,12 @@ static bool activate(aa_ui *u, const hit_t *t) {
         static const char *const take[3] = { "ours", "theirs", "edited" };
         aa_buf a = {0}; aa_buf_puts(&a, "{\"session_id\":"); jesc(&a, u->sel); aa_buf_puts(&a, ",\"path\":"); jesc(&a, u->files[i].path); aa_buf_puts(&a, ",\"take\":\""); aa_buf_puts(&a, take[k]); aa_buf_puts(&a, "\"}");
         aj_free(call(u, "git.resolve", a.p, true)); aa_buf_free(&a); aa_ui_refresh(u); return true; }
+    case H_OPENEXT: {
+        if (t->idx >= 0 && (t->idx >= u->nfiles || strncmp(t->ref, u->files[t->idx].path, sizeof t->ref - 1))) return true;
+        aa_buf a = {0}; aa_buf_puts(&a, "{\"session_id\":"); jesc(&a, u->sel); aa_buf_puts(&a, ",\"path\":"); jesc(&a, t->idx >= 0 ? u->files[t->idx].path : "."); aa_buf_putc(&a, '}');
+        aj *r = call(u, "open.editor", a.p, true); aa_buf_free(&a);
+        if (r && aj_bool(r, "ok", false)) snprintf(u->status, sizeof u->status, "Opened in your editor.");
+        aj_free(r); return true; }
     case H_GCONT: {
         if (t->idx == 1 && !(u->abort_armed && now_ms() - u->abort_armed < 5000)) { u->abort_armed = now_ms(); return true; }
         u->abort_armed = 0;

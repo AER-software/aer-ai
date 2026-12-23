@@ -436,6 +436,24 @@ int main(void) {
         }
         snprintf(cmd, sizeof cmd, "cd '%s' && git merge-base --is-ancestor main HEAD && test \"$(tail -1 m.txt)\" = BOTH", rp);
         CHECK(system(cmd) == 0);
+        /* an ignored file the branch would overwrite: refused, the file kept */
+        snprintf(cmd, sizeof cmd, "cd '%s' && git switch -qc ign && echo tracked > loc.env && git add loc.env && git commit -qm ign && git switch -q other && echo loc.env >> .git/info/exclude && echo MINE > loc.env", rp);
+        CHECK(system(cmd) == 0);
+        snprintf(q, sizeof q, "{\"session_id\":\"%s\",\"from\":\"ign\"}", g);
+        r = call(&CLI, "git.merge", q); CHECK_STR(errcode(r), "conflict"); CHECK(strstr(aj_str(aj_get(r, "error"), "message", ""), "loc.env") != NULL); aj_free(r);
+        snprintf(cmd, sizeof cmd, "cd '%s' && test \"$(cat loc.env)\" = MINE && rm loc.env", rp); CHECK(system(cmd) == 0);
+        /* an edited resolution must be the file itself, not a link to somewhere else */
+        snprintf(cmd, sizeof cmd, "cd '%s' && git switch -qc c3 && printf 'a\\nC3\\n' > m.txt && git commit -qam c3 && git switch -q other && printf 'a\\nD3\\n' > m.txt && git commit -qam d3", rp);
+        CHECK(system(cmd) == 0);
+        snprintf(q, sizeof q, "{\"session_id\":\"%s\",\"from\":\"c3\"}", g);
+        r = call(&CLI, "git.merge", q); CHECK_STR(aj_str(r, "state", ""), "conflict"); aj_free(r);
+        snprintf(cmd, sizeof cmd, "cd '%s' && printf 'clean\\n' > ../outside.txt && rm m.txt && ln -s ../outside.txt m.txt", rp); CHECK(system(cmd) == 0);
+        snprintf(q, sizeof q, "{\"session_id\":\"%s\",\"path\":\"m.txt\",\"take\":\"edited\"}", g);
+        r = call(&CLI, "git.resolve", q); CHECK_STR(errcode(r), "permission_denied"); aj_free(r);
+        snprintf(q, sizeof q, "{\"session_id\":\"%s\",\"path\":\"m\",\"take\":\"ours\"}", g);
+        r = call(&CLI, "git.resolve", q); CHECK_STR(errcode(r), "not_found"); aj_free(r); /* only a listed file, exactly */
+        snprintf(q, sizeof q, "{\"session_id\":\"%s\",\"abort\":true}", g);
+        r = call(&CLI, "git.merge_continue", q); CHECK_STR(aj_str(r, "state", ""), "aborted"); aj_free(r);
     }
     { /* F004/F005: pin first, snooze hides until due, settle filter, batch update, order sort, grouping */
         char o1[48], o2[48], o3[48];

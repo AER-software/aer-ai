@@ -211,6 +211,9 @@ int main(void) {
             CHECK(aa_ui_shortcut(u, "k", AA_MOD_CMD)); aa_ui_text(u, "Merge the branch"); aa_ui_key(u, AA_KEY_ENTER, 0); draw(u, 1100, 720);
             CHECK(strstr(aa_ui_status(u), "conflicts") != NULL);
             CHECK(find("Merge in progress · 1 conflict") != NULL && find("Continue") == NULL); /* not until resolved */
+            { char *o = NULL; CHECK(aer_ai_call(cl, "settings.set", "{\"key\":\"editor.preferred\",\"value\":\"fleet\",\"layer\":\"user\"}", 10, &o) == AER_AI_OK); aer_ai_free(o); } /* not installed here: nothing opens */
+            CHECK(click(u, "Open")); draw(u, 1100, 720); CHECK(strstr(aa_ui_status(u), "fleet is not on PATH") != NULL);
+            CHECK(click(u, "Open in editor")); draw(u, 1100, 720); CHECK(strstr(aa_ui_status(u), "fleet is not on PATH") != NULL);
             CHECK(click(u, "Take theirs")); draw(u, 1100, 720);
             CHECK(find("Merge in progress · 0 conflicts") != NULL);
             CHECK(click(u, "Continue")); draw(u, 1100, 720);
@@ -222,6 +225,8 @@ int main(void) {
             CHECK(aa_ui_shortcut(u, "k", AA_MOD_CMD)); aa_ui_text(u, "Merge the branch"); aa_ui_key(u, AA_KEY_ENTER, 0); draw(u, 1100, 720);
             CHECK(click(u, "Abort")); draw(u, 1100, 720); CHECK(find("Merge in progress") != NULL);
             CHECK(click(u, "Confirm abort")); draw(u, 1100, 720); CHECK(find("Merge in progress") == NULL);
+            CHECK(strstr(aa_ui_status(u), "Opened") == NULL);
+            { char *o = NULL; CHECK(aer_ai_call(cl, "settings.revert", "{\"key\":\"editor.preferred\",\"layer\":\"user\"}", 10, &o) == AER_AI_OK); aer_ai_free(o); }
             snprintf(cmd, sizeof cmd, "cd '%s' && test \"$(git rev-parse HEAD)\" = \"$(cat ../head0)\" && test -z \"$(git status --porcelain)\"", proj); CHECK(system(cmd) == 0);
         }
         CHECK(click(u, "Transcript")); draw(u, 1100, 720);

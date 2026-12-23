@@ -7,6 +7,7 @@
 #include "git/git.h"
 #include "git/wtcopy.h"
 #include "platform/digest.h"
+#include <fcntl.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -374,6 +375,23 @@ static void write_conflicts(aa_jw *w, const char *cwd) {
     if (!git(cwd, args, &o)) for (size_t i = 0; i < o.n; ) { const char *p = o.p + i; i += strlen(p) + 1; if (*p) jw_str(w, p); }
     jw_end_arr(w); aa_buf_free(&o);
 }
+/* paths that `target` has and HEAD lacks, present on disk (ignored files, e.g. .env): checking target out would overwrite them silently */
+static int ignored_clash(const char *root, const char *target, aa_buf *hit) {
+    aa_buf o = {0}; const char *df[] = { "diff", "--name-only", "--no-renames", "-z", "--diff-filter=AT", "HEAD", target, "--", NULL };
+    if (aa_git(root, df, &o, 60000)) { aa_buf_free(&o); return -1; }
+    int nh = 0;
+    for (size_t i = 0; i < o.n; ) {
+        const char *p = o.p + i; size_t L = strnlen(p, o.n - i); i += L + 1;
+        char full[PATH_MAX]; struct stat st; bool clash = false;
+        for (size_t k = 1; k <= L && !clash; k++) if (k == L || p[k] == '/') { /* the path itself, or a parent that is not a folder */
+            snprintf(full, sizeof full, "%s/%.*s", root, (int)k, p);
+            if (!lstat(full, &st) && (k == L || !S_ISDIR(st.st_mode))) clash = true;
+        }
+        if (clash && nh++ < 5) aa_buf_printf(hit, "%s%.*s", hit->n ? ", " : "", (int)L, p);
+    }
+    aa_buf_free(&o);
+    return nh;
+}
 static int conflict_count(const char *cwd) {
     aa_buf o = {0}; const char *args[] = { "diff", "--name-only", "--diff-filter=U", NULL };
     int n = 0; if (!git(cwd, args, &o)) for (size_t i = 0; i < o.n; i++) if (o.p[i] == '\n') n++;
@@ -394,6 +412,11 @@ CMD(c_git_merge) {
     { char oid[80]; char spec[260]; snprintf(spec, sizeof spec, "%s^{commit}", from); const char *va[] = { "rev-parse", "--verify", "-q", "--end-of-options", spec, NULL };
       if (!git_line(cwd, va, oid, sizeof oid)) FAIL(E_NOT_FOUND, "no such branch or ref"); }
     if (dirty_count(cwd) > 0) FAIL(E_CONFLICT, "the checkout has uncommitted changes: commit or stash them first");
+    { aa_buf hit = {0}; int nh = ignored_clash(cwd, from, &hit);
+      if (nh) { char m[600]; snprintf(m, sizeof m, "%s", nh < 0 ? "" : aa_buf_cstr(&hit)); aa_buf_free(&hit);
+          if (nh < 0) FAIL(E_UNAVAILABLE, "git diff failed; nothing was merged");
+          FAIL(E_CONFLICT, "%s adds %d path%s that exist here as ignored files (%s); merging would overwrite them. Move them aside first", from, nh, nh == 1 ? "" : "s", m); }
+      aa_buf_free(&hit); }
     const char *margs[] = { "merge", "--no-edit", "--no-verify", "--no-ff", "--no-autostash", "--end-of-options", from, NULL };
     const char *rargs[] = { "rebase", "--no-verify", "--no-autosquash", "--no-autostash", "--end-of-options", from, NULL };
     aa_buf o = {0}; int g = gitc_noedit(cwd, rebase ? rargs : margs, &o); aa_buf_free(&o);
@@ -409,21 +432,33 @@ CMD(c_git_resolve) {
     const char *path = sarg(a, "path"), *take = sarg(a, "take"), *cwd = aj_str(s, "cwd", ".");
     if (!path_ok(path)) FAIL(E_INVALID, "bad path");
     if (!op_in_progress(cwd)) FAIL(E_CONFLICT, "no merge or rebase is in progress");
-    aa_buf o = {0}; const char *ua[] = { "diff", "--name-only", "--diff-filter=U", "-z", "--", path, NULL };
-    git(cwd, ua, &o); bool listed = o.n > 0; aa_buf_free(&o);
+    char ps[1100]; snprintf(ps, sizeof ps, ":(literal)%s", path);
+    aa_buf o = {0}; const char *ua[] = { "diff", "--name-only", "--diff-filter=U", "-z", NULL };
+    bool listed = false; if (!git(cwd, ua, &o)) for (size_t i = 0; i < o.n; ) { const char *p = o.p + i; i += strlen(p) + 1; if (!strcmp(p, path)) listed = true; } /* that exact file, not a folder prefix */
+    aa_buf_free(&o);
     if (!listed) FAIL(E_NOT_FOUND, "that file has no conflict");
     if (!strcmp(take, "ours") || !strcmp(take, "theirs")) {
-        const char *ca[] = { "checkout", !strcmp(take, "ours") ? "--ours" : "--theirs", "--", path, NULL };
+        const char *ca[] = { "checkout", !strcmp(take, "ours") ? "--ours" : "--theirs", "--", ps, NULL };
         if (gitc(cwd, ca, &o, 30000)) { aa_buf_free(&o); FAIL(E_CONFLICT, "that side has no version of the file (it was deleted there)"); }
     } else { /* edited: the person's own result, with no markers left */
         char full[PATH_MAX]; snprintf(full, sizeof full, "%s/%s", cwd, path);
-        FILE *f = fopen(full, "rb"); if (!f) FAIL(E_NOT_FOUND, "file not readable");
-        char line[4096]; bool marks = false;
-        while (fgets(line, sizeof line, f)) if (!strncmp(line, "<<<<<<< ", 8) || !strncmp(line, ">>>>>>> ", 8) || !strcmp(line, "=======\n")) { marks = true; break; }
+        for (char *sl = strchr(full + strlen(cwd) + 1, '/'); sl; sl = strchr(sl + 1, '/')) { /* no symlinked folder on the way */
+            struct stat ps2; *sl = 0; bool bad = lstat(full, &ps2) || !S_ISDIR(ps2.st_mode); *sl = '/';
+            if (bad) FAIL(E_DENIED, "the file's folder is a link or missing");
+        }
+        int fd = open(full, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC); struct stat fs;
+        if (fd < 0) FAIL(E_DENIED, "not a readable file (links are resolved with Take mine or Take theirs)");
+        if (fstat(fd, &fs) || !S_ISREG(fs.st_mode) || fs.st_size > 64 * 1024 * 1024) { close(fd); FAIL(E_DENIED, "not a regular file of at most 64 MB"); }
+        FILE *f = fdopen(fd, "rb"); if (!f) { close(fd); FAIL(E_UNAVAILABLE, "file not readable"); }
+        char line[4096]; bool marks = false, bol = true;
+        while (fgets(line, sizeof line, f)) { /* markers only at the start of a line */
+            if (bol && (!strncmp(line, "<<<<<<< ", 8) || !strncmp(line, ">>>>>>> ", 8) || !strcmp(line, "=======\n") || !strcmp(line, "=======\r\n"))) { marks = true; break; }
+            bol = strchr(line, '\n') != NULL;
+        }
         fclose(f);
         if (marks) FAIL(E_CONFLICT, "conflict markers are still in the file");
     }
-    const char *aa[] = { "add", "--", path, NULL };
+    const char *aa[] = { "add", "--", ps, NULL };
     if (gitc(cwd, aa, &o, 30000)) { aa_buf_free(&o); FAIL(E_UNAVAILABLE, "git add failed"); }
     aa_buf_free(&o);
     jw_kstr(w, "path", path); jw_kint(w, "remaining", conflict_count(cwd));
@@ -602,19 +637,8 @@ CMD(c_root_lease) {
         if (r || !git_line(root, sv, stash, sizeof stash) || dirty_count(root) != 0) FAIL(E_UNAVAILABLE, "could not stash the root's changes safely; nothing was switched");
     }
     { /* the root is clean now, so a file at a path the target adds is ignored (e.g. .env): git would overwrite it silently */
-        aa_buf o = {0}; const char *df[] = { "diff", "--name-only", "--no-renames", "-z", "--diff-filter=AT", "HEAD", target, "--", NULL };
-        if (aa_git(root, df, &o, 60000)) { aa_buf_free(&o); if (*stash) { const char *ap[] = { "stash", "pop", "--index", NULL }; aa_buf o2 = {0}; aa_git(root, ap, &o2, 60000); aa_buf_free(&o2); } FAIL(E_UNAVAILABLE, "git diff failed; nothing was switched"); }
-        aa_buf hit = {0}; int nh = 0;
-        for (size_t i = 0; i < o.n; ) {
-            const char *p = o.p + i; size_t L = strnlen(p, o.n - i); i += L + 1;
-            char full[PATH_MAX]; struct stat st; bool clash = false;
-            for (size_t k = 1; k <= L && !clash; k++) if (k == L || p[k] == '/') { /* the path itself, or a parent that is not a folder */
-                snprintf(full, sizeof full, "%s/%.*s", root, (int)k, p);
-                if (!lstat(full, &st) && (k == L || !S_ISDIR(st.st_mode))) clash = true;
-            }
-            if (clash && nh++ < 5) aa_buf_printf(&hit, "%s%.*s", hit.n ? ", " : "", (int)L, p);
-        }
-        aa_buf_free(&o);
+        aa_buf hit = {0}; int nh = ignored_clash(root, target, &hit);
+        if (nh < 0) { aa_buf_free(&hit); if (*stash) { const char *ap[] = { "stash", "pop", "--index", NULL }; aa_buf o2 = {0}; aa_git(root, ap, &o2, 60000); aa_buf_free(&o2); } FAIL(E_UNAVAILABLE, "git diff failed; nothing was switched"); }
         if (nh) {
             if (*stash) { const char *ap[] = { "stash", "pop", "--index", NULL }; aa_buf o2 = {0}; aa_git(root, ap, &o2, 60000); aa_buf_free(&o2); }
             char m[600]; snprintf(m, sizeof m, "%s", aa_buf_cstr(&hit)); aa_buf_free(&hit);
