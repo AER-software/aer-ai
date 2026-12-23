@@ -438,6 +438,11 @@ int main(void) {
         aa_ui_text(u, "x @fi"); draw(u, 1100, 720);
         CHECK(find("@./fixture  · file") != NULL && find("@fixture") != NULL); /* the agent, and the file kept a file */
         { bool bidi = false; for (int i = 0; i < nR; i++) if (strstr(R[i].s, "name.txt")) bidi = true; aa_ui_text(u, " @ba"); draw(u, 1100, 720); for (int i = 0; i < nR; i++) if (strstr(R[i].s, "name.txt")) bidi = true; CHECK(!bidi); }
+        { char *o = NULL; CHECK(aer_ai_call(cl, "models.set", "{\"agent\":\"fixture\",\"id\":\"fx-small\",\"alias\":\"small\"}", 10, &o) == AER_AI_OK); aer_ai_free(o); }
+        aa_ui_text(u, " @fixture:sm"); draw(u, 1100, 720); CHECK(find("@fixture:small  · model") != NULL);
+        aa_ui_key(u, AA_KEY_TAB, 0); draw(u, 1100, 720); CHECK(find("@fixture:small  · model") == NULL);
+        { bool done = false; for (int i = 0; i < nR; i++) if (strstr(R[i].s, "@fixture:small ")) done = true; CHECK(done); }
+        aa_ui_text(u, " @nobody:x"); draw(u, 1100, 720); { bool any = false; for (int i = 0; i < nR; i++) if (strstr(R[i].s, "  · model")) any = true; CHECK(!any); } /* not a known agent */
         aa_ui_text(u, " and @../"); draw(u, 1100, 720); { bool up = false; for (int i = 0; i < nR; i++) if (!strncmp(R[i].s, "@../", 4)) up = true; CHECK(!up); } /* never outside the folder */
         for (int i = 0; i < 64; i++) aa_ui_key(u, AA_KEY_BACKSPACE, 0); /* leave the composer empty for what follows */
         draw(u, 1100, 720); CHECK(find("ask @") == NULL);

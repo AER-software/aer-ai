@@ -88,7 +88,8 @@ struct aa_ui {
     /* F018 model and reasoning-effort pickers in New: per-agent capabilities, the agent's enabled models */
     int agcap[24]; char models[16][96]; int nmod, model_sel, effort_sel, models_for;
     /* F024 @mention suggestions: names matching the word before the caret */
-    char mc[8][200]; int nmc, mci; char mf_sid[48], mf_dir[256]; bool mf_ok; int nmf; char mf[64][96]; /* one folder's entries, cached for @path suggestions */
+    char mc[8][200]; int nmc, mci; char mm_agent[32]; int nmm; char mm[16][64]; /* one agent's model names for @agent:model */
+    char mf_sid[48], mf_dir[256]; bool mf_ok; int nmf; char mf[64][96]; /* one folder's entries, cached for @path suggestions */
      bool mc_loaded; double mc_x, mc_y; /* composer top-left the list sits above */ size_t mc_hide; /* caret+1 where Escape closed the list; 0 none */
     double W, H;
 };
@@ -578,14 +579,14 @@ static double approval_panel(aa_ui *u, aa_canvas *cv, double x, double bottom, d
 /* the "@name" being typed: the '@' at a word start before the caret, then name characters up to the caret */
 static bool mention_at(const aa_ui *u, size_t *at) {
     size_t i = u->caret;
-    while (i > 0 && (isalnum((unsigned char)u->input[i - 1]) || u->input[i - 1] == '-' || u->input[i - 1] == '_' || u->input[i - 1] == '.' || u->input[i - 1] == '/')) i--;
+    while (i > 0 && (isalnum((unsigned char)u->input[i - 1]) || u->input[i - 1] == '-' || u->input[i - 1] == '_' || u->input[i - 1] == '.' || u->input[i - 1] == '/' || u->input[i - 1] == ':')) i--;
     if (i == 0 || u->input[i - 1] != '@') return false;
     if (i >= 2 && !(u->input[i - 2] == ' ' || u->input[i - 2] == '\n' || u->input[i - 2] == '(')) return false;
     *at = i; return true;
 }
 static void mention_update(aa_ui *u) {
     u->nmc = 0; size_t at;
-    if (u->view != V_WORK || !mention_at(u, &at)) { u->mci = 0; u->mc_hide = 0; u->mf_ok = false; return; } /* the next mention reads folders afresh */
+    if (u->view != V_WORK || !mention_at(u, &at)) { u->mci = 0; u->mc_hide = 0; u->mf_ok = false; u->mm_agent[0] = 0; return; } /* the next mention reads folders afresh */
     if (u->mc_hide == u->caret + 1) return; /* closed here; typing moves the caret and opens it again */
     if (!u->mc_loaded) { /* the agents that can be tagged: ready ones, loaded once */
         aj *ag = call(u, "agents.list", "{\"probe\":true}", false); u->nag = 0;
@@ -594,6 +595,29 @@ static void mention_update(aa_ui *u) {
         aj_free(ag); u->mc_loaded = true; u->models_for = -1;
     }
     size_t pl = u->caret - at;
+    const char *colon = memchr(u->input + at, ':', pl);
+    if (colon) { /* @agent:model: the agent's enabled models, by alias where one is set */
+        char ag[32]; snprintf(ag, sizeof ag, "%.*s", (int)(colon - (u->input + at)), u->input + at);
+        bool known = false; for (int i = 0; i < u->nag; i++) if (!strcmp(u->agents[i], ag)) known = true;
+        if (!known) { u->mci = 0; return; }
+        if (strcmp(u->mm_agent, ag)) {
+            cpy(u->mm_agent, sizeof u->mm_agent, ag); u->nmm = 0;
+            aa_buf a = {0}; aa_buf_puts(&a, "{\"agent\":"); jesc(&a, ag); aa_buf_putc(&a, '}');
+            aj *r = call(u, "models.list", a.p, false); aa_buf_free(&a);
+            for (const aj *g = r && aj_get(r, "agents") ? aj_get(r, "agents")->child : NULL; g; g = g->next)
+                for (const aj *m = aj_get(g, "models") ? aj_get(g, "models")->child : NULL; m && u->nmm < 16; m = m->next) {
+                    if (!aj_bool(m, "enabled", true) || aj_bool(m, "removed", false)) continue;
+                    const char *nm = *aj_str(m, "alias", "") ? aj_str(m, "alias", "") : aj_str(m, "id", ""); size_t nl = strlen(nm); bool safe = nl > 0 && nl < 60 && nm[nl - 1] != '.';
+                    for (const char *c = nm; *c && safe; c++) safe = isalnum((unsigned char)*c) || *c == '.' || *c == '-' || *c == '_'; /* one token, nothing hidden */
+                    if (safe) cpy(u->mm[u->nmm++], sizeof u->mm[0], nm);
+                }
+            aj_free(r);
+        }
+        const char *pre = colon + 1; size_t prl = pl - (size_t)(pre - (u->input + at));
+        for (int i = 0; i < u->nmm && u->nmc < 8; i++) if (!strncasecmp(u->mm[i], pre, prl) && strlen(u->mm[i]) != prl) snprintf(u->mc[u->nmc++], sizeof u->mc[0], "%s:%s", ag, u->mm[i]);
+        if (u->mci >= u->nmc) u->mci = 0;
+        return;
+    }
     for (int i = 0; i <= u->nag && u->nmc < 8; i++) {
         const char *nm = i < u->nag ? u->agents[i] : "owner"; /* @owner answers the asking session's owner */
         if (strlen(nm) >= pl && !strncasecmp(nm, u->input + at, pl) && strlen(nm) != pl) cpy(u->mc[u->nmc++], sizeof u->mc[0], nm);
@@ -658,8 +682,8 @@ static void mention_overlay(aa_ui *u, aa_canvas *cv) {
         for (int i = 0; i < u->nmc; i++) {
             double ry = py + 4 + i * rh;
             if (i == u->mci) cv->fill(cv->ctx, x + 4, ry, pw - 8, rh, 6, u->th.raised);
-            size_t ml = strlen(u->mc[i]); bool path = strchr(u->mc[i], '/') || strchr(u->mc[i], '.');
-            char lab[230]; snprintf(lab, sizeof lab, "@%s%s", u->mc[i], !path ? "" : u->mc[i][ml - 1] == '/' ? "  · folder" : "  · file");
+            size_t ml = strlen(u->mc[i]); bool model = strchr(u->mc[i], ':') != NULL, path = !model && (strchr(u->mc[i], '/') || strchr(u->mc[i], '.'));
+            char lab[230]; snprintf(lab, sizeof lab, "@%s%s", u->mc[i], model ? "  · model" : !path ? "" : u->mc[i][ml - 1] == '/' ? "  · folder" : "  · file");
             tx_fit(cv, x + 14, ry + (rh - cv->line) / 2 + cv->ascent, pw - 28, lab, AA_FONT_MONO, i == u->mci ? u->th.accent : u->th.text);
             hit(u, x + 4, ry, pw - 8, rh, H_MENTION, i);
         }
