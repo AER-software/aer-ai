@@ -5,6 +5,8 @@
  * are escalated in the status. When every step is settled, one final summary with evidence and
  * unresolved items is fixed and posted. */
 #include "cmd_int.h"
+#include "core/fsm.h"
+#include "platform/digest.h"
 
 #define MAX_STEPS 12
 
@@ -97,6 +99,7 @@ static bool settled(const char *s) { return !strcmp(s, "accepted") || !strcmp(s,
 /* the final summary, fixed once every step is settled */
 static void finalize(aa_host *h, aj *rec) {
     aj *steps = aj_get(rec, "steps");
+    if (!steps || !steps->len) return; /* nothing ran: never complete */
     for (const aj *st = steps->child; st; st = st->next) if (!settled(aj_str(st, "state", ""))) return;
     aj *sum = aj_new(AJ_OBJ), *ev = aj_new(AJ_ARR), *un = aj_new(AJ_ARR);
     bool all = true;
@@ -132,6 +135,7 @@ static int parse_steps(const aj *in, bool planned, aj *steps, char *why, size_t 
             if (!d->s || !step_named(steps, d->s)) { snprintf(why, wn, "step %s waits on %s, which is not an earlier step", n, d->s ? d->s : "?"); return -1; }
         /* only these fields come from the caller; session, result and evidence are the coordinator's own */
         aj *st = aj_new(AJ_OBJ); aj_set_str(st, "name", n); aj_set_str(st, "role", role); aj_set_str(st, "prompt", aj_str(x, "prompt", ""));
+        if (planned) aj_set_str(st, "mode", "ask"); /* replaced by the starter's worker_mode, if given; never the session default */
         if (!planned) {
             static const char *const PASS[] = { "agent", "model_id", "mode", "fixture_scenario", NULL };
             for (int i = 0; PASS[i]; i++) if (sarg(x, PASS[i])) aj_set_str(st, PASS[i], aj_str(x, PASS[i], ""));
@@ -148,7 +152,9 @@ static int parse_steps(const aj *in, bool planned, aj *steps, char *why, size_t 
 static bool plan_check(aa_host *h, aj *rec) {
     aj *ps = obj_get(h, AC_COLL_SESSIONS, aj_str(rec, "plan_session", ""));
     const char *ss = ps ? aj_str(ps, "state", "") : "gone";
-    if (!strcmp(ss, "succeeded")) {
+    int sv = aa_state_parse(ss);
+    bool same_turn = ps && aj_num(ps, "attempt", 0) == aj_num(rec, "plan_attempt", -1);
+    if (!strcmp(ss, "succeeded") && same_turn) {
         const char *txt = aj_str(ps, "last_result", ""), *b = strchr(txt, '['), *e = strrchr(txt, ']');
         char why[200] = "the plan had no JSON array of steps"; aj *steps = aj_new(AJ_ARR); bool ok = false;
         if (b && e && e > b) {
@@ -156,9 +162,10 @@ static bool plan_check(aa_host *h, aj *rec) {
             if (arr && !parse_steps(arr, true, steps, why, sizeof why)) ok = true;
             aj_free(arr);
         }
-        if (ok) {
-            for (aj *st = steps->child; st; st = st->next) aj_set_str(st, "state", "pending");
-            aj_set(rec, "steps", steps); aj_set_str(rec, "state", "running");
+        if (ok) { /* proposed, not run: the person who started it reads and approves these exact steps */
+            for (aj *st = steps->child; st; st = st->next) { aj_set_str(st, "state", "pending"); if (*aj_str(rec, "worker_mode", "")) aj_set_str(st, "mode", aj_str(rec, "worker_mode", "")); }
+            char *js = aj_dump(steps); char dg[65]; aa_sha256_hex(js ? js : "", js ? strlen(js) : 0, dg); free(js);
+            aj_set(rec, "steps", steps); aj_set_str(rec, "steps_digest", dg); aj_set_str(rec, "state", "plan_ready");
         } else {
             aj_free(steps); char w2[260]; snprintf(w2, sizeof w2, "the planner's reply could not be used: %s", why);
             aj_set_str(rec, "state", "incomplete"); aj *sum = aj_new(AJ_OBJ), *un = aj_new(AJ_ARR); aj_push(un, aj_new_str(w2));
@@ -166,7 +173,7 @@ static bool plan_check(aa_host *h, aj *rec) {
         }
         return true;
     }
-    if (!strcmp(ss, "failed") || !strcmp(ss, "stopped") || !strcmp(ss, "gone") || !strcmp(ss, "spawn_failed")) {
+    if (!ps || !same_turn || (sv >= 0 && aa_state_terminal((aa_state)sv)) || sv < 0) { /* any other end (failed, stopped, cancelled, a later turn...): no plan */
         aj_set_str(rec, "state", "incomplete"); aj *sum = aj_new(AJ_OBJ), *un = aj_new(AJ_ARR); aj_push(un, aj_new_str("the planning session did not finish"));
         aj_set_bool(sum, "complete", false); aj_set(sum, "evidence", aj_new(AJ_ARR)); aj_set(sum, "unresolved", un); aj_set(rec, "summary", sum);
         return true;
@@ -210,6 +217,8 @@ CMD(c_coord_start) {
         char psid[48]; int r = cmd_open_session(h, c, oa, psid, err); aj_free(oa);
         if (r) { aj_free(rec); return r; }
         aj_set_str(rec, "plan_session", psid); aj_set_str(rec, "state", "planning");
+        aj_set_num(rec, "plan_attempt", aj_num(obj_get(h, AC_COLL_SESSIONS, psid), "attempt", 1)); /* only this turn's reply counts */
+        if (sarg(a, "worker_mode")) aj_set_str(rec, "worker_mode", sarg(a, "worker_mode"));
     } else advance(h, c, rec);
     char k[80]; snprintf(k, sizeof k, "coord:%s", id); aa_host_put(h, AC_COLL_SETTINGS, k, rec);
     jw_kstr(w, "coordinator_id", id); jw_key(w, "steps"); jw_value(w, aj_get(coord_raw(h, id), "steps"));
@@ -220,11 +229,14 @@ CMD(c_coord_start) {
 static aj *coord_step(aa_host *h, const aa_caller *c, const char *id, aj *r0) {
     aj *rec = aj_clone(r0);
     bool fin_before = aj_get(rec, "summary") != NULL;
+    const char *cs = aj_str(rec, "state", "");
+    if (strcmp(cs, "planning") && strcmp(cs, "running")) return rec; /* plan_ready waits for approval; stopped, complete and incomplete are settled */
     if (!fin_before && !strcmp(aj_str(rec, "state", ""), "planning")) { /* waits for the plan; then runs it like given steps */
         bool got = plan_check(h, rec);
         if (got && aj_get(rec, "summary")) { char k[80]; snprintf(k, sizeof k, "coord:%s", id); aa_host_put(h, AC_COLL_SETTINGS, k, aj_clone(rec)); return rec; }
         if (!got) return rec;
         char k[80]; snprintf(k, sizeof k, "coord:%s", id); aa_host_put(h, AC_COLL_SETTINGS, k, aj_clone(rec));
+        return rec; /* plan_ready: nothing runs until the starter approves */
     }
     if (!fin_before) {
         bool ch = advance(h, c, rec); finalize(h, rec);
@@ -269,6 +281,20 @@ void cmd_coord_tick(aa_host *h, int64_t now) {
         aj_free(coord_step(h, &who, ids[i], r0));
     }
 }
+/* the starter approves the exact proposed steps (by digest, so steps changed since they read them are refused) */
+CMD(c_coord_approve) {
+    const char *id = sarg(a, "coordinator_id"); aj *r0 = coord_get(h, c, id);
+    if (!r0) FAIL(E_NOT_FOUND, "no coordinator %s", id ? id : "");
+    if (c && c->session_id) FAIL(E_DENIED, "a person approves a coordinator's plan");
+    if (strcmp(aj_str(r0, "state", ""), "plan_ready")) FAIL(E_CONFLICT, "this coordinator has no plan waiting (%s)", aj_str(r0, "state", ""));
+    if (strcmp(aj_str(r0, "steps_digest", ""), aj_str(a, "steps_digest", ""))) FAIL(E_CONFLICT, "the steps are not the ones you read; read coord.status again");
+    aj *rec = aj_clone(r0); aj_set_str(rec, "state", "running"); aj_set_str(rec, "approved_by", c && c->principal ? c->principal : "");
+    char k[80]; snprintf(k, sizeof k, "coord:%s", id); aa_host_put(h, AC_COLL_SETTINGS, k, rec);
+    aj *now = coord_step(h, c, id, coord_raw(h, id));
+    jw_kstr(w, "coordinator_id", id); jw_kstr(w, "state", aj_str(now, "state", "")); jw_key(w, "steps"); jw_value(w, aj_get(now, "steps"));
+    aj_free(now);
+    return 0;
+}
 /* advances the plan (the host also does so on its own), then reports steps, escalations and (once settled) the final summary */
 CMD(c_coord_status) {
     const char *id = sarg(a, "coordinator_id"); aj *r0 = coord_get(h, c, id);
@@ -276,6 +302,7 @@ CMD(c_coord_status) {
     if (c && c->session_id) FAIL(E_DENIED, "a person drives a coordinator (it starts workers)");
     aj *rec = coord_step(h, c, id, r0);
     jw_kstr(w, "coordinator_id", id); jw_kstr(w, "goal", aj_str(rec, "goal", "")); jw_kstr(w, "state", aj_str(rec, "state", ""));
+    if (!strcmp(aj_str(rec, "state", ""), "plan_ready")) jw_kstr(w, "steps_digest", aj_str(rec, "steps_digest", "")); /* pass it to coord.approve */
     jw_key(w, "steps"); jw_value(w, aj_get(rec, "steps"));
     jw_key(w, "escalations"); jw_arr(w); /* workers waiting for a person */
     aa_coll *ds = aa_host_coll(h, AC_COLL_DECISIONS);

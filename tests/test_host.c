@@ -940,11 +940,19 @@ char q2[600];
             char ck[80]; snprintf(ck, sizeof ck, "coord:%s", C5); const char *stt = "";
             { aa_obj *co = aa_coll_get(aa_host_coll(H, AC_COLL_SETTINGS), ck); CHECK(co && !strcmp(aj_str(co->v, "state", ""), "planning"));
               aj *ps = co ? obj_get_s(H, aj_str(co->v, "plan_session", "")) : NULL; CHECK(ps && !strcmp(aj_str(ps, "mode", ""), "plan")); } /* the planner cannot change anything */
-            for (int i = 0; i < 400; i++) { aa_host_step(H, 20); aa_obj *co = aa_coll_get(aa_host_coll(H, AC_COLL_SETTINGS), ck); stt = co ? aj_str(co->v, "state", "") : ""; if (strcmp(stt, "running") && strcmp(stt, "planning")) break; }
+            for (int i = 0; i < 400; i++) { aa_host_step(H, 20); aa_obj *co = aa_coll_get(aa_host_coll(H, AC_COLL_SETTINGS), ck); stt = co ? aj_str(co->v, "state", "") : ""; if (strcmp(stt, "planning")) break; }
+            CHECK_STR(stt, "plan_ready"); /* proposed, not run */
+            for (int i = 0; i < 20; i++) aa_host_step(H, 20);
+            { aa_obj *co = aa_coll_get(aa_host_coll(H, AC_COLL_SETTINGS), ck); CHECK(co && !strcmp(aj_str(co->v, "state", ""), "plan_ready") && !*aj_str(aj_at(aj_get(co->v, "steps"), 0), "session", "")); } /* nothing starts on its own */
+            snprintf(qq, sizeof qq, "{\"coordinator_id\":\"%s\"}", C5); r5 = call(&CLI, "coord.status", qq); char dg[80]; snprintf(dg, sizeof dg, "%s", aj_str(r5, "steps_digest", "")); CHECK(ok(r5) && strlen(dg) == 64); aj_free(r5);
+            snprintf(qq, sizeof qq, "{\"coordinator_id\":\"%s\",\"steps_digest\":\"%064d\"}", C5, 0); r5 = call(&CLI, "coord.approve", qq); CHECK_STR(errcode(r5), "conflict"); aj_free(r5);
+            { aa_caller ag = { "agent", "x", "s_x", "local-user", "" }; snprintf(qq, sizeof qq, "{\"coordinator_id\":\"%s\",\"steps_digest\":\"%s\"}", C5, dg); r5 = call(&ag, "coord.approve", qq); CHECK(!ok(r5)); aj_free(r5); }
+            snprintf(qq, sizeof qq, "{\"coordinator_id\":\"%s\",\"steps_digest\":\"%s\"}", C5, dg); r5 = call(&CLI, "coord.approve", qq); CHECK(ok(r5)); aj_free(r5);
+            for (int i = 0; i < 400; i++) { aa_host_step(H, 20); aa_obj *co = aa_coll_get(aa_host_coll(H, AC_COLL_SETTINGS), ck); stt = co ? aj_str(co->v, "state", "") : ""; if (strcmp(stt, "running")) break; }
             CHECK_STR(stt, "complete");
             aa_obj *co = aa_coll_get(aa_host_coll(H, AC_COLL_SETTINGS), ck); const aj *st0 = co ? aj_at(aj_get(co->v, "steps"), 0) : NULL;
-            CHECK(co && aj_get(co->v, "steps")->len == 2 && st0 && !aj_get(st0, "mode") && !aj_get(st0, "agent")); /* the model's mode and agent were dropped */
-            aj *ws = st0 ? obj_get_s(H, aj_str(st0, "session", "")) : NULL; CHECK(ws && !strcmp(aj_str(ws, "agent", ""), "fixture") && strcmp(aj_str(ws, "mode", ""), "full"));
+            CHECK(co && aj_get(co->v, "steps")->len == 2 && st0 && !strcmp(aj_str(st0, "mode", ""), "ask") && !aj_get(st0, "agent")); /* the model's "full" and agent were dropped; workers ask first */
+            aj *ws = st0 ? obj_get_s(H, aj_str(st0, "session", "")) : NULL; CHECK(ws && !strcmp(aj_str(ws, "agent", ""), "fixture") && !strcmp(aj_str(ws, "mode", ""), "ask"));
             /* a reply with no plan ends the coordinator with why */
             snprintf(qq, sizeof qq, "{\"goal\":\"unplanned\",\"cwd\":\"%s\",\"agent\":\"fixture\",\"plan\":{\"fixture_scenario\":\"reply\",\"fixture_args\":[\"--content\",\"I would rather not\"]}}", cd);
             r5 = call(&CLI, "coord.start", qq); CHECK(ok(r5)); snprintf(C5, sizeof C5, "%s", aj_str(r5, "coordinator_id", "")); aj_free(r5);
@@ -954,6 +962,15 @@ char q2[600];
             co = aa_coll_get(aa_host_coll(H, AC_COLL_SETTINGS), ck);
             CHECK(co && aj_get(aj_get(co->v, "summary"), "unresolved")->len == 1 && strstr(aj_at(aj_get(aj_get(co->v, "summary"), "unresolved"), 0)->s, "no JSON array"));
             r5 = call(&CLI, "coord.start", "{\"goal\":\"x\",\"cwd\":\"/tmp\",\"plan\":{},\"steps\":[{\"name\":\"a\",\"prompt\":\"p\"}]}"); CHECK_STR(errcode(r5), "invalid_argument"); aj_free(r5);
+            /* a planner that is stopped yields no plan: incomplete, never complete */
+            snprintf(qq, sizeof qq, "{\"goal\":\"stopped plan\",\"cwd\":\"%s\",\"agent\":\"fixture\",\"plan\":{\"fixture_scenario\":\"hang\"}}", cd);
+            r5 = call(&CLI, "coord.start", qq); CHECK(ok(r5)); snprintf(C5, sizeof C5, "%s", aj_str(r5, "coordinator_id", "")); aj_free(r5);
+            snprintf(ck, sizeof ck, "coord:%s", C5); co = aa_coll_get(aa_host_coll(H, AC_COLL_SETTINGS), ck);
+            char PS[48]; snprintf(PS, sizeof PS, "%s", co ? aj_str(co->v, "plan_session", "") : "");
+            for (int i = 0; i < 50; i++) aa_host_step(H, 20);
+            snprintf(qq, sizeof qq, "{\"session_id\":\"%s\"}", PS); r5 = call(&CLI, "session.stop", qq); aj_free(r5);
+            for (int i = 0; i < 400; i++) { aa_host_step(H, 20); co = aa_coll_get(aa_host_coll(H, AC_COLL_SETTINGS), ck); stt = co ? aj_str(co->v, "state", "") : ""; if (strcmp(stt, "planning")) break; }
+            CHECK_STR(stt, "incomplete");
         }
         { /* a coordinator a phone started stops advancing once that phone is revoked */
             aj *dv = aj_new(AJ_OBJ); aj_set_str(dv, "name", "phone"); aj_set_str(dv, "scopes", "read,respond,work"); aa_host_put(H, AC_COLL_DEVICES, "dv-co", dv);

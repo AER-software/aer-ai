@@ -72,7 +72,7 @@ const char *cmd_acl_root_of(aa_host *h, const char *sid); /* the shared session 
 int cmd_build_replay(aa_host *h, const char *sid, int64_t before, aa_buf *out, int *turns, int64_t *last_user_seq, char *last_user, size_t lun); /* cmd_fork.c */
 int cmd_ssh_run(aa_host *h, const char *host_id, const char *line, const void *in, size_t inn, aa_buf *out, aa_buf *err); /* helper.c: 0, >0 E_*, <0 -exit */
 bool cmd_fd_path(int fd, char out[PATH_MAX]); /* where an open descriptor really points */
-CMD(c_coord_start); CMD(c_coord_status);
+CMD(c_coord_start); CMD(c_coord_approve); CMD(c_coord_status);
 CMD(c_session_steps); CMD(c_session_step);
 CMD(c_bots_save); CMD(c_bots_list); CMD(c_bots_memory_propose); CMD(c_bots_memory_apply); CMD(c_bots_run); CMD(c_bots_export); CMD(c_bots_import); CMD(c_sources_disconnect);
 CMD(c_notes_resolve_block); CMD(c_terminal_search); CMD(c_terminal_history);
