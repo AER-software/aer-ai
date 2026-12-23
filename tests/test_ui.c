@@ -383,6 +383,9 @@ int main(void) {
         draw(u, 1100, 720); CHECK(click(u, "By folder")); draw(u, 1100, 720);
         bool head = false; for (int i = 0; i < nR; i++) if (R[i].x < 260 && !strncmp(R[i].s, "proj · ", 7) && atoi(R[i].s + 7) > 0) head = true;
         CHECK(head);
+        CHECK(click(u, "By host")); draw(u, 1100, 720);
+        head = false; for (int i = 0; i < nR; i++) if (R[i].x < 260 && !strncmp(R[i].s, "This computer · ", 16)) head = true;
+        CHECK(head);
         CHECK(click(u, "In order")); draw(u, 1100, 720);
         head = false; for (int i = 0; i < nR; i++) if (R[i].x < 260 && !strncmp(R[i].s, "proj · ", 7)) head = true;
         CHECK(!head);
