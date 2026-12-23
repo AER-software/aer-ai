@@ -828,7 +828,8 @@ static void changes_panel(aa_ui *u, aa_canvas *cv, double x, double y, double w,
         double ry = yy;
         const char *rl = u->root_lease == 1 ? "Testing in the root folder" : u->root_lease == 2 ? "The root folder is being tested by another session" : "Run this session's commit in the root folder";
         tx(cv, x, ry + cv->ascent + 4, rl, AA_FONT_UI, u->root_lease == 1 ? u->th.accent : u->th.muted);
-        if (u->root_lease != 2) { const char *bl = u->root_lease == 1 ? "Release root" : "Test in root"; button(u, cv, x + w - ms(cv, bl, AA_FONT_UI) - 24, ry, bl, u->root_lease == 1, H_ROOT, u->root_lease); }
+        if (u->root_lease != 2) { const char *bl = u->root_lease == 1 ? "Release root" : "Test in root"; double bw2 = ms(cv, bl, AA_FONT_UI) + 24; button(u, cv, x + w - bw2, ry, bl, u->root_lease == 1, H_ROOT, u->root_lease);
+            if (!u->root_lease) button(u, cv, x + w - bw2 - 8 - ms(cv, "Test with my changes", AA_FONT_UI) - 24, ry, "Test with my changes", false, H_ROOT, 3); } /* carry: the uncommitted changes too */
         yy = ry + rh + 12;
     }
     /* fixed columns: Unstage at the right edge, Stage left of it */
@@ -1654,7 +1655,7 @@ static bool activate(aa_ui *u, const hit_t *t) {
         aj_free(call(u, "draft.set", a.p, false)); aa_buf_free(&a); aa_buf_free(&b);
     } return true;
     case H_ROOT: {
-        aa_buf a = {0}; aa_buf_puts(&a, "{\"session_id\":"); jesc(&a, u->sel); aa_buf_putc(&a, '}');
+        aa_buf a = {0}; aa_buf_puts(&a, "{\"session_id\":"); jesc(&a, u->sel); if (t->idx == 3) aa_buf_puts(&a, ",\"carry\":true"); aa_buf_putc(&a, '}');
         aj *r = call(u, t->idx == 1 ? "root.release" : "root.lease", a.p, true); aa_buf_free(&a);
         if (r && aj_bool(r, "ok", false)) snprintf(u->status, sizeof u->status, t->idx == 1 ? "The root folder is back on %.80s." : "The root folder now runs this session's commit; Release root when done.", aj_str(r, "branch", ""));
         aj_free(r); aa_ui_refresh(u); return true; }

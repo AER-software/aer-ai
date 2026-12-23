@@ -2437,6 +2437,30 @@ char q2[600];
         CHECK(pump_until(P, "succeeded") && (int64_t)aj_num(obj_get_s(H, P), "attempt", 0) >= runs0);
         CHECK(transcript_has(P, "You asked: @owner @fixture:c both"));
     }
+    { /* F054 carry: the session's uncommitted changes come along into the root and go back out on release */
+        char rd[600], qq[1400], c2[1600], S[48], wtp[700];
+        snprintf(rd, sizeof rd, "%s/r54c", root);
+        snprintf(c2, sizeof c2, "mkdir -p '%s' && cd '%s' && git init -q -b main && echo v1 > a.txt && echo k > b.txt && git add . && git -c user.email=t@t -c user.name=t commit -qm init", rd, rd); CHECK(system(c2) == 0);
+        snprintf(qq, sizeof qq, "{\"cwd\":\"%s\",\"agent\":\"fixture\",\"title\":\"r54c\",\"worktree\":true}", rd); open_sess(qq, S);
+        snprintf(wtp, sizeof wtp, "%s", aj_str(obj_get_s(H, S), "cwd", ""));
+        snprintf(c2, sizeof c2, "cd '%s' && echo v2 > a.txt && git -c user.email=t@t -c user.name=t commit -qam v2 && echo v3 > a.txt && echo staged > n.txt && git add n.txt", wtp); CHECK(system(c2) == 0);
+        snprintf(qq, sizeof qq, "{\"session_id\":\"%s\",\"carry\":true}", S);
+        aj *r = call(&CLI, "root.lease", qq); CHECK(ok(r)); aj_free(r);
+        snprintf(c2, sizeof c2, "cd '%s' && test \"$(cat a.txt)\" = v3 && test \"$(cat n.txt)\" = staged && cd '%s' && test \"$(cat a.txt)\" = v3", rd, wtp); CHECK(system(c2) == 0); /* the worktree keeps its own */
+        snprintf(qq, sizeof qq, "{\"session_id\":\"%s\"}", S);
+        r = call(&CLI, "root.release", qq); CHECK(ok(r)); aj_free(r);
+        snprintf(c2, sizeof c2, "cd '%s' && test \"$(cat a.txt)\" = v1 && test ! -e n.txt && test -z \"$(git status --porcelain)\" && test \"$(git symbolic-ref --short HEAD)\" = main", rd); CHECK(system(c2) == 0);
+        /* a test that edits the carried changes: release refuses, the lease stays */
+        snprintf(qq, sizeof qq, "{\"session_id\":\"%s\",\"carry\":true}", S);
+        r = call(&CLI, "root.lease", qq); CHECK(ok(r)); aj_free(r);
+        snprintf(c2, sizeof c2, "cd '%s' && echo edited > a.txt", rd); CHECK(system(c2) == 0);
+        snprintf(qq, sizeof qq, "{\"session_id\":\"%s\"}", S);
+        r = call(&CLI, "root.release", qq); CHECK_STR(errcode(r), "conflict"); aj_free(r);
+        r = call(&CLI, "root.status", qq); CHECK(aj_bool(r, "leased", false)); aj_free(r);
+        snprintf(c2, sizeof c2, "cd '%s' && echo v3 > a.txt", rd); CHECK(system(c2) == 0);
+        r = call(&CLI, "root.release", qq); CHECK(ok(r)); aj_free(r);
+        snprintf(c2, sizeof c2, "cd '%s' && test \"$(cat a.txt)\" = v1 && test -z \"$(git status --porcelain)\"", rd); CHECK(system(c2) == 0);
+    }
     { /* F054 root test mode: exclusive lease, dirty/busy refused unless stashed, recovery after a host restart */
         char rd[600], qq[1400], c2[1600], S[48], wtp[700];
         snprintf(rd, sizeof rd, "%s/r54", root);

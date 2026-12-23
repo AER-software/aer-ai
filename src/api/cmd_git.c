@@ -420,6 +420,20 @@ static int ignored_clash(const char *cwd, const char *target, bool replay, aa_bu
     aa_buf_free(&o);
     return nh;
 }
+/* git apply of a whole patch held in memory (via a private temp file) */
+static int apply_patch_buf(const char *cwd, const char *patch, size_t n, bool reverse) {
+    char f[64]; snprintf(f, sizeof f, "/tmp/aa-carry.XXXXXX");
+    int fd = mkstemp(f); if (fd < 0) return -1;
+    size_t off = 0; while (off < n) { ssize_t k = write(fd, patch + off, n - off); if (k <= 0) { close(fd); unlink(f); return -1; } off += (size_t)k; }
+    close(fd);
+    const char *args[] = { "apply", "--binary", "--index", reverse ? "-R" : "--whitespace=nowarn", f, NULL }; /* --index: new files arrive tracked, so the diff against HEAD reads the same */
+    aa_buf o = {0}; int g = git(cwd, args, &o); aa_buf_free(&o); unlink(f);
+    return g;
+}
+static int carry_diff(const char *cwd, aa_buf *o) { /* tracked and staged changes against HEAD, exactly */
+    const char *args[] = { "diff", "--binary", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "HEAD", "--", NULL };
+    return git(cwd, args, o);
+}
 static int conflict_count(const char *cwd) {
     aa_buf o = {0}; const char *args[] = { "diff", "--name-only", "--diff-filter=U", NULL };
     int n = 0; if (!git(cwd, args, &o)) for (size_t i = 0; i < o.n; i++) if (o.p[i] == '\n') n++;
@@ -655,23 +669,29 @@ CMD(c_root_lease) {
     git_line(root, sr, prev_ref, sizeof prev_ref);
     if (!git_line(root, hd, prev_sha, sizeof prev_sha)) FAIL(E_UNAVAILABLE, "cannot read the root's HEAD");
     if (!git_line(aj_str(s, "cwd", wt), hd, target, sizeof target)) FAIL(E_UNAVAILABLE, "cannot read the session's commit");
+    aa_buf carry = {0}; /* F054: the session's uncommitted changes, carried into the root when asked */
+    if (aj_bool(a, "carry", false)) {
+        char wtop[PATH_MAX]; if (!top_of(aj_str(s, "cwd", wt), wtop, sizeof wtop)) FAIL(E_UNAVAILABLE, "cannot read the session's checkout");
+        if (carry_diff(wtop, &carry)) { aa_buf_free(&carry); FAIL(E_UNAVAILABLE, "git diff failed in the session's checkout"); }
+        if (carry.n > 8 * 1024 * 1024) { aa_buf_free(&carry); FAIL(E_INVALID, "the uncommitted changes are over 8 MB; commit them instead"); }
+    }
     int dc = dirty_count(root);
-    if (dc < 0) FAIL(E_UNAVAILABLE, "git status failed in the root");
+    if (dc < 0) { aa_buf_free(&carry); FAIL(E_UNAVAILABLE, "git status failed in the root"); }
     char stash[64] = "";
     if (dc > 0) {
-        if (!aj_bool(a, "stash", false)) FAIL(E_CONFLICT, "the root has %d uncommitted change%s; commit them, or pass stash:true to keep them in a recorded stash", dc, dc == 1 ? "" : "s");
+        if (!aj_bool(a, "stash", false)) { aa_buf_free(&carry); FAIL(E_CONFLICT, "the root has %d uncommitted change%s; commit them, or pass stash:true to keep them in a recorded stash", dc, dc == 1 ? "" : "s"); }
         char msg[96]; snprintf(msg, sizeof msg, "aer root lease %s", aj_str(s, "id", sarg(a, "session_id")));
         const char *sp[] = { "stash", "push", "--include-untracked", "-m", msg, NULL };
         aa_buf o = {0}; int r = aa_git(root, sp, &o, 60000); aa_buf_free(&o);
         const char *sv[] = { "rev-parse", "-q", "--verify", "refs/stash", NULL };
-        if (r || !git_line(root, sv, stash, sizeof stash) || dirty_count(root) != 0) FAIL(E_UNAVAILABLE, "could not stash the root's changes safely; nothing was switched");
+        if (r || !git_line(root, sv, stash, sizeof stash) || dirty_count(root) != 0) { aa_buf_free(&carry); FAIL(E_UNAVAILABLE, "could not stash the root's changes safely; nothing was switched"); }
     }
     { /* the root is clean now, so a file at a path the target adds is ignored (e.g. .env): git would overwrite it silently */
         aa_buf hit = {0}; int nh = ignored_clash(root, target, false, &hit);
-        if (nh < 0) { aa_buf_free(&hit); if (*stash) { const char *ap[] = { "stash", "pop", "--index", NULL }; aa_buf o2 = {0}; aa_git(root, ap, &o2, 60000); aa_buf_free(&o2); } FAIL(E_UNAVAILABLE, "git diff failed; nothing was switched"); }
+        if (nh < 0) { aa_buf_free(&hit); aa_buf_free(&carry); if (*stash) { const char *ap[] = { "stash", "pop", "--index", NULL }; aa_buf o2 = {0}; aa_git(root, ap, &o2, 60000); aa_buf_free(&o2); } FAIL(E_UNAVAILABLE, "git diff failed; nothing was switched"); }
         if (nh) {
             if (*stash) { const char *ap[] = { "stash", "pop", "--index", NULL }; aa_buf o2 = {0}; aa_git(root, ap, &o2, 60000); aa_buf_free(&o2); }
-            char m[600]; snprintf(m, sizeof m, "%s", aa_buf_cstr(&hit)); aa_buf_free(&hit);
+            char m[600]; snprintf(m, sizeof m, "%s", aa_buf_cstr(&hit)); aa_buf_free(&hit); aa_buf_free(&carry);
             FAIL(E_CONFLICT, "the session's commit adds %d path%s that exist in the root as ignored files (%s); switching would overwrite them. Move them aside first", nh, nh == 1 ? "" : "s", m);
         }
         aa_buf_free(&hit);
@@ -685,10 +705,22 @@ CMD(c_root_lease) {
     if (r) {
         aa_buf_free(&o);
         if (*stash) { const char *ap[] = { "stash", "pop", "--index", NULL }; aa_buf o2 = {0}; aa_git(root, ap, &o2, 60000); aa_buf_free(&o2); }
-        aa_host_del(h, AC_COLL_SETTINGS, key); aj_free(l);
+        aa_host_del(h, AC_COLL_SETTINGS, key); aj_free(l); aa_buf_free(&carry);
         FAIL(E_UNAVAILABLE, "could not switch the root to %.12s; nothing changed", target);
     }
     aa_buf_free(&o);
+    if (carry.n) { /* on the session's commit, its uncommitted diff applies cleanly; anything else is undone */
+        if (apply_patch_buf(root, carry.p, carry.n, false)) {
+            const char *back[] = { "switch", "--no-recurse-submodules", "--force", !strncmp(prev_ref, "refs/heads/", 11) ? prev_ref + 11 : prev_sha, NULL };
+            const char *backd[] = { "switch", "--detach", "--force", "--no-recurse-submodules", prev_sha, NULL };
+            aa_buf o2 = {0}; aa_git(root, !strncmp(prev_ref, "refs/heads/", 11) ? back : backd, &o2, 60000); aa_buf_free(&o2);
+            if (*stash) { const char *ap[] = { "stash", "pop", "--index", NULL }; aa_buf o3 = {0}; aa_git(root, ap, &o3, 60000); aa_buf_free(&o3); }
+            aa_host_del(h, AC_COLL_SETTINGS, key); aj_free(l); aa_buf_free(&carry);
+            FAIL(E_CONFLICT, "the session's uncommitted changes did not apply in the root; nothing changed");
+        }
+        aj_set_str(l, "carry_patch", aa_buf_cstr(&carry)); /* --binary patches are text */ /* release takes exactly this back out */
+    }
+    aa_buf_free(&carry);
     aj_set_str(l, "state", "active"); aa_host_put(h, AC_COLL_SETTINGS, key, aj_clone(l));
     write_lease(w, l); aj_free(l);
     return 0;
@@ -709,6 +741,14 @@ CMD(c_root_release) {
     if (!l0) FAIL(E_NOT_FOUND, "no lease on this repository's root");
     aj *l = aj_clone(l0);
     const char *root = aj_str(l, "root", ""), *ref = aj_str(l, "prev_ref", ""), *sha = aj_str(l, "prev_sha", ""), *stash = aj_str(l, "stash", "");
+    const char *cp = aj_str(l, "carry_patch", "");
+    if (*cp) { /* carried changes come back out only when the root shows exactly them */
+        aa_buf now = {0}; int g = carry_diff(root, &now);
+        bool same = !g && now.n == strlen(cp) && !memcmp(now.p, cp, now.n); aa_buf_free(&now);
+        if (!same) { aj_free(l); FAIL(E_CONFLICT, "the carried changes were changed during the test; commit or undo those edits, then release (the lease is kept)"); }
+        { const char *rf[] = { "update-index", "-q", "--refresh", NULL }; aa_buf o0 = {0}; git(root, rf, &o0); aa_buf_free(&o0); } /* stat data a quick edit-and-undo left behind */
+        if (apply_patch_buf(root, cp, strlen(cp), true)) { aj_free(l); FAIL(E_UNAVAILABLE, "could not take the carried changes back out (the lease is kept)"); }
+    }
     int dc = dirty_count(root);
     if (dc != 0) { aj_free(l); FAIL(E_CONFLICT, "the root has %d change%s made during the lease; commit or remove them, then release (the lease is kept)", dc < 0 ? 0 : dc, dc == 1 ? "" : "s"); }
     char br[256]; snprintf(br, sizeof br, "%s", !strncmp(ref, "refs/heads/", 11) ? ref + 11 : "");

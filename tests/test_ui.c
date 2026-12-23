@@ -249,6 +249,11 @@ int main(void) {
         CHECK(click(u, "Release root")); draw(u, 1100, 720);
         CHECK(find("Run this session's commit in the root folder") != NULL);
         snprintf(cmd, sizeof cmd, "cd '%s' && test \"$(cat a.txt)\" = v1 && test \"$(git symbolic-ref --short HEAD)\" = main", rd); CHECK(system(cmd) == 0);
+        snprintf(cmd, sizeof cmd, "cd '%s' && echo v3 > a.txt", wtp); CHECK(system(cmd) == 0); /* uncommitted in the session */
+        CHECK(click(u, "Test with my changes")); draw(u, 1100, 720);
+        snprintf(cmd, sizeof cmd, "test \"$(cat '%s/a.txt')\" = v3", rd); CHECK(system(cmd) == 0);
+        CHECK(click(u, "Release root")); draw(u, 1100, 720);
+        snprintf(cmd, sizeof cmd, "cd '%s' && test \"$(cat a.txt)\" = v1 && test -z \"$(git status --porcelain)\"", rd); CHECK(system(cmd) == 0);
         CHECK(click(u, "Transcript")); draw(u, 1100, 720);
     }
     { /* F003: drafts stay with their session across switches and a restart; a sent message leaves none */
