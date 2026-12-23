@@ -392,6 +392,12 @@ int main(void) {
         CHECK(click(u, "By host")); draw(u, 1100, 720);
         head = false; for (int i = 0; i < nR; i++) if (R[i].x < 260 && strstr(R[i].s, "This computer · ")) head = true;
         CHECK(head);
+        { char par[48], kid[48], pa[120]; open_sess(proj, "Parent run", "exec", "", par); snprintf(pa, sizeof pa, ",\"parent_session_id\":\"%s\"", par); open_sess(proj, "Child run", "exec", pa, kid);
+          CHECK(click(u, "By parent")); aa_ui_refresh(u); draw(u, 1100, 720);
+          const rec *own = find("▾ Started on their own · "); CHECK(own != NULL); /* collapsed, so the child's group comes into view */
+          if (own) { double hx = own->x + 4, hy = own->y - 4; aa_ui_pointer(u, AA_PTR_DOWN, hx, hy); aa_ui_pointer(u, AA_PTR_UP, hx, hy); draw(u, 1100, 720); }
+          CHECK(find("▾ From Parent run · 1") != NULL);
+          own = find("▸ Started on their own · "); if (own) { double hx = own->x + 4, hy = own->y - 4; aa_ui_pointer(u, AA_PTR_DOWN, hx, hy); aa_ui_pointer(u, AA_PTR_UP, hx, hy); draw(u, 1100, 720); } }
         CHECK(click(u, "In order")); draw(u, 1100, 720);
         head = false; for (int i = 0; i < nR; i++) if (R[i].x < 260 && strstr(R[i].s, "proj · ")) head = true;
         CHECK(!head);

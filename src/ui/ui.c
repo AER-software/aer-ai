@@ -83,7 +83,7 @@ struct aa_ui {
     /* F014 settings view: the effective value of each setting and where it came from; edits go to the user layer */
     int nset, set_edit; char set_buf[200]; double set_scroll; /* set_edit: the row whose value is being typed, -1 none */ set_t set[24];
     int ngcol; char gcol[16][512]; /* collapsed groups by key ("p:" prefix for a pinned run) */
-    int grouped; int ngr; /* 0 in order, 1 by folder, 2 by host */ struct { char key[512]; bool pinned; int count; } gr[32]; /* F004 the list by folder: runs in list order */
+    int grouped; int ngr; /* 0 in order, 1 by folder, 2 by host, 3 by parent */ struct { char key[512]; bool pinned; int count; } gr[32]; /* F004 the list by folder: runs in list order */
     bool hk_staged; char hk_confirm[80], hk_confirm_sid[48], hk_confirm_path[256]; int64_t hk_confirm_at; /* the discard armed by a first click: that hunk, session and file */ /* staged hunks shown; a discard waiting for its second click */
     char hk_path[256]; int nhk; bool hk_more; struct { char id[80]; char *text; } hk[32];
     /* F018 model and reasoning-effort pickers in New: per-agent capabilities, the agent's enabled models */
@@ -175,7 +175,7 @@ static void hunks_load(aa_ui *u);
 void aa_ui_refresh(aa_ui *u) {
     u->stale = true;
     if (u->view == V_PAIR) return;
-    aj *v = call(u, "session.list", u->grouped == 1 ? "{\"sort\":\"order\",\"group_by\":\"folder\"}" : u->grouped == 2 ? "{\"sort\":\"order\",\"group_by\":\"host\"}" : "{\"sort\":\"order\"}", false); /* a person's order where set, else most recent */
+    aj *v = call(u, "session.list", u->grouped == 1 ? "{\"sort\":\"order\",\"group_by\":\"folder\"}" : u->grouped == 2 ? "{\"sort\":\"order\",\"group_by\":\"host\"}" : u->grouped == 3 ? "{\"sort\":\"order\",\"group_by\":\"parent\"}" : "{\"sort\":\"order\"}", false); /* a person's order where set, else most recent */
     if (v) {
         u->nss = 0; u->ngr = 0;
         for (aj *g = u->grouped && aj_get(v, "groups") ? aj_get(v, "groups")->child : NULL; g && u->ngr < 32; g = g->next) {
@@ -465,7 +465,7 @@ static void session_list(aa_ui *u, aa_canvas *cv, double x, double y, double w, 
     double rh = cv->line * 2 + 16; if (u->touch && rh < 56) rh = 56;
     double yy = y + 8 - u->list_scroll;
     tx(cv, x + 16, yy + cv->ascent + 4, u->nss ? "Sessions" : "No sessions yet", AA_FONT_UI, u->th.muted);
-    if (u->nss) { const char *gl = u->grouped == 1 ? "By host" : u->grouped == 2 ? "In order" : "By folder"; /* what a click switches to */ double gw = ms(cv, gl, AA_FONT_UI) + 16;
+    if (u->nss) { const char *gl = u->grouped == 1 ? "By host" : u->grouped == 2 ? "By parent" : u->grouped == 3 ? "In order" : "By folder"; /* what a click switches to */ double gw = ms(cv, gl, AA_FONT_UI) + 16;
         tx(cv, x + w - 16 - gw + 8, yy + cv->ascent + 4, gl, AA_FONT_UI, u->th.accent); hit(u, x + w - 16 - gw, yy, gw, cv->line + 8, H_GROUP, 0); }
     yy += cv->line + 12;
     int gi = 0, gleft = u->ngr ? u->gr[0].count : 0; bool ghead = u->ngr > 0;
@@ -476,6 +476,11 @@ static void session_list(aa_ui *u, aa_canvas *cv, double x, double y, double w, 
             if (ghead) {
                 const char *k = u->gr[gi].key, *b = u->grouped == 2 ? NULL : strrchr(k, '/'); b = b && b[1] ? b + 1 : (*k ? k : u->grouped == 2 ? "This computer" : "No folder");
                 if (u->grouped == 2 && !strcmp(k, "local")) b = "This computer";
+                char from[150];
+                if (u->grouped == 3) { /* the key is the parent's id: show its title */
+                    b = "Started on their own";
+                    if (*k) { const char *t = "another session"; for (int j = 0; j < u->nss; j++) if (!strcmp(u->ss[j].id, k)) t = u->ss[j].title; snprintf(from, sizeof from, "From %s", t); b = from; }
+                }
                 bool shut = gcol_find(u, gi) >= 0;
                 char gh[300]; snprintf(gh, sizeof gh, "%s %s%s · %d", shut ? "▸" : "▾", u->gr[gi].pinned ? "Pinned · " : "", b, u->gr[gi].count);
                 if (yy + cv->line > y && yy < y + h) { tx_fit(cv, x + 16, yy + 6 + cv->ascent, w - 32, gh, AA_FONT_BOLD, u->th.muted); hit(u, x + 8, yy, w - 16, cv->line + 12, H_GHEAD, gi); }
@@ -1527,7 +1532,7 @@ static bool activate(aa_ui *u, const hit_t *t) {
         if (t->idx >= 1000) { int i = t->idx - 1000; u->set_edit = -1; setting_put(u, i, u->set_buf); return true; }
         if (t->idx < u->nset && u->set_edit != t->idx) { u->set_edit = t->idx; cpy(u->set_buf, sizeof u->set_buf, u->set[t->idx].value); }
         return true;
-    case H_GROUP: u->grouped = (u->grouped + 1) % 3; aa_ui_refresh(u); return true;
+    case H_GROUP: u->grouped = (u->grouped + 1) % 4; aa_ui_refresh(u); return true;
     case H_GHEAD: if (t->idx < u->ngr) {
         int f = gcol_find(u, t->idx);
         if (f >= 0) { memmove(u->gcol[f], u->gcol[f + 1], (size_t)(u->ngcol - f - 1) * sizeof u->gcol[0]); u->ngcol--; }
