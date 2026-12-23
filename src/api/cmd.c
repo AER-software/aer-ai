@@ -60,7 +60,7 @@ static const aa_cmd T[] = {
     { "issues.list", NULL, NULL, "Issues of the repository's forge (gh), with the session already working on each", "cwd:s*,state:s,search:s,assignee:s,limit:i", false, c_issues_list },
     { "issues.open_work", NULL, NULL, "Open a workspace for an issue with its text quoted as data; the same issue again returns the existing session", "cwd:s*,number:i*,prompt:s,agent:s,model_id:s,mode:s,worktree:b,fixture_scenario:s", true, c_issues_open_work },
     { "issues.assign", NULL, NULL, "Add or remove an assignee on an issue (your gh sign-in)", "cwd:s*,number:i*,assignee:s*,remove:b", true, c_issues_assign },
-    { "coord.start", NULL, NULL, "Coordinate a goal: steps (default implement, test, review) run by workers once their dependencies are accepted with evidence", "goal:s*,cwd:s*,agent:s,steps:a", true, c_coord_start },
+    { "coord.start", NULL, NULL, "Coordinate a goal: steps (default implement, test, review) run by workers once their dependencies are accepted with evidence", "goal:s*,cwd:s*,agent:s,steps:a,plan:o", true, c_coord_start },
     { "coord.status", NULL, NULL, "Advance a coordinator; steps, escalated decisions and, once settled, one final summary with evidence and unresolved items", "coordinator_id:s*", true, c_coord_status },
     { "review.comment", NULL, NULL, "Draft a review comment on a session file: line or range, optional suggestion (kept locally; never posted to a forge)", "session_id:s*,path:s*,line:i*,end_line:i,body:s*,suggestion:s", true, c_review_comment },
     { "review.list", NULL, NULL, "Draft comments with where each points now: current, moved or outdated", "session_id:s*,include_sent:b", false, c_review_list },

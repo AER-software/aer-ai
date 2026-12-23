@@ -1,7 +1,7 @@
 /* aer-ai-fake-agent: deterministic C fixture agent (benchmark layer L0, CI adapter tests).
  * Speaks the aer fixture protocol: NDJSON events on stdout, NDJSON control on stdin.
  *   aer-ai-fake-agent [--scenario S] [--resume ID] [--model M] [--bytes N] [--file F --content C] -- task...
- * Scenarios: echo, edit, ask, exec (argv after --exec ... --), stream, hang, crash, multi.
+ * Scenarios: echo, reply (--content), edit, ask, exec (argv after --exec ... --), stream, hang, crash, multi.
  * Every edit and command is preceded by a permission request and is only performed if allowed. */
 #include "core/json.h"
 #include <errno.h>
@@ -98,6 +98,7 @@ int main(int argc, char **argv) {
         }
         return 0;
     }
+    else if (!strcmp(scenario, "reply")) { emit_text(content ? content : ""); result(true, content ? content : ""); } /* answers with --content */
     else if (!strcmp(scenario, "echo")) { aa_buf t = {0}; aa_buf_printf(&t, "You asked: %s", aa_buf_cstr(&task)); emit_text(aa_buf_cstr(&t)); aa_buf_free(&t); result(true, "done"); }
     else if (!strcmp(scenario, "env")) { /* F033 tests: which endpoint settings arrived; secrets shown only as their length */
         static const char *const V[] = { "ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY", "CLAUDE_CODE_USE_BEDROCK", "AWS_REGION", "AWS_PROFILE", "OPENAI_BASE_URL", "CLAUDE_CONFIG_DIR", NULL };
