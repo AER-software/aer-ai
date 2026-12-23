@@ -411,6 +411,13 @@ int main(void) {
         { bool popup = false; for (int i = 0; i < nR; i++) if (!strcmp(R[i].s, "@owner")) popup = true; CHECK(!popup); }
         aa_ui_text(u, "n"); draw(u, 1100, 720); CHECK(find("@owner") != NULL); /* typing opens it again */
         CHECK(click(u, "@owner")); draw(u, 1100, 720); CHECK(find("ask @fixture and @owner ") != NULL);
+        for (int i = 0; i < 64; i++) aa_ui_key(u, AA_KEY_BACKSPACE, 0);
+        /* @path: a folder completes with "/" and keeps the list open for its entries; a file completes with a space */
+        snprintf(cmd, sizeof cmd, "mkdir -p '%s/docs' && echo g > '%s/docs/guide.md'", proj, proj); CHECK(system(cmd) == 0);
+        aa_ui_text(u, "see @do"); draw(u, 1100, 720); CHECK(find("@docs/") != NULL);
+        aa_ui_key(u, AA_KEY_TAB, 0); draw(u, 1100, 720); CHECK(find("see @docs/") != NULL && find("@docs/guide.md") != NULL);
+        aa_ui_key(u, AA_KEY_TAB, 0); draw(u, 1100, 720); CHECK(find("see @docs/guide.md ") != NULL);
+        aa_ui_text(u, "and @../"); draw(u, 1100, 720); { bool up = false; for (int i = 0; i < nR; i++) if (!strncmp(R[i].s, "@../", 4)) up = true; CHECK(!up); } /* never outside the folder */
         for (int i = 0; i < 64; i++) aa_ui_key(u, AA_KEY_BACKSPACE, 0); /* leave the composer empty for what follows */
         draw(u, 1100, 720); CHECK(find("ask @") == NULL);
     }

@@ -85,7 +85,8 @@ struct aa_ui {
     /* F018 model and reasoning-effort pickers in New: per-agent capabilities, the agent's enabled models */
     int agcap[24]; char models[16][96]; int nmod, model_sel, effort_sel, models_for;
     /* F024 @mention suggestions: names matching the word before the caret */
-    char mc[8][40]; int nmc, mci; bool mc_loaded; double mc_x, mc_y; /* composer top-left the list sits above */ size_t mc_hide; /* caret+1 where Escape closed the list; 0 none */
+    char mc[8][200]; int nmc, mci; char mf_sid[48], mf_dir[256]; bool mf_ok; int nmf; char mf[64][96]; /* one folder's entries, cached for @path suggestions */
+     bool mc_loaded; double mc_x, mc_y; /* composer top-left the list sits above */ size_t mc_hide; /* caret+1 where Escape closed the list; 0 none */
     double W, H;
 };
 
@@ -574,14 +575,14 @@ static double approval_panel(aa_ui *u, aa_canvas *cv, double x, double bottom, d
 /* the "@name" being typed: the '@' at a word start before the caret, then name characters up to the caret */
 static bool mention_at(const aa_ui *u, size_t *at) {
     size_t i = u->caret;
-    while (i > 0 && (isalnum((unsigned char)u->input[i - 1]) || u->input[i - 1] == '-' || u->input[i - 1] == '_')) i--;
+    while (i > 0 && (isalnum((unsigned char)u->input[i - 1]) || u->input[i - 1] == '-' || u->input[i - 1] == '_' || u->input[i - 1] == '.' || u->input[i - 1] == '/')) i--;
     if (i == 0 || u->input[i - 1] != '@') return false;
     if (i >= 2 && !(u->input[i - 2] == ' ' || u->input[i - 2] == '\n' || u->input[i - 2] == '(')) return false;
     *at = i; return true;
 }
 static void mention_update(aa_ui *u) {
     u->nmc = 0; size_t at;
-    if (u->view != V_WORK || !mention_at(u, &at)) { u->mci = 0; u->mc_hide = 0; return; }
+    if (u->view != V_WORK || !mention_at(u, &at)) { u->mci = 0; u->mc_hide = 0; u->mf_ok = false; return; } /* the next mention reads folders afresh */
     if (u->mc_hide == u->caret + 1) return; /* closed here; typing moves the caret and opens it again */
     if (!u->mc_loaded) { /* the agents that can be tagged: ready ones, loaded once */
         aj *ag = call(u, "agents.list", "{\"probe\":true}", false); u->nag = 0;
@@ -594,15 +595,34 @@ static void mention_update(aa_ui *u) {
         const char *nm = i < u->nag ? u->agents[i] : "owner"; /* @owner answers the asking session's owner */
         if (strlen(nm) >= pl && !strncasecmp(nm, u->input + at, pl) && strlen(nm) != pl) cpy(u->mc[u->nmc++], sizeof u->mc[0], nm);
     }
+    /* @path: entries of the typed folder inside the session's folder (the host refuses paths outside it) */
+    const char *part = u->input + at, *sl = NULL;
+    for (size_t i = 0; i < pl; i++) if (part[i] == '/') sl = part + i;
+    char dir[256]; snprintf(dir, sizeof dir, "%.*s", sl ? (int)(sl - part) : 0, part);
+    const char *pre = sl ? sl + 1 : part; size_t prl = pl - (size_t)(pre - part);
+    if (strstr(dir, "..") == NULL && u->sel[0] && (sl || prl >= 1)) {
+        if (!u->mf_ok || strcmp(u->mf_sid, u->sel) || strcmp(u->mf_dir, dir)) {
+            u->nmf = 0; u->mf_ok = true; cpy(u->mf_sid, sizeof u->mf_sid, u->sel); cpy(u->mf_dir, sizeof u->mf_dir, dir);
+            aa_buf a = {0}; aa_buf_puts(&a, "{\"session_id\":"); jesc(&a, u->sel); if (dir[0]) { aa_buf_puts(&a, ",\"path\":"); jesc(&a, dir); } aa_buf_putc(&a, '}');
+            aj *r = call(u, "files.list", a.p, false); aa_buf_free(&a);
+            for (aj *x = r && aj_get(r, "entries") ? aj_get(r, "entries")->child : NULL; x && u->nmf < 64; x = x->next) {
+                const char *nm = aj_str(x, "name", ""); if (nm[0] == '.' || strpbrk(nm, " \t\n")) continue; /* hidden files and names a mention cannot hold */
+                snprintf(u->mf[u->nmf++], sizeof u->mf[0], "%s%s", nm, !strcmp(aj_str(x, "type", ""), "folder") ? "/" : "");
+            }
+            aj_free(r);
+        }
+        for (int i = 0; i < u->nmf && u->nmc < 8; i++) if (!strncasecmp(u->mf[i], pre, prl) && strlen(u->mf[i]) != prl)
+            snprintf(u->mc[u->nmc++], sizeof u->mc[0], "%s%s%s", dir, dir[0] ? "/" : "", u->mf[i]);
+    }
     if (u->mci >= u->nmc) u->mci = 0;
 }
-static void mention_take(aa_ui *u, int k) { /* replace the partial name with the whole one and a space */
+static void mention_take(aa_ui *u, int k) { /* replace the partial name with the whole one and a space (a folder keeps going: no space) */
     size_t at; if (k < 0 || k >= u->nmc || !mention_at(u, &at)) return;
-    const char *nm = u->mc[k]; size_t nl = strlen(nm), old = u->caret - at;
-    if (u->in_len - old + nl + 1 >= sizeof u->input) return;
-    memmove(u->input + at + nl + 1, u->input + u->caret, u->in_len - u->caret);
-    memcpy(u->input + at, nm, nl); u->input[at + nl] = ' ';
-    u->in_len = u->in_len - old + nl + 1; u->caret = at + nl + 1; u->input[u->in_len] = 0;
+    const char *nm = u->mc[k]; size_t nl = strlen(nm), old = u->caret - at, sp = nm[nl - 1] == '/' ? 0 : 1;
+    if (u->in_len - old + nl + sp >= sizeof u->input) return;
+    memmove(u->input + at + nl + sp, u->input + u->caret, u->in_len - u->caret);
+    memcpy(u->input + at, nm, nl); if (sp) u->input[at + nl] = ' ';
+    u->in_len = u->in_len - old + nl + sp; u->caret = at + nl + sp; u->input[u->in_len] = 0;
     u->nmc = 0; u->mci = 0;
 }
 static void composer(aa_ui *u, aa_canvas *cv, double x, double y, double w, double h, const char *placeholder) {
@@ -629,8 +649,8 @@ static void mention_overlay(aa_ui *u, aa_canvas *cv) {
         for (int i = 0; i < u->nmc; i++) {
             double ry = py + 4 + i * rh;
             if (i == u->mci) cv->fill(cv->ctx, x + 4, ry, pw - 8, rh, 6, u->th.raised);
-            char lab[48]; snprintf(lab, sizeof lab, "@%s", u->mc[i]);
-            tx(cv, x + 14, ry + (rh - cv->line) / 2 + cv->ascent, lab, AA_FONT_MONO, i == u->mci ? u->th.accent : u->th.text);
+            char lab[208]; snprintf(lab, sizeof lab, "@%s", u->mc[i]);
+            tx_fit(cv, x + 14, ry + (rh - cv->line) / 2 + cv->ascent, pw - 28, lab, AA_FONT_MONO, i == u->mci ? u->th.accent : u->th.text);
             hit(u, x + 4, ry, pw - 8, rh, H_MENTION, i);
         }
     }
