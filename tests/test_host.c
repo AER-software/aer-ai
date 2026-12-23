@@ -11,6 +11,8 @@
 #include <signal.h>
 #include <stdlib.h>
 #include <sys/stat.h>
+#include <sys/time.h>
+#include <time.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #include <arpa/inet.h>
@@ -1168,6 +1170,27 @@ char q2[600];
         r = call(&CLI, "terminal.search", qq); CHECK(aj_num(r, "total_matches", 1) == 0); aj_free(r);
         snprintf(qq, sizeof qq, "{\"session_id\":\"%s\",\"query\":\"[redacted]\"}", TS);
         r = call(&CLI, "terminal.search", qq); CHECK(aj_num(r, "total_matches", 0) == 1 && aj_num(r, "lines_scanned", 0) == 1000000); aj_free(r);
+        { /* retention: a small size limit rotates and counts what goes; an age limit removes old files */
+            char T2[48]; char q2[400]; snprintf(q2, sizeof q2, "{\"cwd\":\"%s\",\"agent\":\"fixture\",\"title\":\"term37b\",\"worktree\":false}", proj); open_sess(q2, T2);
+            aa_host_term_set_keep(H, 1u << 20); /* rotation at 512 KiB */
+            aa_buf ch = {0}; for (int i = 0; i < 4000; i++) aa_buf_printf(&ch, "keep line %05d\r\n", i);
+            for (int k = 0; k < 40; k++) { aj *ev = aj_new(AJ_OBJ); aj_set_str(ev, "k", "pty"); aj_set_str(ev, "t", aa_buf_cstr(&ch)); aa_host_event(H, T2, ev); } /* ~2.5 MiB */
+            aa_buf_free(&ch);
+            snprintf(q2, sizeof q2, "{\"session_id\":\"%s\",\"query\":\"keep line 03999\"}", T2);
+            aj *r2 = call(&CLI, "terminal.search", q2); CHECK(ok(r2) && aj_num(r2, "dropped_bytes", 0) > 0 && aj_num(r2, "total_matches", 0) >= 1); aj_free(r2);
+            char lp[PATH_MAX]; struct stat st2; uint64_t disk = 0;
+            for (int wh = 0; wh < 2; wh++) { aa_host_term_path(H, T2, wh, lp, sizeof lp); if (!stat(lp, &st2)) disk += (uint64_t)st2.st_size; }
+            CHECK(disk <= (1u << 20) + 70000); /* within the limit (plus one write) */
+            snprintf(q2, sizeof q2, "{\"session_id\":\"%s\"}", T2);
+            r2 = call(&CLI, "terminal.history", q2); CHECK(ok(r2) && strstr(aj_str(aj_get(r2, "disk"), "policy", ""), "terminal.retention_mb")); aj_free(r2);
+            CHECK(aa_host_term_expire(H, T2, 86400, (int64_t)time(NULL)) == 0); /* fresh output stays */
+            for (int wh = 0; wh < 2; wh++) { aa_host_term_path(H, T2, wh, lp, sizeof lp); struct timeval tv[2] = { { time(NULL) - 3 * 86400, 0 }, { time(NULL) - 3 * 86400, 0 } }; utimes(lp, tv); }
+            CHECK(aa_host_term_expire(H, T2, 86400, (int64_t)time(NULL)) == 2); /* three days old against a one-day limit */
+            snprintf(q2, sizeof q2, "{\"session_id\":\"%s\",\"query\":\"keep line\"}", T2);
+            r2 = call(&CLI, "terminal.search", q2); CHECK(aj_num(r2, "total_matches", 1) == 0); aj_free(r2);
+            aa_host_term_set_keep(H, 0);
+            r2 = call(&CLI, "settings.set", "{\"layer\":\"user\",\"key\":\"terminal.retention_mb\",\"value\":\"0\"}"); CHECK_STR(errcode(r2), "invalid_argument"); aj_free(r2);
+        }
         { /* a needle longer than one read buffer's carry-over (5 KiB) is still found */
           aa_buf big = {0}; aa_buf_puts(&big, "pre "); for (int i = 0; i < 5000; i++) aa_buf_putc(&big, 'Q'); aa_buf_puts(&big, "END post\n");
           aj *ev = aj_new(AJ_OBJ); aj_set_str(ev, "k", "pty"); aj_set_str(ev, "t", aa_buf_cstr(&big)); aa_host_event(H, TS, ev);

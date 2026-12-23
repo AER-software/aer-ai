@@ -317,6 +317,15 @@ int main(void) {
         aa_ui_describe(u, d, sizeof d); CHECK(strstr(d, "Selected: Left pane") != NULL);
         CHECK(aer_ai_call(cl, "layout.get", "{\"name\":\"main\"}", 10, &o) == AER_AI_OK); CHECK(o && strstr(o, "\"focus\":1") ); aer_ai_free(o); o = NULL; /* the host's focus moved */
     }
+    { /* an Allow on an Inbox card counts only once that card was drawn unchanged for 600 ms */
+        char si[48]; open_sess(proj, "Inbox allow", "exec", ",\"fixture_args\":[\"--exec\",\"true\"]", si);
+        CHECK(wait_state(si, "waiting_approval"));
+        aa_ui_refresh(u); draw(u, 1100, 720); CHECK(click(u, "Inbox")); draw(u, 1100, 720);
+        CHECK(click(u, "Allow once")); CHECK(wait_state(si, "waiting_approval")); /* just appeared: nothing happens */
+        usleep(650000); draw(u, 1100, 720);
+        CHECK(click(u, "Allow once")); CHECK(wait_state(si, "succeeded"));
+        aa_ui_refresh(u); draw(u, 1100, 720); CHECK(click(u, "Sessions")); draw(u, 1100, 720);
+    }
     { /* F018 the New view offers the agent's enabled models when it can pick one, effort only where supported */
         char *o = NULL; char d[512];
         CHECK(aer_ai_call(cl, "models.set", "{\"agent\":\"fixture\",\"id\":\"fx-large\",\"alias\":\"large\"}", 10, &o) == AER_AI_OK); aer_ai_free(o); o = NULL;
