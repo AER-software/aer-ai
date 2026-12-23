@@ -19,6 +19,7 @@
 #include <netinet/in.h>
 #include <sys/socket.h>
 int cmd_host_ssh_argv(aa_host *h, const char *id, aa_strv *v, aa_buf *err); /* api/hosts.c */
+int cmd_steps_selftest(void); /* api/steps.c */
 
 static aa_host *H;
 static aa_caller CLI = { "cli", "cli", NULL, "local-user", "" };
@@ -1070,6 +1071,16 @@ char q2[600];
         CHECK(aj_get(r, "output")->len == 1 && strstr(aj_str(aj_at(aj_get(r, "output"), 0), "t", ""), "expected 200") && strstr(aj_str(r, "related_patch", ""), "+v2") && !strcmp(aj_str(r, "patch_scope", ""), "whole turn")); aj_free(r);
         snprintf(qq, sizeof qq, "{\"session_id\":\"%s\",\"index\":0}", ST);
         r = call(&CLI, "session.step", qq); CHECK(ok(r) && !strcmp(aj_str(aj_get(r, "step"), "op", ""), "edit")); aj_free(r);
+        CHECK(cmd_steps_selftest() == 0); /* pytest, jest, cargo, mocha, go, ctest and our own summaries; no claim without one */
+        { /* a test step's output gives its counts, in the step and in the turn's summary */
+          aj *ev = aj_new(AJ_OBJ); aj_set_num(ev, "attempt", att); aj_set_str(ev, "k", "tool"); aj_set_str(ev, "op", "exec"); aj_set_bool(ev, "ok", false); aj_set_str(ev, "detail", "pytest"); aa_host_event(H, ST, ev);
+          aj *oe = aj_new(AJ_OBJ); aj_set_num(oe, "attempt", att); aj_set_str(oe, "k", "stdout"); aj_set_str(oe, "t", "collected 9 items\n==== 2 failed, 7 passed in 1.2s ===="); aa_host_event(H, ST, oe);
+          snprintf(qq, sizeof qq, "{\"session_id\":\"%s\",\"index\":301}", ST); r = call(&CLI, "session.step", qq);
+          CHECK(ok(r) && aj_num(aj_get(r, "tests"), "passed", -1) == 7 && aj_num(aj_get(r, "tests"), "failed", -1) == 2); aj_free(r);
+          snprintf(qq, sizeof qq, "{\"session_id\":\"%s\",\"page\":0}", ST); r = call(&CLI, "session.steps", qq);
+          const aj *tr = aj_get(aj_get(r, "summary"), "test_runs"); bool seen = false;
+          for (const aj *x = tr ? tr->child : NULL; x; x = x->next) if (aj_num(x, "step", 0) == 301 && aj_num(x, "failed", 0) == 2) seen = true;
+          CHECK(seen); aj_free(r); }
         snprintf(qq, sizeof qq, "{\"session_id\":\"%s\",\"index\":999}", ST); r = call(&CLI, "session.step", qq); CHECK_STR(errcode(r), "not_found"); aj_free(r);
         { aa_caller other = { "cli", "cli", NULL, "someone-else", "other-org" }; snprintf(qq, sizeof qq, "{\"session_id\":\"%s\"}", ST); r = call(&other, "session.steps", qq); CHECK_STR(errcode(r), "not_found"); aj_free(r); }
         char cf[800]; snprintf(cf, sizeof cf, "%s/st22.txt", proj); unlink(cf);
@@ -1193,6 +1204,7 @@ char q2[600];
               r3 = call(&ph, "session.open", q3); CHECK_STR(errcode(r3), "permission_denied"); aj_free(r3);
               snprintf(q3, sizeof q3, "{\"session_id\":\"%s\",\"queue\":[\"rm -rf x\"]}", SH); r3 = call(&CLI, "session.update", q3); CHECK_STR(errcode(r3), "conflict"); aj_free(r3); /* no queue to deliver later */
               snprintf(q3, sizeof q3, "{\"session_id\":\"%s\",\"prompt\":\"x\"}", SH); r3 = call(&ph, "session.send", q3); CHECK(!ok(r3)); aj_free(r3);
+              snprintf(q3, sizeof q3, "{\"session_id\":\"%s\",\"text\":\"id\"}", SH); r3 = call(&ph, "terminal.paste", q3); CHECK(!ok(r3)); aj_free(r3); /* nor pasted from a phone */
             }
             snprintf(q3, sizeof q3, "{\"session_id\":\"%s\"}", SH); r3 = call(&CLI, "session.stop", q3); aj_free(r3);
             for (int i = 0; i < 100; i++) aa_host_step(H, 10);

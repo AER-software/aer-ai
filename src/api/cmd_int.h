@@ -62,6 +62,7 @@ int cmd_remote_safe(const char *wt, aa_buf *err); /* refuses transport settings 
 const char *cmd_secretish(const char *s);
 aj *cmd_md_to_blocks(aa_host *h, const char *md); /* cmd_more.c: Markdown to note blocks */
 CMD(c_files_preview); CMD(c_dictation_begin); CMD(c_dictation_partial); CMD(c_dictation_finish); CMD(c_dictation_status); CMD(c_session_surface); CMD(c_preview_open); CMD(c_preview_nav); CMD(c_preview_recent); CMD(c_desktop_allow); CMD(c_desktop_lease); CMD(c_desktop_act); CMD(c_desktop_next); CMD(c_desktop_report); CMD(c_desktop_control); CMD(c_desktop_timeline); CMD(c_desktop_windows); CMD(c_pages_publish); CMD(c_pages_refresh); CMD(c_pages_approve); CMD(c_pages_share); CMD(c_pages_revoke); CMD(c_pages_view); CMD(c_pages_feedback); CMD(c_pages_list);
+int cmd_steps_selftest(void); /* steps.c: test-summary parser cases; returns how many failed */
 void cmd_coord_tick(aa_host *h, int64_t now); /* coord.c: running coordinators advance without a client */
 void cmd_pages_drop(aa_host *h, const char *sid); /* pages.c: a purged session's pages go with it */
 int cmd_pages_redact(aa_host *h, const char *sid, const char *needle); /* pages.c */ CMD(c_abrowser_open); CMD(c_abrowser_allow_profile); CMD(c_abrowser_tabs); CMD(c_abrowser_attach); CMD(c_abrowser_navigate); CMD(c_abrowser_text); CMD(c_abrowser_close); CMD(c_design_select); CMD(c_devices_list); CMD(c_devices_select); CMD(c_devices_act); CMD(c_devices_record); /* bots.c: key-looking text, or NULL */

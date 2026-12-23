@@ -245,6 +245,7 @@ CMD(c_terminal_links) {
 CMD(c_terminal_paste) {
     if (agent_caller(c)) FAIL(E_DENIED, "agents do not type into terminals");
     int rc = 0; aj *s = sess_for(h, c, a, err, &rc); if (!s) return rc;
+    if (!strcmp(aj_str(s, "agent", ""), "shell") && !local_person(c)) FAIL(E_DENIED, "only a person at this computer types into a shell");
     const char *text = sarg(a, "text"); if (!text || strlen(text) > (1u << 20)) FAIL(E_INVALID, "text: up to 1 MiB");
     const char *sid = sarg(a, "session_id");
     screen sc; if (replay(h, sid, 120, 40, &sc)) { screen_free(&sc); FAIL(E_INTERNAL, "out of memory"); }

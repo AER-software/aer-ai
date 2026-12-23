@@ -78,7 +78,7 @@ struct aa_ui {
     /* F060 one file's unstaged hunks, open in the Changes panel */
     /* F022 steps: one page of the latest turn's steps, failing ones listed, one step opened */
     bool steps_on; int st_page, st_pages, st_total, nst, nsf, st_open; int sf[8];
-    struct { int index; bool ok; char op[24], detail[160]; } st[15]; char st_final[200], *st_out;
+    struct { int index; bool ok; char op[24], detail[160]; long tp, tf; } st[15]; char st_final[200], *st_out;
     char hk_path[256]; int nhk; bool hk_more; struct { char id[80]; char *text; } hk[32];
     /* F018 model and reasoning-effort pickers in New: per-agent capabilities, the agent's enabled models */
     int agcap[24]; char models[16][96]; int nmod, model_sel, effort_sel, models_for;
@@ -626,12 +626,14 @@ static void steps_load(aa_ui *u) {
     if (!r || !aj_bool(r, "ok", false)) { aj_free(r); return; }
     u->st_total = AJ_INT(int, r, "total_steps", 0); u->st_pages = AJ_INT(int, r, "pages", 1);
     for (aj *x = aj_get(r, "steps") ? aj_get(r, "steps")->child : NULL; x && u->nst < ST_PAGE; x = x->next) {
-        u->st[u->nst].index = AJ_INT(int, x, "index", 0); u->st[u->nst].ok = aj_bool(x, "ok", true);
+        u->st[u->nst].index = AJ_INT(int, x, "index", 0); u->st[u->nst].ok = aj_bool(x, "ok", true); u->st[u->nst].tp = u->st[u->nst].tf = -1;
         cpy_shown(u->st[u->nst].op, sizeof u->st[0].op, aj_str(x, "op", "")); cpy_shown(u->st[u->nst].detail, sizeof u->st[0].detail, aj_str(x, "detail", "")); u->nst++;
     }
     const aj *sm = aj_get(r, "summary");
     for (aj *x = aj_get(sm, "failed_steps") ? aj_get(sm, "failed_steps")->child : NULL; x && u->nsf < 8; x = x->next) u->sf[u->nsf++] = (int)x->num;
     cpy_shown(u->st_final, sizeof u->st_final, aj_str(sm, "final_answer", ""));
+    for (aj *x = aj_get(sm, "test_runs") ? aj_get(sm, "test_runs")->child : NULL; x; x = x->next) /* test counts read from the step's output */
+        for (int i = 0; i < u->nst; i++) if (u->st[i].index == AJ_INT(int, x, "step", -1)) { u->st[i].tp = AJ_INT(long, x, "passed", 0); u->st[i].tf = AJ_INT(long, x, "failed", 0); }
     aj_free(r);
 }
 static void step_open(aa_ui *u, int idx) {
@@ -642,6 +644,7 @@ static void step_open(aa_ui *u, int idx) {
     aa_buf o = {0}; const aj *st = aj_get(r, "step");
     aa_buf_printf(&o, "Step %d · %s%s\n", idx, aj_str(st, "op", ""), aj_bool(st, "ok", true) ? "" : " · failed");
     if (*aj_str(st, "detail", "")) aa_buf_printf(&o, "%s\n", aj_str(st, "detail", ""));
+    if (aj_get(r, "tests")) aa_buf_printf(&o, "Tests: %d passed, %d failed\n", (int)aj_num(aj_get(r, "tests"), "passed", 0), (int)aj_num(aj_get(r, "tests"), "failed", 0));
     for (aj *x = aj_get(r, "output") ? aj_get(r, "output")->child : NULL; x; x = x->next) aa_buf_printf(&o, "%s\n", aj_str(x, "t", ""));
     if (aj_num(r, "output_more", 0) > 0) aa_buf_printf(&o, "(%d more output lines)\n", (int)aj_num(r, "output_more", 0));
     if (*aj_str(r, "related_patch", "")) aa_buf_printf(&o, "\nPatch (%s):\n%s", aj_str(r, "patch_scope", ""), aj_str(r, "related_patch", ""));
@@ -677,7 +680,8 @@ static void steps_panel(aa_ui *u, aa_canvas *cv, double x, double y, double w, d
     for (int i = 0; i < u->nst; i++, yy += rh) {
         bool open = u->st[i].index == u->st_open;
         if (open) cv->fill(cv->ctx, x, yy, w, rh, 6, u->th.raised);
-        char row[240]; snprintf(row, sizeof row, "%4d  %s %-6s  %s", u->st[i].index, u->st[i].ok ? " " : "✕", u->st[i].op, u->st[i].detail); /* ✕ as well as colour */
+        char tests[64] = ""; if (u->st[i].tp >= 0) snprintf(tests, sizeof tests, "  · tests: %ld passed, %ld failed", u->st[i].tp, u->st[i].tf);
+        char row[300]; snprintf(row, sizeof row, "%4d  %s %-6s  %s%s", u->st[i].index, u->st[i].ok ? " " : "✕", u->st[i].op, u->st[i].detail, tests); /* ✕ as well as colour */
         tx_fit(cv, x + 8, yy + (rh - cv->line) / 2 + cv->ascent, w - 16, row, AA_FONT_MONO, u->st[i].ok ? u->th.text : u->th.red);
         hit(u, x, yy, w, rh, H_STEP, u->st[i].index);
     }
