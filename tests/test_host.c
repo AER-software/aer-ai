@@ -456,6 +456,12 @@ int main(void) {
         snprintf(q, sizeof q, "{\"session_id\":\"%s\",\"from\":\"main\",\"rebase\":true}", g);
         r = call(&CLI, "git.merge", q); CHECK_STR(errcode(r), "conflict"); CHECK(strstr(aj_str(aj_get(r, "error"), "message", ""), "rep.env") != NULL); aj_free(r);
         snprintf(cmd, sizeof cmd, "cd '%s' && test \"$(cat rep.env)\" = MINE && rm rep.env", rp); CHECK(system(cmd) == 0);
+        /* a replayed commit that modifies a path HEAD no longer tracks writes it too */
+        snprintf(cmd, sizeof cmd, "cd '%s' && echo 1 > mod.env && git add mod.env && git commit -qm m1 && echo 2 > mod.env && git commit -qam m2 && git rm -q mod.env && git commit -qm m3 && echo mod.env >> .git/info/exclude && echo MINE > mod.env", rp);
+        CHECK(system(cmd) == 0);
+        snprintf(q, sizeof q, "{\"session_id\":\"%s\",\"from\":\"main\",\"rebase\":true}", g);
+        r = call(&CLI, "git.merge", q); CHECK_STR(errcode(r), "conflict"); CHECK(strstr(aj_str(aj_get(r, "error"), "message", ""), "mod.env") != NULL); aj_free(r);
+        snprintf(cmd, sizeof cmd, "cd '%s' && test \"$(cat mod.env)\" = MINE && rm mod.env", rp); CHECK(system(cmd) == 0);
         /* an edited resolution must be the file itself, not a link to somewhere else */
         snprintf(cmd, sizeof cmd, "cd '%s' && git switch -qc c3 && printf 'a\\nC3\\n' > m.txt && git commit -qam c3 && git switch -q other && printf 'a\\nD3\\n' > m.txt && git commit -qam d3", rp);
         CHECK(system(cmd) == 0);
@@ -468,6 +474,24 @@ int main(void) {
         r = call(&CLI, "git.resolve", q); CHECK_STR(errcode(r), "not_found"); aj_free(r); /* only a listed file, exactly */
         snprintf(q, sizeof q, "{\"session_id\":\"%s\",\"abort\":true}", g);
         r = call(&CLI, "git.merge_continue", q); CHECK_STR(aj_str(r, "state", ""), "aborted"); aj_free(r);
+    }
+    { /* F060: a session opened in a subfolder works on status paths, which count from the top of the checkout */
+        char g[48], rp[600];
+        snprintf(rp, sizeof rp, "%s/subrepo", root);
+        snprintf(cmd, sizeof cmd, "git init -q -b main '%s' && cd '%s' && git config user.email t@t && git config user.name t && mkdir sub && seq 1 30 > t.txt && seq 1 30 > sub/u.txt && git add . && git commit -qm i && "
+                 "sed -i.bak -e 's/^2$/two/' -e 's/^28$/x28/' t.txt && rm t.txt.bak && echo more >> sub/u.txt", rp, rp);
+        CHECK(system(cmd) == 0);
+        snprintf(q, sizeof q, "{\"cwd\":\"%s/sub\",\"agent\":\"fixture\",\"prompt\":\"x\",\"fixture_scenario\":\"echo\",\"worktree\":false}", rp);
+        open_sess(q, g); CHECK(pump_until(g, "succeeded"));
+        snprintf(q, sizeof q, "{\"session_id\":\"%s\",\"path\":\"t.txt\"}", g);
+        aj *r = call(&CLI, "git.hunks", q); aj *hs = aj_get(r, "hunks"); CHECK(hs && aj_at(hs, 0) && aj_at(hs, 1));
+        char h1[32]; snprintf(h1, sizeof h1, "%s", aj_str(aj_at(hs, 1), "hunk_id", "")); aj_free(r);
+        snprintf(q, sizeof q, "{\"session_id\":\"%s\",\"path\":\"sub/u.txt\"}", g);
+        r = call(&CLI, "git.stage", q); CHECK(aj_bool(r, "ok", false)); aj_free(r);
+        snprintf(q, sizeof q, "{\"session_id\":\"%s\",\"path\":\"t.txt\",\"hunk_id\":\"%s\"}", g, h1);
+        r = call(&CLI, "git.discard", q); CHECK(aj_bool(r, "ok", false)); aj_free(r);
+        snprintf(cmd, sizeof cmd, "cd '%s' && git diff --cached --name-only | grep -qx sub/u.txt && ! grep -q x28 t.txt && grep -q two t.txt", rp);
+        CHECK(system(cmd) == 0);
     }
     { /* F004/F005: pin first, snooze hides until due, settle filter, batch update, order sort, grouping */
         char o1[48], o2[48], o3[48];

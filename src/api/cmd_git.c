@@ -136,6 +136,7 @@ static uint64_t hunk_hash(const char *h, size_t n) { const char *nl = memchr(h, 
 static uint64_t fnv(const char *s, size_t n) { uint64_t h = 1469598103934665603ULL; for (size_t i = 0; i < n; i++) { h ^= (unsigned char)s[i]; h *= 1099511628211ULL; } return h; }
 
 static const char *op_in_progress(const char *cwd);
+static bool top_of(const char *cwd, char *out, size_t n);
 static bool git_line(const char *cwd, const char *const *args, char *out, size_t n);
 static int dirty_count(const char *root);
 /* ---- status ---- */
@@ -196,7 +197,8 @@ CMD(c_git_hunks) {
     int rc = 0; aj *s = gsess(h, c, a, false, err, &rc); if (!s) return rc;
     const char *path = sarg(a, "path"); if (!path_ok(path)) FAIL(E_INVALID, "path must be relative to the checkout");
     aa_buf d = {0}; bool cached = aj_bool(a, "staged", false);
-    if (file_diff(aj_str(s, "cwd", "."), path, cached, &d)) { aa_buf_free(&d); FAIL(E_UNAVAILABLE, "git diff failed"); }
+char top[PATH_MAX]; if (!top_of(aj_str(s, "cwd", "."), top, sizeof top)) FAIL(E_UNAVAILABLE, "not a git checkout"); /* status paths count from the top of the checkout */
+    if (file_diff(top, path, cached, &d)) { aa_buf_free(&d); FAIL(E_UNAVAILABLE, "git diff failed"); }
     hunks_t hk; split_hunks(&d, &hk);
     jw_key(w, "hunks"); jw_arr(w);
     for (int i = 0; i < hk.n && i < 256; i++) {
@@ -240,8 +242,10 @@ static int apply_hunk(const char *cwd, const char *path, bool cached_src, const 
 
 CMD(c_git_stage) {
     int rc = 0; aj *s = gsess(h, c, a, true, err, &rc); if (!s) return rc;
-    const char *path = sarg(a, "path"), *hunk = sarg(a, "hunk_id"), *cwd = aj_str(s, "cwd", ".");
+    const char *path = sarg(a, "path"), *hunk = sarg(a, "hunk_id");
     if (!path_ok(path)) FAIL(E_INVALID, "path must be relative to the checkout");
+    char top[PATH_MAX]; if (!top_of(aj_str(s, "cwd", "."), top, sizeof top)) FAIL(E_UNAVAILABLE, "not a git checkout"); /* status paths count from the top of the checkout */
+    const char *cwd = top;
     aa_buf p = {0};
     if (hunk) { static const char *const fl[] = { "--cached", NULL }; rc = apply_hunk(cwd, path, false, hunk, fl, &p, err); aa_buf_free(&p); if (rc) return rc; }
     else { char ps[1100]; snprintf(ps, sizeof ps, ":(literal)%s", path); const char *args[] = { "add", "--", ps, NULL }; if (git(cwd, args, NULL)) FAIL(E_CONFLICT, "git add failed"); }
@@ -250,8 +254,10 @@ CMD(c_git_stage) {
 }
 CMD(c_git_unstage) {
     int rc = 0; aj *s = gsess(h, c, a, true, err, &rc); if (!s) return rc;
-    const char *path = sarg(a, "path"), *hunk = sarg(a, "hunk_id"), *cwd = aj_str(s, "cwd", ".");
+    const char *path = sarg(a, "path"), *hunk = sarg(a, "hunk_id");
     if (!path_ok(path)) FAIL(E_INVALID, "path must be relative to the checkout");
+    char top[PATH_MAX]; if (!top_of(aj_str(s, "cwd", "."), top, sizeof top)) FAIL(E_UNAVAILABLE, "not a git checkout"); /* status paths count from the top of the checkout */
+    const char *cwd = top;
     aa_buf p = {0};
     if (hunk) { static const char *const fl[] = { "--cached", "-R", NULL }; rc = apply_hunk(cwd, path, true, hunk, fl, &p, err); aa_buf_free(&p); if (rc) return rc; }
     else { char ps[1100]; snprintf(ps, sizeof ps, ":(literal)%s", path); const char *args[] = { "restore", "--staged", "--", ps, NULL }; if (git(cwd, args, NULL)) FAIL(E_CONFLICT, "git restore --staged failed"); }
@@ -262,8 +268,10 @@ CMD(c_git_unstage) {
  * git.restore_discard can put it back */
 CMD(c_git_discard) {
     int rc = 0; aj *s = gsess(h, c, a, true, err, &rc); if (!s) return rc;
-    const char *path = sarg(a, "path"), *hunk = sarg(a, "hunk_id"), *cwd = aj_str(s, "cwd", ".");
+    const char *path = sarg(a, "path"), *hunk = sarg(a, "hunk_id");
     if (!path_ok(path)) FAIL(E_INVALID, "path must be relative to the checkout");
+    char top[PATH_MAX]; if (!top_of(aj_str(s, "cwd", "."), top, sizeof top)) FAIL(E_UNAVAILABLE, "not a git checkout"); /* status paths count from the top of the checkout */
+    const char *cwd = top;
     aa_buf p = {0};
     if (!hunk) { if (file_diff(cwd, path, false, &p) || !p.n) { aa_buf_free(&p); FAIL(E_CONFLICT, "no unstaged changes in that file"); } }
     char dir[600], rec[700]; snprintf(dir, sizeof dir, "%s/recovery", aa_host_dir(h)); mkdir(dir, 0700);
@@ -294,7 +302,8 @@ CMD(c_git_restore_discard) {
     char rec[700]; snprintf(rec, sizeof rec, "%s/recovery/%s.patch", aa_host_dir(h), id);
     if (access(rec, R_OK)) FAIL(E_NOT_FOUND, "no such recovery patch");
     const char *args[] = { "apply", rec, NULL };
-    if (git(aj_str(s, "cwd", "."), args, NULL)) FAIL(E_CONFLICT, "the patch no longer applies cleanly (the file changed since); it is kept at %s", rec);
+char top[PATH_MAX]; if (!top_of(aj_str(s, "cwd", "."), top, sizeof top)) FAIL(E_UNAVAILABLE, "not a git checkout"); /* status paths count from the top of the checkout */
+    if (git(top, args, NULL)) FAIL(E_CONFLICT, "the patch no longer applies cleanly (the file changed since); it is kept at %s", rec);
     jw_kbool(w, "restored", true);
     return 0;
 }
@@ -386,7 +395,7 @@ static int ignored_clash(const char *cwd, const char *target, bool replay, aa_bu
     size_t first = o.n;
     if (replay) {
         char range[300]; snprintf(range, sizeof range, "%s..HEAD", target);
-        aa_buf l = {0}; const char *lg[] = { "log", "--no-renames", "--diff-filter=AT", "--name-only", "-z", "--format=", "--end-of-options", range, "--", NULL };
+        aa_buf l = {0}; const char *lg[] = { "log", "--no-renames", "--diff-filter=AMT", "--name-only", "-z", "--format=", "--end-of-options", range, "--", NULL };
         if (aa_git(root, lg, &l, 60000)) { aa_buf_free(&o); aa_buf_free(&l); return -1; }
         aa_buf_put(&o, l.p ? l.p : "", l.n); aa_buf_free(&l);
     }
@@ -396,8 +405,10 @@ static int ignored_clash(const char *cwd, const char *target, bool replay, aa_bu
         if (!L) continue;
         if (from_log) { /* a path HEAD tracks is git's own file, not an ignored one */
             char ps[PATH_MAX + 16]; snprintf(ps, sizeof ps, ":(literal)%.*s", (int)L, p);
-            const char *lf[] = { "ls-files", "--error-unmatch", "--", ps, NULL }; aa_buf t = {0}; int tr = aa_git(root, lf, &t, 20000); aa_buf_free(&t);
-            if (!tr) continue;
+            const char *lf[] = { "ls-files", "-z", "--", ps, NULL }; aa_buf t = {0}; bool tracked = false;
+            if (!aa_git(root, lf, &t, 20000)) for (size_t j = 0; j < t.n; ) { const char *e = t.p + j; size_t el = strlen(e); j += el + 1; if (el == L && !memcmp(e, p, L)) tracked = true; } /* exactly this file, not a folder prefix */
+            aa_buf_free(&t);
+            if (tracked) continue;
         }
         char full[PATH_MAX]; struct stat st; bool clash = false;
         for (size_t k = 1; k <= L && !clash; k++) if (k == L || p[k] == '/') { /* the path itself, or a parent that is not a folder */
