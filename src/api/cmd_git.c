@@ -134,6 +134,9 @@ static uint64_t fnv(const char *s, size_t n);
 static uint64_t hunk_hash(const char *h, size_t n) { const char *nl = memchr(h, '\n', n); size_t k = nl ? (size_t)(nl - h) + 1 : n; return fnv(h + k, n - k); }
 static uint64_t fnv(const char *s, size_t n) { uint64_t h = 1469598103934665603ULL; for (size_t i = 0; i < n; i++) { h ^= (unsigned char)s[i]; h *= 1099511628211ULL; } return h; }
 
+static const char *op_in_progress(const char *cwd);
+static bool git_line(const char *cwd, const char *const *args, char *out, size_t n);
+static int dirty_count(const char *root);
 /* ---- status ---- */
 CMD(c_git_status) {
     int rc = 0; aj *s = gsess(h, c, a, false, err, &rc); if (!s) return rc;
@@ -163,6 +166,7 @@ CMD(c_git_status) {
     jw_end_arr(w);
     jw_kstr(w, "branch", branch); jw_kstr(w, "upstream", up); jw_kstr(w, "ahead_behind", ab);
     jw_kbool(w, "detached", !strcmp(branch, "(detached)"));
+    { const char *op = op_in_progress(cwd); if (op) jw_kstr(w, "in_progress", op); }
     aa_buf_free(&o);
     return 0;
 }
@@ -353,6 +357,93 @@ CMD(c_git_pull) { /* fast-forward only: anything else is an explicit merge or re
     aa_buf o = {0}; int g = gitc(aj_str(s, "cwd", "."), args, &o, 120000); aa_buf_free(&o);
     if (g) FAIL(E_CONFLICT, "not a fast-forward (or no upstream): merge or rebase explicitly");
     jw_kbool(w, "pulled", true);
+    return 0;
+}
+/* ---- F063 merge and rebase: started by a person, stopped on conflicts, resolved file by file ---- */
+static const char *op_in_progress(const char *cwd) { /* "merge", "rebase" or NULL */
+    static const struct { const char *p, *op; } k[] = { { "MERGE_HEAD", "merge" }, { "rebase-merge", "rebase" }, { "rebase-apply", "rebase" } };
+    for (size_t i = 0; i < sizeof k / sizeof *k; i++) {
+        char gp[PATH_MAX]; const char *args[] = { "rev-parse", "--path-format=absolute", "--git-path", k[i].p, NULL };
+        struct stat st; if (git_line(cwd, args, gp, sizeof gp) && !stat(gp, &st)) return k[i].op;
+    }
+    return NULL;
+}
+static void write_conflicts(aa_jw *w, const char *cwd) {
+    aa_buf o = {0}; const char *args[] = { "diff", "--name-only", "--diff-filter=U", "-z", NULL };
+    jw_key(w, "conflicts"); jw_arr(w);
+    if (!git(cwd, args, &o)) for (size_t i = 0; i < o.n; ) { const char *p = o.p + i; i += strlen(p) + 1; if (*p) jw_str(w, p); }
+    jw_end_arr(w); aa_buf_free(&o);
+}
+static int conflict_count(const char *cwd) {
+    aa_buf o = {0}; const char *args[] = { "diff", "--name-only", "--diff-filter=U", NULL };
+    int n = 0; if (!git(cwd, args, &o)) for (size_t i = 0; i < o.n; i++) if (o.p[i] == '\n') n++;
+    aa_buf_free(&o); return n;
+}
+static int gitc_noedit(const char *cwd, const char *const *args, aa_buf *out) { /* a continued rebase keeps each message as it is */
+    envset v = { .n = 0 }; pinned_env(&v); env_add(&v, "GIT_EDITOR=true"); env_add(&v, "GIT_SEQUENCE_EDITOR=true"); v.e[v.n] = NULL;
+    if (out) out->n = 0;
+    int r = aa_git_env(cwd, args, (const char *const *)v.e, out, 120000);
+    env_free(&v); return r;
+}
+CMD(c_git_merge) {
+    int rc = 0; aj *s = gsess(h, c, a, true, err, &rc); if (!s) return rc;
+    const char *from = sarg(a, "from"), *cwd = aj_str(s, "cwd", "."); bool rebase = aj_bool(a, "rebase", false);
+    if (!ref_ok(from)) FAIL(E_INVALID, "from must be a branch or ref name");
+    if (op_in_progress(cwd)) FAIL(E_CONFLICT, "a merge or rebase is already in progress: resolve and continue, or abort");
+    { char hb[256]; const char *ha[] = { "symbolic-ref", "--short", "-q", "HEAD", NULL }; if (!git_line(cwd, ha, hb, sizeof hb)) FAIL(E_CONFLICT, "detached HEAD: switch to a branch first"); }
+    { char oid[80]; char spec[260]; snprintf(spec, sizeof spec, "%s^{commit}", from); const char *va[] = { "rev-parse", "--verify", "-q", "--end-of-options", spec, NULL };
+      if (!git_line(cwd, va, oid, sizeof oid)) FAIL(E_NOT_FOUND, "no such branch or ref"); }
+    if (dirty_count(cwd) > 0) FAIL(E_CONFLICT, "the checkout has uncommitted changes: commit or stash them first");
+    const char *margs[] = { "merge", "--no-edit", "--no-verify", "--no-ff", "--no-autostash", "--end-of-options", from, NULL };
+    const char *rargs[] = { "rebase", "--no-verify", "--no-autosquash", "--no-autostash", "--end-of-options", from, NULL };
+    aa_buf o = {0}; int g = gitc_noedit(cwd, rebase ? rargs : margs, &o); aa_buf_free(&o);
+    const char *now = op_in_progress(cwd);
+    if (g && !now) FAIL(E_CONFLICT, rebase ? "git rebase failed" : "git merge failed (unrelated histories, or is user.name/email set?)");
+    jw_kstr(w, "op", rebase ? "rebase" : "merge");
+    jw_kstr(w, "state", now ? "conflict" : "done");
+    if (now) write_conflicts(w, cwd);
+    return 0;
+}
+CMD(c_git_resolve) {
+    int rc = 0; aj *s = gsess(h, c, a, true, err, &rc); if (!s) return rc;
+    const char *path = sarg(a, "path"), *take = sarg(a, "take"), *cwd = aj_str(s, "cwd", ".");
+    if (!path_ok(path)) FAIL(E_INVALID, "bad path");
+    if (!op_in_progress(cwd)) FAIL(E_CONFLICT, "no merge or rebase is in progress");
+    aa_buf o = {0}; const char *ua[] = { "diff", "--name-only", "--diff-filter=U", "-z", "--", path, NULL };
+    git(cwd, ua, &o); bool listed = o.n > 0; aa_buf_free(&o);
+    if (!listed) FAIL(E_NOT_FOUND, "that file has no conflict");
+    if (!strcmp(take, "ours") || !strcmp(take, "theirs")) {
+        const char *ca[] = { "checkout", !strcmp(take, "ours") ? "--ours" : "--theirs", "--", path, NULL };
+        if (gitc(cwd, ca, &o, 30000)) { aa_buf_free(&o); FAIL(E_CONFLICT, "that side has no version of the file (it was deleted there)"); }
+    } else { /* edited: the person's own result, with no markers left */
+        char full[PATH_MAX]; snprintf(full, sizeof full, "%s/%s", cwd, path);
+        FILE *f = fopen(full, "rb"); if (!f) FAIL(E_NOT_FOUND, "file not readable");
+        char line[4096]; bool marks = false;
+        while (fgets(line, sizeof line, f)) if (!strncmp(line, "<<<<<<< ", 8) || !strncmp(line, ">>>>>>> ", 8) || !strcmp(line, "=======\n")) { marks = true; break; }
+        fclose(f);
+        if (marks) FAIL(E_CONFLICT, "conflict markers are still in the file");
+    }
+    const char *aa[] = { "add", "--", path, NULL };
+    if (gitc(cwd, aa, &o, 30000)) { aa_buf_free(&o); FAIL(E_UNAVAILABLE, "git add failed"); }
+    aa_buf_free(&o);
+    jw_kstr(w, "path", path); jw_kint(w, "remaining", conflict_count(cwd));
+    return 0;
+}
+CMD(c_git_merge_continue) {
+    int rc = 0; aj *s = gsess(h, c, a, true, err, &rc); if (!s) return rc;
+    const char *cwd = aj_str(s, "cwd", "."), *op = op_in_progress(cwd);
+    bool abort_ = aj_bool(a, "abort", false);
+    if (!op) FAIL(E_CONFLICT, "no merge or rebase is in progress");
+    if (!abort_ && conflict_count(cwd) > 0) FAIL(E_CONFLICT, "files still have conflicts: resolve each first");
+    aa_buf o = {0}; int g;
+    if (abort_) { const char *x[] = { op, "--abort", NULL }; g = gitc(cwd, x, &o, 60000); }
+    else if (!strcmp(op, "merge")) { const char *x[] = { "commit", "--no-edit", "--no-verify", "-q", NULL }; g = gitc_noedit(cwd, x, &o); }
+    else { const char *x[] = { "rebase", "--continue", NULL }; g = gitc_noedit(cwd, x, &o); }
+    aa_buf_free(&o);
+    const char *now = op_in_progress(cwd);
+    if (g && !(now && !abort_)) FAIL(E_CONFLICT, abort_ ? "could not abort" : "could not continue");
+    jw_kstr(w, "op", op); jw_kstr(w, "state", abort_ ? "aborted" : now ? "conflict" : "done"); /* a rebase can stop again at the next commit */
+    if (now && !abort_) write_conflicts(w, cwd);
     return 0;
 }
 /* the exact target: remote name, its push URL, local and remote branch, ahead/behind */

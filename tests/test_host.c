@@ -383,6 +383,60 @@ int main(void) {
         r = call(&CLI, "git.push_preview", q); CHECK_STR(errcode(r), "conflict"); aj_free(r);
         aa_buf_free(&qb);
     }
+    { /* F063: merge and rebase stop on conflicts; files are resolved one by one; continue or abort */
+        char g[48], rp[600];
+        snprintf(rp, sizeof rp, "%s/mergerepo", root);
+        snprintf(cmd, sizeof cmd, "git init -q -b main '%s' && cd '%s' && git config user.email t@t && git config user.name t && "
+                 "printf 'a\\nb\\n' > m.txt && echo same > s.txt && git add . && git commit -qm init && git switch -qc side && printf 'a\\nSIDE\\n' > m.txt && echo side2 > s.txt && git commit -qam side && "
+                 "git switch -q main && printf 'a\\nMAIN\\n' > m.txt && git commit -qam main && git branch other side", rp, rp);
+        CHECK(system(cmd) == 0);
+        snprintf(q, sizeof q, "{\"cwd\":\"%s\",\"agent\":\"fixture\",\"prompt\":\"x\",\"fixture_scenario\":\"echo\",\"worktree\":false}", rp);
+        open_sess(q, g); CHECK(pump_until(g, "succeeded"));
+        aa_caller ag = { "agent", "agent", g, "local-user", "" };
+        snprintf(q, sizeof q, "{\"session_id\":\"%s\",\"from\":\"side\"}", g);
+        aj *r = call(&ag, "git.merge", q); CHECK_STR(errcode(r), "permission_denied"); aj_free(r); /* people only */
+        snprintf(q, sizeof q, "{\"session_id\":\"%s\",\"from\":\"--upload-pack=x\"}", g);
+        r = call(&CLI, "git.merge", q); CHECK_STR(errcode(r), "invalid_argument"); aj_free(r);
+        snprintf(q, sizeof q, "{\"session_id\":\"%s\",\"from\":\"side\"}", g);
+        r = call(&CLI, "git.merge", q);
+        CHECK_STR(aj_str(r, "state", ""), "conflict"); { const aj *c0 = aj_at(aj_get(r, "conflicts"), 0); CHECK_STR(c0 && c0->s ? c0->s : "", "m.txt"); } aj_free(r);
+        snprintf(q, sizeof q, "{\"session_id\":\"%s\"}", g);
+        r = call(&CLI, "git.status", q); CHECK_STR(aj_str(r, "in_progress", ""), "merge"); aj_free(r);
+        r = call(&CLI, "git.merge_continue", q); CHECK_STR(errcode(r), "conflict"); aj_free(r); /* unresolved */
+        snprintf(q, sizeof q, "{\"session_id\":\"%s\",\"path\":\"m.txt\",\"take\":\"edited\"}", g);
+        r = call(&CLI, "git.resolve", q); CHECK_STR(errcode(r), "conflict"); aj_free(r); /* markers still there */
+        snprintf(q, sizeof q, "{\"session_id\":\"%s\",\"path\":\"m.txt\",\"take\":\"theirs\"}", g);
+        r = call(&CLI, "git.resolve", q); CHECK(aj_num(r, "remaining", -1) < 0.5 && aj_num(r, "remaining", -1) > -0.5); aj_free(r);
+        snprintf(q, sizeof q, "{\"session_id\":\"%s\"}", g);
+        r = call(&CLI, "git.merge_continue", q); CHECK_STR(aj_str(r, "state", ""), "done"); aj_free(r);
+        snprintf(cmd, sizeof cmd, "cd '%s' && test \"$(cat m.txt | tail -1)\" = SIDE && test \"$(git rev-list --count HEAD^@)\" -ge 2 && git log -1 --format=%%P | grep -q ' '", rp);
+        CHECK(system(cmd) == 0); /* a merge commit with both parents, their side taken */
+        /* rebase: conflict, abort puts everything back */
+        snprintf(cmd, sizeof cmd, "cd '%s' && printf 'a\\nMAIN2\\n' > m.txt && git commit -qam main2 && git switch -q other && printf 'a\\nOTHER\\n' > m.txt && git commit -qam other2 && git rev-parse HEAD > ../before", rp);
+        CHECK(system(cmd) == 0);
+        snprintf(q, sizeof q, "{\"session_id\":\"%s\",\"from\":\"main\",\"rebase\":true}", g);
+        r = call(&CLI, "git.merge", q); CHECK_STR(aj_str(r, "state", ""), "conflict"); CHECK_STR(aj_str(r, "op", ""), "rebase"); aj_free(r);
+        r = call(&CLI, "git.merge", q); CHECK_STR(errcode(r), "conflict"); aj_free(r); /* one at a time */
+        snprintf(q, sizeof q, "{\"session_id\":\"%s\",\"abort\":true}", g);
+        r = call(&CLI, "git.merge_continue", q); CHECK_STR(aj_str(r, "state", ""), "aborted"); aj_free(r);
+        snprintf(cmd, sizeof cmd, "cd '%s' && test \"$(git rev-parse HEAD)\" = \"$(cat ../before)\" && test -z \"$(git status --porcelain)\"", rp);
+        CHECK(system(cmd) == 0);
+        /* rebase with an edited resolution */
+        snprintf(q, sizeof q, "{\"session_id\":\"%s\",\"from\":\"main\",\"rebase\":true}", g);
+        r = call(&CLI, "git.merge", q); CHECK_STR(aj_str(r, "state", ""), "conflict"); aj_free(r);
+        snprintf(cmd, sizeof cmd, "cd '%s' && printf 'a\\nBOTH\\n' > m.txt", rp); CHECK(system(cmd) == 0);
+        snprintf(q, sizeof q, "{\"session_id\":\"%s\",\"path\":\"m.txt\",\"take\":\"edited\"}", g);
+        r = call(&CLI, "git.resolve", q); CHECK(aj_num(r, "remaining", -1) < 0.5 && aj_num(r, "remaining", -1) > -0.5); aj_free(r);
+        snprintf(q, sizeof q, "{\"session_id\":\"%s\"}", g);
+        for (int k = 0; k < 4; k++) { /* each replayed commit can stop again */
+            r = call(&CLI, "git.merge_continue", q); const char *stt = aj_str(r, "state", errcode(r));
+            bool fin = !strcmp(stt, "done");
+            if (!fin && !strcmp(stt, "conflict")) { aj_free(r); snprintf(cmd, sizeof cmd, "cd '%s' && printf 'a\\nBOTH\\n' > m.txt && git add m.txt", rp); CHECK(system(cmd) == 0); continue; }
+            CHECK(fin); aj_free(r); break;
+        }
+        snprintf(cmd, sizeof cmd, "cd '%s' && git merge-base --is-ancestor main HEAD && test \"$(tail -1 m.txt)\" = BOTH", rp);
+        CHECK(system(cmd) == 0);
+    }
     { /* F004/F005: pin first, snooze hides until due, settle filter, batch update, order sort, grouping */
         char o1[48], o2[48], o3[48];
         snprintf(q, sizeof q, "{\"cwd\":\"%s\",\"agent\":\"fixture\",\"prompt\":\"x\",\"fixture_scenario\":\"echo\",\"title\":\"orgT one\"}", root); open_sess(q, o1);

@@ -204,6 +204,26 @@ int main(void) {
             CHECK(click(u, "Unstage hunk")); draw(u, 1100, 720);
             snprintf(cmd, sizeof cmd, "cd '%s' && ! git diff --cached h.txt | grep -q '^+two' && git diff h.txt | grep -q '^+two'", proj); CHECK(system(cmd) == 0);
         }
+        { /* F063 merge from the palette; the conflict is resolved and the merge finished in Changes */
+            snprintf(cmd, sizeof cmd, "cd '%s' && git add -A && git commit -qm wip && git switch -qc cf && echo cf > a && git commit -qam cf && git switch -q - && echo mine > a && git commit -qam mine", proj); CHECK(system(cmd) == 0);
+            aa_ui_refresh(u); draw(u, 1100, 720);
+            aa_ui_text(u, "cf");
+            CHECK(aa_ui_shortcut(u, "k", AA_MOD_CMD)); aa_ui_text(u, "Merge the branch"); aa_ui_key(u, AA_KEY_ENTER, 0); draw(u, 1100, 720);
+            CHECK(strstr(aa_ui_status(u), "conflicts") != NULL);
+            CHECK(find("Merge in progress · 1 conflict") != NULL && find("Continue") == NULL); /* not until resolved */
+            CHECK(click(u, "Take theirs")); draw(u, 1100, 720);
+            CHECK(find("Merge in progress · 0 conflicts") != NULL);
+            CHECK(click(u, "Continue")); draw(u, 1100, 720);
+            CHECK(find("Merge in progress") == NULL);
+            snprintf(cmd, sizeof cmd, "cd '%s' && test \"$(cat a)\" = cf && git log -1 --format=%%P | grep -q ' '", proj); CHECK(system(cmd) == 0);
+            /* Abort takes a second click */
+            snprintf(cmd, sizeof cmd, "cd '%s' && git switch -qc cf2 HEAD~1 && echo two > a && git commit -qam cf2 && git switch -q - && git rev-parse HEAD > ../head0", proj); CHECK(system(cmd) == 0);
+            aa_ui_text(u, "cf2");
+            CHECK(aa_ui_shortcut(u, "k", AA_MOD_CMD)); aa_ui_text(u, "Merge the branch"); aa_ui_key(u, AA_KEY_ENTER, 0); draw(u, 1100, 720);
+            CHECK(click(u, "Abort")); draw(u, 1100, 720); CHECK(find("Merge in progress") != NULL);
+            CHECK(click(u, "Confirm abort")); draw(u, 1100, 720); CHECK(find("Merge in progress") == NULL);
+            snprintf(cmd, sizeof cmd, "cd '%s' && test \"$(git rev-parse HEAD)\" = \"$(cat ../head0)\" && test -z \"$(git status --porcelain)\"", proj); CHECK(system(cmd) == 0);
+        }
         CHECK(click(u, "Transcript")); draw(u, 1100, 720);
     }
     { /* F003: drafts stay with their session across switches and a restart; a sent message leaves none */

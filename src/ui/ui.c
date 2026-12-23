@@ -38,7 +38,7 @@ typedef struct {
 typedef struct { char key[48], value[96], source[16], choices[160], desc[200]; bool locked, user_ok, boolean; } set_t; /* one setting as the settings view shows it */
 
 enum { V_WORK, V_INBOX, V_NEW, V_PAIR, V_CANVAS, V_SETTINGS };
-enum { H_WM = 100, H_TAB = 1, H_SESSION, H_ALLOW, H_DENY, H_CHOICE, H_NEW, H_SEND, H_PROJECT, H_AGENT, H_MODE, H_BACK, H_STOP, H_INPUT, H_CHANGES, H_FSTAGE, H_FUNSTAGE, H_REVIEW, H_COMMIT, H_PALBG, H_PALBOX, H_PALROW, H_TILE, H_PANE, H_BULK, H_FOPEN, H_HSTAGE, H_MODEL, H_EFFORT, H_MENTION, H_STEPS, H_STPAGE, H_STFAIL, H_STEP, H_HUNSTAGE, H_HDISCARD, H_GROUP, H_SETCHOICE, H_SETRESET, H_SETEDIT, H_HTOGGLE, H_GHEAD };
+enum { H_WM = 100, H_TAB = 1, H_SESSION, H_ALLOW, H_DENY, H_CHOICE, H_NEW, H_SEND, H_PROJECT, H_AGENT, H_MODE, H_BACK, H_STOP, H_INPUT, H_CHANGES, H_FSTAGE, H_FUNSTAGE, H_REVIEW, H_COMMIT, H_PALBG, H_PALBOX, H_PALROW, H_TILE, H_PANE, H_BULK, H_FOPEN, H_HSTAGE, H_MODEL, H_EFFORT, H_MENTION, H_STEPS, H_STPAGE, H_STFAIL, H_STEP, H_HUNSTAGE, H_HDISCARD, H_GROUP, H_SETCHOICE, H_SETRESET, H_SETEDIT, H_HTOGGLE, H_GHEAD, H_RESOLVE, H_GCONT };
 typedef struct { double x, y, w, h; int kind, idx; char ref[96]; int rev; } hit_t; /* ref/rev: the object drawn */
 
 #define MAXS 512
@@ -60,6 +60,7 @@ struct aa_ui {
     unsigned frame; /* counts aa_ui_draw calls */
     char shown_dec[48]; int shown_rev; int64_t shown_since; /* approval panel drawn in the last frame */
     hit_t hits[400]; int nhits, hover, pressed;
+    char git_op[8]; int64_t abort_armed; /* F063: a merge or rebase in progress; Abort waits for a second click */
     bool changes; struct { char path[256]; bool staged, unstaged, untracked, conflict; } files[64]; int nfiles; bool files_more;
     char pv_id[24]; char *pv_diff; bool pv_empty;
     /* F008 palette */
@@ -261,7 +262,7 @@ void aa_ui_refresh(aa_ui *u) {
         aa_buf a = {0}; aa_buf_puts(&a, "{\"session_id\":"); jesc(&a, u->sel); aa_buf_putc(&a, '}');
         aj *r = call(u, "git.status", a.p, false);
         aa_buf_free(&a);
-        u->nfiles = 0; u->files_more = false;
+        u->nfiles = 0; u->files_more = false; cpy(u->git_op, sizeof u->git_op, r ? aj_str(r, "in_progress", "") : "");
         for (aj *f = r && aj_get(r, "files") ? aj_get(r, "files")->child : NULL; f; f = f->next) {
             if (u->nfiles >= 64) { u->files_more = true; break; }
             cpy_shown(u->files[u->nfiles].path, sizeof u->files[0].path, aj_str(f, "path", ""));
@@ -798,6 +799,17 @@ static void changes_panel(aa_ui *u, aa_canvas *cv, double x, double y, double w,
     char hd[96]; snprintf(hd, sizeof hd, "%d changed file%s%s", u->nfiles, u->nfiles == 1 ? "" : "s", u->files_more ? " (first 64)" : "");
     tx(cv, x, yy + cv->ascent + 4, u->nfiles ? hd : "No changes.", AA_FONT_UI, u->th.muted);
     bool any_staged = false; for (int i = 0; i < u->nfiles; i++) any_staged |= u->files[i].staged;
+    if (u->git_op[0]) { /* F063: a merge or rebase stopped here: resolve each file, then Continue (or Abort) */
+        int nc = 0; for (int i = 0; i < u->nfiles; i++) nc += u->files[i].conflict;
+        yy += rh + 8;
+        char bn[120]; snprintf(bn, sizeof bn, "%s in progress · %d conflict%s", !strcmp(u->git_op, "merge") ? "Merge" : "Rebase", nc, nc == 1 ? "" : "s");
+        tx(cv, x, yy + cv->ascent + 4, bn, AA_FONT_BOLD, nc ? u->th.red : u->th.text);
+        bool armed = u->abort_armed && now_ms() - u->abort_armed < 5000;
+        double aw = ms(cv, "Confirm abort", AA_FONT_UI) + 24, cw2 = ms(cv, "Continue", AA_FONT_UI) + 24;
+        button(u, cv, x + w - aw, yy, armed ? "Confirm abort" : "Abort", armed, H_GCONT, 1);
+        if (!nc) button(u, cv, x + w - aw - 8 - cw2, yy, "Continue", true, H_GCONT, 0);
+        any_staged = false; /* a commit here is the merge's own */
+    }
     if (any_staged) button(u, cv, x + w - ms(cv, "Review commit", AA_FONT_UI) - 24, yy, "Review commit", true, H_REVIEW, 0);
     yy += rh + 12;
     /* fixed columns: Unstage at the right edge, Stage left of it */
@@ -807,6 +819,12 @@ static void changes_panel(aa_ui *u, aa_canvas *cv, double x, double y, double w,
         tx(cv, x, yy + cv->ascent + 4, mark, AA_FONT_MONO, u->files[i].conflict ? u->th.red : u->files[i].staged ? u->th.green : u->th.muted);
         bool open = !strcmp(u->files[i].path, u->hk_path);
         tx_fit(cv, x + 20, yy + cv->ascent + 4, w - 20 - uw - sw - 24, u->files[i].path, AA_FONT_MONO, open ? u->th.accent : u->th.text);
+        if (u->files[i].conflict) { /* bound to this file: the list can change between draw and click */
+            static const char *const lab[3] = { "Take mine", "Take theirs", "Mark resolved" };
+            double bx = x + w;
+            for (int k = 2; k >= 0; k--) { bx -= ms(cv, lab[k], AA_FONT_UI) + 24; button_ref(u, cv, bx, yy, lab[k], false, H_RESOLVE, i * 3 + k, u->files[i].path, 0); bx -= 6; }
+            yy += rh + 4; continue;
+        }
         if ((u->files[i].unstaged || u->files[i].staged) && !u->files[i].untracked) hit_ref(u, x, yy, w - uw - sw - 24, rh, H_FOPEN, i, "", 0); /* opens its hunks (unstaged ones first) */
         if (u->files[i].unstaged || u->files[i].untracked) button(u, cv, x + w - uw - 8 - sw, yy, "Stage", false, H_FSTAGE, i);
         if (u->files[i].staged) button(u, cv, x + w - uw, yy, "Unstage", false, H_FUNSTAGE, i);
@@ -1294,8 +1312,8 @@ static void submit(aa_ui *u) {
 static size_t prev_cp(const char *s, size_t i);
 /* ---------- F008 palette and shortcuts ---------- */
 enum { PK_ACTION, PK_SESSION, PK_HIT, PK_TERM };
-enum { A_NEW, A_INBOX, A_SESSIONS, A_CHANGES, A_BACK, A_STOP, A_RETRY, A_FORK, A_SETTINGS, A__N };
-static const char *const ACTIONS[A__N] = { "New session", "Inbox", "Sessions", "Show changes / transcript", "Back to the previous session", "Stop this session", "Retry the last message", "Fork this session with the composer text", "Settings" };
+enum { A_NEW, A_INBOX, A_SESSIONS, A_CHANGES, A_BACK, A_STOP, A_RETRY, A_FORK, A_SETTINGS, A_MERGE, A_REBASE, A__N };
+static const char *const ACTIONS[A__N] = { "New session", "Inbox", "Sessions", "Show changes / transcript", "Back to the previous session", "Stop this session", "Retry the last message", "Fork this session with the composer text", "Settings", "Merge the branch named in the composer into this session", "Rebase this session onto the branch named in the composer" };
 static const char *const BIND_ACTIONS[] = { "palette", "new", "inbox", "changes", NULL };
 static const char *const BIND_DEFAULT[] = { "k", "n", "i", "g", NULL };
 static const char *const RESERVED[] = { "q", "w", "v", "c", "x", "a", "z", NULL }; /* the platform's own Cmd/Ctrl keys */
@@ -1433,6 +1451,19 @@ static void run_action(aa_ui *u, int a) {
     case A_BACK: if (u->prev_sel[0]) go_session(u, u->prev_sel); break; /* go_session keeps the current one, so Back toggles */
     case A_STOP: if (u->sel[0]) { aa_buf b = {0}; aa_buf_puts(&b, "{\"session_id\":"); jesc(&b, u->sel); aa_buf_putc(&b, '}'); aj_free(call(u, "session.stop", b.p, true)); aa_buf_free(&b); aa_ui_refresh(u); } break;
     case A_RETRY: if (u->sel[0]) { aa_buf b = {0}; aa_buf_puts(&b, "{\"session_id\":"); jesc(&b, u->sel); aa_buf_putc(&b, '}'); aj_free(call(u, "session.retry", b.p, true)); aa_buf_free(&b); aa_ui_refresh(u); } break;
+    case A_MERGE: case A_REBASE: /* F063: the person names the branch; conflicts then show in Changes */
+        if (!u->sel[0]) break;
+        if (!u->in_len) { snprintf(u->status, sizeof u->status, "Type the branch name in the composer, then choose %s.", a == A_MERGE ? "Merge" : "Rebase"); break; }
+        { u->input[u->in_len] = 0;
+          aa_buf b = {0}; aa_buf_puts(&b, "{\"session_id\":"); jesc(&b, u->sel); aa_buf_puts(&b, ",\"from\":"); jesc(&b, u->input); if (a == A_REBASE) aa_buf_puts(&b, ",\"rebase\":true"); aa_buf_putc(&b, '}');
+          aj *r = call(u, "git.merge", b.p, true); aa_buf_free(&b);
+          if (r && aj_bool(r, "ok", false)) {
+              bool cf = !strcmp(aj_str(r, "state", ""), "conflict");
+              snprintf(u->status, sizeof u->status, cf ? "%s stopped on conflicts: resolve each file in Changes, then Continue." : "%s done.", a == A_MERGE ? "Merge" : "Rebase");
+              u->in_len = u->caret = 0; u->input[0] = 0; draft_save(u); u->changes = true;
+          }
+          aj_free(r); aa_ui_refresh(u); }
+        break;
     case A_SETTINGS: u->view = V_SETTINGS; u->set_edit = -1; settings_load(u); break;
     case A_FORK: /* F027: a new session in the same folder that starts from a labelled summary of this one */
         if (!u->sel[0]) break;
@@ -1555,6 +1586,18 @@ static bool activate(aa_ui *u, const hit_t *t) {
     case H_STFAIL: u->st_page = t->idx / ST_PAGE; steps_load(u); step_open(u, t->idx); return true;
     case H_STEP: step_open(u, t->idx); return true;
     case H_FSTAGE: git_file(u, "git.stage", t->idx); return true;
+    case H_RESOLVE: { int i = t->idx / 3, k = t->idx % 3;
+        if (i >= u->nfiles || strncmp(t->ref, u->files[i].path, sizeof t->ref - 1)) return true;
+        static const char *const take[3] = { "ours", "theirs", "edited" };
+        aa_buf a = {0}; aa_buf_puts(&a, "{\"session_id\":"); jesc(&a, u->sel); aa_buf_puts(&a, ",\"path\":"); jesc(&a, u->files[i].path); aa_buf_puts(&a, ",\"take\":\""); aa_buf_puts(&a, take[k]); aa_buf_puts(&a, "\"}");
+        aj_free(call(u, "git.resolve", a.p, true)); aa_buf_free(&a); aa_ui_refresh(u); return true; }
+    case H_GCONT: {
+        if (t->idx == 1 && !(u->abort_armed && now_ms() - u->abort_armed < 5000)) { u->abort_armed = now_ms(); return true; }
+        u->abort_armed = 0;
+        aa_buf a = {0}; aa_buf_puts(&a, "{\"session_id\":"); jesc(&a, u->sel); if (t->idx == 1) aa_buf_puts(&a, ",\"abort\":true"); aa_buf_putc(&a, '}');
+        aj *r = call(u, "git.merge_continue", a.p, true); aa_buf_free(&a);
+        if (r && aj_bool(r, "ok", false)) { const char *st2 = aj_str(r, "state", ""); snprintf(u->status, sizeof u->status, !strcmp(st2, "done") ? "Finished." : !strcmp(st2, "aborted") ? "Aborted: the checkout is back as it was." : "Stopped again on conflicts at the next commit."); }
+        aj_free(r); aa_ui_refresh(u); return true; }
     case H_FOPEN: if (t->idx < u->nfiles) {
         if (!strcmp(u->hk_path, u->files[t->idx].path)) u->hk_path[0] = 0;
         else { cpy(u->hk_path, sizeof u->hk_path, u->files[t->idx].path); u->hk_staged = !u->files[t->idx].unstaged; }

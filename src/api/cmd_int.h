@@ -93,7 +93,7 @@ const char *cmd_setting(aa_host *h, const char *root, const char *key, char *out
 CMD(c_project_import); CMD(c_project_trust); CMD(c_project_script);
 void cmd_jobs_tick(aa_host *h);
 bool cmd_jobs_active(void);
-CMD(c_events_ingest); CMD(c_git_status); CMD(c_git_hunks); CMD(c_git_stage); CMD(c_git_unstage); CMD(c_git_discard); CMD(c_git_restore_discard); CMD(c_git_commit_preview); CMD(c_git_commit); CMD(c_git_switch); CMD(c_git_fetch); CMD(c_git_pull); CMD(c_git_push_preview); CMD(c_git_push);
+CMD(c_events_ingest); CMD(c_git_status); CMD(c_git_hunks); CMD(c_git_stage); CMD(c_git_unstage); CMD(c_git_discard); CMD(c_git_restore_discard); CMD(c_git_commit_preview); CMD(c_git_commit); CMD(c_git_switch); CMD(c_git_fetch); CMD(c_git_pull); CMD(c_git_merge); CMD(c_git_resolve); CMD(c_git_merge_continue); CMD(c_git_push_preview); CMD(c_git_push);
 CMD(c_session_update_many); CMD(c_history_search); CMD(c_session_export); CMD(c_session_redact); CMD(c_session_purge);
 CMD(c_inbox); CMD(c_decision_resolve); CMD(c_question_answer); CMD(c_grants_list); CMD(c_grant_revoke);
 CMD(c_approval_request); CMD(c_decision_wait);
