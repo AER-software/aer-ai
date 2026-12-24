@@ -78,7 +78,7 @@ struct aa_ui {
     /* F011 the workspace layout "main" (aer-terminal's layout engine on the host): rects in thousandths of the area */
     int npn, lfocus; struct { int id, x, y, w, h; char kind[16], ref[200]; } pn[16];
     /* F005 multi-select and F004 drag reorder in the session list */
-    char mids[64][48]; int nm; int pmods; int drag_from, drag_to; double down_y, drag_y; bool dragging;
+    char mids[64][48]; int nm; int pmods; int drag_from, drag_to; double down_y, drag_y; bool dragging; int64_t down_ms;
     /* F060 one file's unstaged hunks, open in the Changes panel */
     /* F022 steps: one page of the latest turn's steps, failing ones listed, one step opened */
     /* F035/F037 the terminal pane (the screen as the host keeps it) and its find bar (screen highlights, saved history matches) */
@@ -471,7 +471,11 @@ static void bulk(aa_ui *u, int what) { /* one session.update_many for all select
     if (what == 3) { u->nm = 0; return; }
     aa_buf a = {0}; aa_buf_puts(&a, "{\"session_ids\":[");
     for (int i = 0; i < u->nm; i++) { if (i) aa_buf_putc(&a, ','); jesc(&a, u->mids[i]); }
-    aa_buf_puts(&a, what == 0 ? "],\"pinned\":true}" : what == 1 ? "],\"archived\":true}" : "],\"settled\":true}");
+    if (what == 4 || what == 5) { /* snooze: an hour from now, or tomorrow at 9:00 local time; a new question still brings a row back (host) */
+        time_t now = time(NULL), until = now + 3600;
+        if (what == 5) { struct tm tm; localtime_r(&now, &tm); tm.tm_mday += 1; tm.tm_hour = 9; tm.tm_min = tm.tm_sec = 0; tm.tm_isdst = -1; until = mktime(&tm); }
+        aa_buf_printf(&a, "],\"snooze_until\":%lld}", (long long)until * 1000);
+    } else aa_buf_puts(&a, what == 0 ? "],\"pinned\":true}" : what == 1 ? "],\"archived\":true}" : "],\"settled\":true}");
     aj_free(call(u, "session.update_many", a.p, true)); aa_buf_free(&a);
     u->nm = 0; aa_ui_refresh(u);
 }
@@ -531,19 +535,20 @@ static void session_list(aa_ui *u, aa_canvas *cv, double x, double y, double w, 
         hit_ref(u, x + 8, yy, w - 16, rh, H_SESSION, i, s->id, 0);
     }
     if (u->nm) { /* the bar for what is selected: the count, then the actions, wrapping to stay inside the list */
-        static const char *const B[] = { "Pin", "Archive", "Settle", "Clear" };
+        static const char *const B[] = { "Pin", "Archive", "Settle", "Snooze 1 h", "Until tomorrow", "Clear" };
+        static const int BI[] = { 0, 1, 2, 4, 5, 3 }; /* bulk() actions */
         double bth = u->touch ? 44 : 28, line_h = bth + 6, bx = x + 12; int lines = 1;
-        for (int k = 0; k < 4; k++) { double bw = ms(cv, B[k], AA_FONT_UI) + 24; if (bx + bw > x + w - 8 && bx > x + 12) { lines++; bx = x + 12; } bx += bw + 6; }
+        for (int k = 0; k < 6; k++) { double bw = ms(cv, B[k], AA_FONT_UI) + 24; if (bx + bw > x + w - 8 && bx > x + 12) { lines++; bx = x + 12; } bx += bw + 6; }
         double bh = cv->line + 12 + lines * line_h + 4, by = y + h - bh;
         cv->fill(cv->ctx, x, by, w, bh, 0, u->th.raised); cv->seg(cv->ctx, x, by, x + w, by, 1, u->th.border);
         hit(u, x, by, w, bh, H_PALBOX, 0); /* the bar takes the clicks it covers, not the rows under it */
         char n[32]; snprintf(n, sizeof n, "%d selected", u->nm);
         tx(cv, x + 12, by + 8 + cv->ascent, n, AA_FONT_UI, u->th.text);
         bx = x + 12; double ry = by + cv->line + 12;
-        for (int k = 0; k < 4; k++) {
+        for (int k = 0; k < 6; k++) {
             double bw = ms(cv, B[k], AA_FONT_UI) + 24;
             if (bx + bw > x + w - 8 && bx > x + 12) { bx = x + 12; ry += line_h; }
-            bx += button(u, cv, bx, ry, B[k], false, H_BULK, k) + 6;
+            bx += button(u, cv, bx, ry, B[k], false, H_BULK, BI[k]) + 6;
         }
     }
     cv->unclip(cv->ctx);
@@ -1992,11 +1997,14 @@ bool aa_ui_pointer(aa_ui *u, aa_ptr kind, double x, double y) {
     }
     if (kind == AA_PTR_LEAVE) { u->dragging = false; u->drag_from = -1; }
     if (kind == AA_PTR_MOVE || kind == AA_PTR_LEAVE) { bool ch = i != u->hover; u->hover = i; return ch; }
-    if (kind == AA_PTR_DOWN) { u->pressed = i; u->drag_from = i >= 0 && u->hits[i].kind == H_SESSION && !u->grouped ? u->hits[i].idx : -1; /* the person's order is set in the ungrouped list */ u->down_y = y; u->dragging = false; u->drag_to = -1; return false; }
+    if (kind == AA_PTR_DOWN) { u->pressed = i; u->drag_from = i >= 0 && u->hits[i].kind == H_SESSION && !u->grouped ? u->hits[i].idx : -1; /* the person's order is set in the ungrouped list */ u->down_y = y; u->down_ms = now_ms(); u->dragging = false; u->drag_to = -1; return false; }
     if (u->dragging) { int f = u->drag_from, t2 = u->drag_to; u->dragging = false; u->drag_from = u->drag_to = -1; u->pressed = -1; reorder(u, f, t2); return true; }
     u->drag_from = -1;
     /* fires on release inside the same target (design: Pressed) */
     bool r = false;
+    if (i >= 0 && i == u->pressed && u->touch && u->hits[i].kind == H_SESSION && now_ms() - u->down_ms >= 500) { /* F005 long press on touch: select, do not open */
+        msel_toggle(u, u->hits[i].ref); u->pressed = -1; return true;
+    }
     if (i >= 0 && i == u->pressed) { hit_t t = u->hits[i]; u->input_focus = false; r = activate(u, &t); }
     u->pressed = -1;
     return r;

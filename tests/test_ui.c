@@ -6,6 +6,7 @@
 #include "aer_ai/aer_ai.h"
 #include <limits.h>
 #include <stdlib.h>
+#include <time.h>
 #include <unistd.h>
 
 /* recording canvas: 7 px per byte, remembers where each label was drawn */
@@ -674,6 +675,30 @@ int main(void) {
         aa_ui_describe(u, d, sizeof d); CHECK(strstr(d, "selected") != NULL);
         CHECK(click(u, "Pin")); draw(u, 1100, 720);
         CHECK(aer_ai_call(cl, "session.list", "{\"pinned_only\":true}", 10, &o) == AER_AI_OK); CHECK(o && strstr(o, t2) != NULL); aer_ai_free(o); o = NULL;
+        { /* F005 snooze from the bar: the row leaves the list until the time; then woken again for the tests below */
+            double ys = list_y(t2); aa_ui_set_pointer_mods(u, AA_MOD_CMD); aa_ui_pointer(u, AA_PTR_DOWN, rx, ys); aa_ui_pointer(u, AA_PTR_UP, rx, ys); aa_ui_set_pointer_mods(u, 0); draw(u, 1100, 720);
+            CHECK(click(u, "Snooze 1 h")); draw(u, 1100, 720);
+            CHECK(aer_ai_call(cl, "session.list", "{}", 10, &o) == AER_AI_OK); CHECK(o && !strstr(o, t2)); aer_ai_free(o); o = NULL;
+            CHECK(aer_ai_call(cl, "session.list", "{\"include_snoozed\":true}", 10, &o) == AER_AI_OK);
+            { const char *p = o ? strstr(o, t2) : NULL; const char *sn = p ? strstr(p, "\"snoozed_until\":") : NULL; CHECK(sn != NULL);
+              if (sn) { double until = atof(sn + 16), now = (double)time(NULL) * 1000; CHECK(until > now + 3500e3 && until < now + 3700e3); } } /* about an hour */
+            { const char *p = o; char ids[64][48]; int ni = 0;
+              while ((p = strstr(p, "\"id\":\"")) && ni < 64) { p += 6; snprintf(ids[ni++], 48, "%.*s", (int)strcspn(p, "\""), p); }
+              aer_ai_free(o); o = NULL;
+              for (int i = 0; i < ni; i++) { snprintf(q, sizeof q, "{\"session_id\":\"%s\",\"snooze_until\":0}", ids[i]); aer_ai_call(cl, "session.update", q, 10, &o); aer_ai_free(o); o = NULL; } }
+            aa_ui_refresh(u); draw(u, 1100, 720);
+        }
+        { /* F005 long press on touch selects a row instead of opening it; then taps add */
+            aa_ui *ut = aa_ui_new(st, true, false, true); CHECK(ut != NULL);
+            if (ut) {
+                draw(ut, 1100, 720); double yl = list_y(t0), yt = list_y(t2);
+                aa_ui_pointer(ut, AA_PTR_DOWN, rx, yl); struct timespec hold = { 0, 600000000 }; nanosleep(&hold, NULL); aa_ui_pointer(ut, AA_PTR_UP, rx, yl); draw(ut, 1100, 720);
+                aa_ui_describe(ut, d, sizeof d); CHECK(strstr(d, "1 selected") != NULL);
+                aa_ui_pointer(ut, AA_PTR_DOWN, rx, yt); aa_ui_pointer(ut, AA_PTR_UP, rx, yt); draw(ut, 1100, 720);
+                aa_ui_describe(ut, d, sizeof d); CHECK(strstr(d, "2 selected") != NULL);
+                aa_ui_free(ut); draw(u, 1100, 720);
+            }
+        }
         CHECK(aer_ai_call(cl, "session.list", "{\"pinned_only\":true}", 10, &o) == AER_AI_OK);
         { /* unpin them again so the drag below works on one partition */
             const char *p = o; char ids[16][48]; int ni = 0;
