@@ -2897,6 +2897,22 @@ char q2[600];
           cs = aa_host_coll(H, AC_COLL_SESSIONS); SX(u5);
           CHECK(x && !strcmp(aj_str(x, "setup_state", ""), "cancelled") && !aj_bool(x, "setup_wait", false) && aj_bool(x, "queue_paused", false) && aj_get(x, "queue") && aj_get(x, "queue")->len == 1);
           CHECK(!transcript_has(u5, "You asked: stopped before setup"));
+          /* Retry: the kept task goes when the new setup succeeds */
+          snprintf(qq, sizeof qq, "{\"action\":\"session_setup\",\"session_id\":\"%s\"}", u5); r = call(&CLI, "project.script", qq); CHECK(ok(r)); aj_free(r);
+          r = call(&CLI, "project.script", qq); CHECK_STR(errcode(r), "conflict"); aj_free(r); /* not twice at once */
+          { int64_t e = aa_mono_ms() + 20000; while (!transcript_has(u5, "You asked: stopped before setup") && aa_mono_ms() < e) aa_host_step(H, 20); }
+          cs = aa_host_coll(H, AC_COLL_SESSIONS); SX(u5);
+          CHECK(x && !strcmp(aj_str(x, "setup_state", ""), "succeeded") && !aj_bool(x, "queue_paused", false) && transcript_has(u5, "You asked: stopped before setup"));
+          /* a schedule's session carries no person's authority: in ask mode its worktree setup waits for a person */
+          r = call(&CLI, "settings.set", "{\"layer\":\"user\",\"key\":\"session.worktree\",\"value\":\"true\"}"); CHECK(ok(r)); aj_free(r);
+          { char pwr[PATH_MAX]; if (!realpath(pw, pwr)) snprintf(pwr, sizeof pwr, "%s", pw);
+            snprintf(qq, sizeof qq, "{\"prompt\":\"scheduled\",\"when\":\"every day at 9:00\",\"cwd\":\"%s\",\"agent\":\"fixture\",\"fixture_scenario\":\"echo\",\"mode\":\"ask\"}", pwr); }
+          r = call(&CLI, "schedule.create", qq); CHECK(ok(r)); char SI[48]; snprintf(SI, sizeof SI, "%s", aj_str(aj_get(r, "schedule"), "id", "")); aj_free(r);
+          snprintf(qq, sizeof qq, "{\"schedule_id\":\"%s\"}", SI); r = call(&CLI, "schedule.run", qq); CHECK(ok(r)); char u6[48]; snprintf(u6, sizeof u6, "%s", aj_str(aj_get(r, "schedule"), "session", "")); aj_free(r);
+          cs = aa_host_coll(H, AC_COLL_SESSIONS); SX(u6); CHECK(x && aj_bool(x, "worktree_managed", false) && !aj_get(x, "setup_job") && !strcmp(aj_str(x, "setup_state", ""), "needs_person"));
+          CHECK(pump_until(u6, "succeeded"));
+          r = call(&CLI, "schedule.delete", qq); aj_free(r);
+          r = call(&CLI, "settings.revert", "{\"layer\":\"user\",\"key\":\"session.worktree\"}"); CHECK(ok(r)); aj_free(r);
 #undef SX
         }
         { /* .paradev/config.toml: the same keys as config.json; anything outside the TOML subset is refused with its line */

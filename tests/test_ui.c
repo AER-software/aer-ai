@@ -166,6 +166,20 @@ int main(void) {
         draw(u, 1100, 720); const rec *pr2 = NULL; for (int i = 0; i < nR && !pr2; i++) if (!strcmp(R[i].s, proj)) pr2 = &R[i];
         CHECK(pr2 != NULL); if (pr2) { aa_ui_pointer(u, AA_PTR_DOWN, pr2->x + 3, pr2->y - 4); aa_ui_pointer(u, AA_PTR_UP, pr2->x + 3, pr2->y - 4); } draw(u, 1100, 720);
     }
+    { /* scripts too long to show whole cannot be trusted from the screen */
+        char o3[400], cp3[500]; snprintf(o3, sizeof o3, "%s/other3", root); CHECK(mkdir(o3, 0700) == 0); snprintf(cp3, sizeof cp3, "%s/.paradev", o3); CHECK(mkdir(cp3, 0700) == 0);
+        snprintf(cp3, sizeof cp3, "%s/.paradev/config.toml", o3); FILE *cf = fopen(cp3, "w"); CHECK(cf != NULL);
+        if (cf) { fputs("setup = [", cf); for (int i = 0; i < 120; i++) fprintf(cf, "\"echo step %d\",", i); fputs("]\n", cf); fclose(cf); }
+        char *o = NULL; char q3[600]; snprintf(q3, sizeof q3, "{\"path\":\"%s\"}", o3); CHECK(aer_ai_call(cl, "project.open", q3, 10, &o) == AER_AI_OK); aer_ai_free(o); o = NULL;
+        CHECK(click_exact(u, "+")); draw(u, 1100, 720);
+        const rec *row = NULL; for (int i = 0; i < nR && !row; i++) if (!strcmp(R[i].s, o3)) row = &R[i];
+        CHECK(row != NULL); if (row) { aa_ui_pointer(u, AA_PTR_DOWN, row->x + 3, row->y - 4); aa_ui_pointer(u, AA_PTR_UP, row->x + 3, row->y - 4); } draw(u, 1100, 720);
+        CHECK(click_exact(u, "Review scripts")); draw(u, 1100, 720);
+        CHECK(find("echo step 0") != NULL && !exact("Trust these scripts") && find("Too long to show in full here") != NULL);
+        CHECK(click_exact(u, "Not now")); draw(u, 1100, 720);
+        const rec *pr3 = NULL; for (int i = 0; i < nR && !pr3; i++) if (!strcmp(R[i].s, proj)) pr3 = &R[i];
+        CHECK(pr3 != NULL); if (pr3) { aa_ui_pointer(u, AA_PTR_DOWN, pr3->x + 3, pr3->y - 4); aa_ui_pointer(u, AA_PTR_UP, pr3->x + 3, pr3->y - 4); } draw(u, 1100, 720);
+    }
     { /* F003: paths outside the project are asked about before Start; removing them keeps the rest */
         char t[700]; snprintf(t, sizeof t, "read @/etc/hosts and %s/a.c then %s/../x", proj, proj); aa_ui_text(u, t);
         aa_ui_key(u, AA_KEY_ENTER, 0); draw(u, 1100, 720);

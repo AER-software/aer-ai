@@ -211,6 +211,7 @@ static void setup_done(job_t *j) {
     aj_del(s2, "setup_wait");
     char prompt[16384]; snprintf(prompt, sizeof prompt, "%s", aj_str(s2, "setup_prompt", "")); aj_del(s2, "setup_prompt");
     aj *q = aj_get(s2, "queue");
+    if (ok && wait) aj_set_bool(s2, "queue_paused", false); /* what waited for setup may go now */
     if (ok && wait && !*prompt && q && q->len) { aj *first = aj_detach_at(q, 0); snprintf(prompt, sizeof prompt, "%s", first->s ? first->s : ""); aj_free(first); }
     if (!ok && wait) { if (*prompt) { aj *nq = aj_clone(q); if (!nq) nq = aj_new(AJ_ARR); aj *one = aj_new_str(prompt); aj *rest = nq; aj *all = aj_new(AJ_ARR); aj_push(all, one); while (rest->len) aj_push(all, aj_detach_at(rest, 0)); aj_free(rest); aj_set(s2, "queue", all); }
                        aj_set_bool(s2, "queue_paused", true); prompt[0] = 0; } /* kept, not sent: retry setup or resume the queue */
@@ -231,7 +232,10 @@ bool cmd_auto_setup(aa_host *h, const aa_caller *c, const char *sid, const char 
     aj *s = obj_get(h, AC_COLL_SESSIONS, sid); if (!s) return false;
     /* the same gate as project.script: an agent below auto mode cannot make scripts run, and a plan-mode session runs none */
     bool agent_low = c && c->session_id && *c->session_id && cmd_caller_mode_cap(h, c) < AM_AUTO;
-    if (agent_low || aa_mode_parse(aj_str(s, "mode", "ask")) <= AM_PLAN) {
+    /* a schedule, route or other automatic opener carries no person's authority: the session itself must be in auto or full mode */
+    bool indirect = c && c->kind && (!strcmp(c->kind, "schedule") || !strcmp(c->kind, "route") || !strcmp(c->kind, "setup"));
+    int smode = aa_mode_parse(aj_str(s, "mode", "ask"));
+    if (agent_low || smode <= AM_PLAN || (indirect && smode < AM_AUTO)) {
         aa_coll *ps0 = aa_host_coll(h, AC_COLL_PROJECTS); const char *rr0 = aj_str(s, "repo_root", ""); bool has = false;
         for (size_t i = 0; i < ps0->n && *rr0; i++) if (!strcmp(aj_str(ps0->o[i].v, "path", ""), rr0) && *aj_str(aj_get(ps0->o[i].v, "config"), "setup", "")) has = true;
         if (has) { aj *s3 = obj_copy(h, AC_COLL_SESSIONS, sid); aj_set_str(s3, "setup_state", "needs_person"); aa_host_put(h, AC_COLL_SESSIONS, sid, s3); }
@@ -282,6 +286,22 @@ static void write_job(aa_jw *w, const job_t *j) {
 CMD(c_project_script) {
     cmd_jobs_tick(h);
     const char *action = aj_str(a, "action", "start");
+    if (!strcmp(action, "session_setup")) { /* F052: (re)run a session's setup; held messages go when it succeeds */
+        const char *sid = cmd_caller_session(c, a, "session_id"); aj *s = sid ? obj_get(h, AC_COLL_SESSIONS, sid) : NULL;
+        if (!s || !cmd_visible(h, c, s)) FAIL(E_NOT_FOUND, "session not found");
+        if (aa_host_find_run(h, sid)) FAIL(E_CONFLICT, "the session is working; setup runs before a turn, not during one");
+        job_t *old = job_find(aj_str(s, "setup_job", "")); if (old && old->running) FAIL(E_CONFLICT, "setup is already running");
+        char sidb[48]; snprintf(sidb, sizeof sidb, "%s", sid);
+        aj *sa = aj_new(AJ_OBJ); aj_set_str(sa, "action", "start"); aj_set_str(sa, "script", "setup"); aj_set_str(sa, "session_id", sidb);
+        int r = c_project_script(h, c, sa, w, err); aj_free(sa); /* the same gates as any script run */
+        if (r) return r;
+        job_t *nj = NULL; for (int i = 0; i < MAX_JOBS; i++) if (g_j[i].used && g_j[i].running && !strcmp(g_j[i].sid, sidb) && !strcmp(g_j[i].script, "setup") && (!nj || g_j[i].start >= nj->start)) nj = &g_j[i];
+        aj *s2 = obj_copy(h, AC_COLL_SESSIONS, sidb); const aj *q = aj_get(s2, "queue");
+        aj_set_str(s2, "setup_job", nj ? nj->id : ""); aj_set_str(s2, "setup_state", "running"); aj_del(s2, "setup_warning");
+        if (q && q->len) aj_set_bool(s2, "setup_wait", true); /* the kept task goes when this setup succeeds */
+        aa_host_put(h, AC_COLL_SESSIONS, sidb, s2);
+        return 0;
+    }
     if (strcmp(action, "start") && strcmp(action, "retry") && strcmp(action, "rollback")) {
         if (!strcmp(action, "list")) { jw_key(w, "jobs"); jw_arr(w); for (int i = 0; i < MAX_JOBS; i++) if (g_j[i].used && (person(c) || !strcmp(g_j[i].sid, c->session_id))) write_job(w, &g_j[i]); jw_end_arr(w); return 0; }
         job_t *j = job_find(sarg(a, "job_id"));

@@ -28,7 +28,7 @@ static double lum(aa_rgba c) { return 0.2126 * lin(c.r) + 0.7152 * lin(c.g) + 0.
 double aa_contrast(aa_rgba a, aa_rgba b) { double x = lum(a), y = lum(b); if (x < y) { double t = x; x = y; y = t; } return (x + 0.05) / (y + 0.05); }
 
 /* ---------- model ---------- */
-typedef struct { char id[48], title[128], agent[32], state[24], cwd[512], branch[96], mode[8], kind[16], surface[12], host[48], moved[48]; bool needs, migrating; } sess_t;
+typedef struct { char id[48], title[128], agent[32], state[24], cwd[512], branch[96], mode[8], kind[16], surface[12], host[48], moved[48], setup[16]; bool needs, migrating; } sess_t;
 typedef struct {
     char id[48], session[48], kind[16], op[1024], detail[4096], cwd[1024], host[64], by[64], title[128], text[2048];
     char choices[6][64]; int nchoices, rev; bool destructive, cut; int64_t expires, seen_ms;
@@ -38,7 +38,7 @@ typedef struct {
 typedef struct { char key[48], value[96], source[16], choices[160], desc[200]; bool locked, user_ok, boolean; } set_t; /* one setting as the settings view shows it */
 
 enum { V_WORK, V_INBOX, V_NEW, V_PAIR, V_CANVAS, V_SETTINGS, V_AUTO, V_DISC };
-enum { H_WM = 100, H_TAB = 1, H_SESSION, H_ALLOW, H_DENY, H_CHOICE, H_NEW, H_SEND, H_PROJECT, H_AGENT, H_MODE, H_BACK, H_STOP, H_INPUT, H_CHANGES, H_FSTAGE, H_FUNSTAGE, H_REVIEW, H_COMMIT, H_PALBG, H_PALBOX, H_PALROW, H_TILE, H_PANE, H_PTAB, H_ADDDIR, H_SREVIEW, H_STRUST, H_SCLOSE, H_TURN, H_TEDIT, H_TFORK, H_TQUOTE, H_BULK, H_FOPEN, H_HSTAGE, H_MODEL, H_EFFORT, H_MENTION, H_STEPS, H_STPAGE, H_STFAIL, H_STEP, H_HUNSTAGE, H_HDISCARD, H_GROUP, H_SETCHOICE, H_SETRESET, H_SETEDIT, H_HTOGGLE, H_GHEAD, H_RESOLVE, H_GCONT, H_OPENEXT, H_TERM, H_ROOT, H_PALDATE, H_SCHRUN, H_SCHPAUSE, H_ROUTEON, H_DISCON, H_DISCIMP, H_SURFACE, H_DSPLIT, H_HCOLLAPSE, H_SCOPE, H_LINK, H_MOVEBACK };
+enum { H_WM = 100, H_TAB = 1, H_SESSION, H_ALLOW, H_DENY, H_CHOICE, H_NEW, H_SEND, H_PROJECT, H_AGENT, H_MODE, H_BACK, H_STOP, H_INPUT, H_CHANGES, H_FSTAGE, H_FUNSTAGE, H_REVIEW, H_COMMIT, H_PALBG, H_PALBOX, H_PALROW, H_TILE, H_PANE, H_PTAB, H_ADDDIR, H_SETUPRETRY, H_SREVIEW, H_STRUST, H_SCLOSE, H_TURN, H_TEDIT, H_TFORK, H_TQUOTE, H_BULK, H_FOPEN, H_HSTAGE, H_MODEL, H_EFFORT, H_MENTION, H_STEPS, H_STPAGE, H_STFAIL, H_STEP, H_HUNSTAGE, H_HDISCARD, H_GROUP, H_SETCHOICE, H_SETRESET, H_SETEDIT, H_HTOGGLE, H_GHEAD, H_RESOLVE, H_GCONT, H_OPENEXT, H_TERM, H_ROOT, H_PALDATE, H_SCHRUN, H_SCHPAUSE, H_ROUTEON, H_DISCON, H_DISCIMP, H_SURFACE, H_DSPLIT, H_HCOLLAPSE, H_SCOPE, H_LINK, H_MOVEBACK };
 typedef struct { double x, y, w, h; int kind, idx; char ref[96]; int rev; } hit_t;
 typedef struct { char agent[8], id[96], title[120], cwd[200], imported[48]; int64_t updated; bool busy; } disc_t; /* ref/rev: the object drawn */
 
@@ -81,7 +81,7 @@ struct aa_ui {
     long long redo_seq; int redo_kind; char redo_sid[48]; /* F027 composer sends an edit (1) or a fork (2) of the message at redo_seq */
     bool pdrag; double pa_x, pa_y, pa_w, pa_h;
     char proj_id[32][48]; signed char proj_cfg[32]; /* F052: 0 no scripts, 1 imported not trusted, 2 trusted, 3 found not imported */
-    bool sc_open, sc_dry; char sc_hash[72], sc_src[64], sc_body[4096]; /* the scripts under review, exactly as they would be trusted */
+    bool sc_open, sc_dry, sc_cut, sc_full; char sc_hash[72], sc_src[64], sc_body[16384]; /* the scripts under review, exactly as they would be trusted */
     bool path_mode; char stash[4096]; /* F050: the composer takes a folder path; the task typed so far waits in stash */
     int ttab, tdrop; bool ttab_moved; /* F011: a tab held (pane*8+item), the pane it would land in */ /* F011 a divider held between panes; where the panes area was drawn */
     /* F005 multi-select and F004 drag reorder in the session list */
@@ -263,6 +263,7 @@ void aa_ui_refresh(aa_ui *u) {
             cpy(x->id, sizeof x->id, aj_str(s, "id", "")); cpy(x->title, sizeof x->title, aj_str(s, "title", "")); cpy(x->agent, sizeof x->agent, aj_str(s, "agent", ""));
             cpy(x->state, sizeof x->state, aj_str(s, "state", "")); cpy(x->cwd, sizeof x->cwd, aj_str(s, "cwd", "")); cpy(x->branch, sizeof x->branch, aj_str(s, "branch", "")); cpy(x->host, sizeof x->host, aj_str(s, "host", "local")); cpy(x->moved, sizeof x->moved, aj_str(s, "moved_to_host", "")); x->migrating = aj_bool(s, "migrating", false);
             cpy(x->mode, sizeof x->mode, aj_str(s, "mode", "")); x->needs = aj_bool(s, "needs_you", false); cpy(x->kind, sizeof x->kind, aj_str(s, "kind", "")); cpy(x->surface, sizeof x->surface, aj_str(s, "surface", ""));
+            cpy(x->setup, sizeof x->setup, aj_str(s, "setup_state", ""));
         }
         aj_free(v);
         if (!u->sel[0] && u->nss && !u->compact) cpy(u->sel, sizeof u->sel, u->ss[0].id);
@@ -1198,6 +1199,13 @@ static void workspace_main(aa_ui *u, aa_canvas *cv, double x, double y, double w
         if (!s->migrating) button_ref(u, cv, x + w - pad - 170, yy - 6, "Bring it back here", false, H_MOVEBACK, 0, s->id, 0);
         yy += (u->touch ? 44 : 28) + 8;
     }
+    if (!strcmp(s->setup, "failed") || !strcmp(s->setup, "cancelled") || !strcmp(s->setup, "needs_person") || !strcmp(s->setup, "running")) { /* F052 */
+        const char *m = !strcmp(s->setup, "running") ? "Project setup is running; messages wait for it." : !strcmp(s->setup, "needs_person") ? "Project setup did not run by itself here (it needs a person or auto mode)."
+                      : !strcmp(s->setup, "failed") ? "Project setup failed; your task was kept, not sent." : "Project setup was stopped; your task was kept, not sent.";
+        tx_fit(cv, x + pad, yy + cv->ascent, w - 2 * pad - 150, m, AA_FONT_UI, u->th.text);
+        if (strcmp(s->setup, "running")) button_ref(u, cv, x + w - pad - 130, yy - 6, strcmp(s->setup, "needs_person") ? "Retry setup" : "Run setup", false, H_SETUPRETRY, 0, s->id, 0);
+        yy += (u->touch ? 44 : 28) + 8;
+    }
     cv->seg(cv->ctx, x, yy, x + w, yy, 1, u->th.border);
     double ch = cv->line * 2 + 24;
     double bottom = y + h - 16 - ch;
@@ -1459,9 +1467,12 @@ static void scripts_review(aa_ui *u, aa_canvas *cv, double x, double y, double w
     tx_fit(cv, x, y + cv->ascent, w, sub, AA_FONT_UI, u->th.muted); y += cv->line + 12;
     double bh = h - 2 * cv->line - 40; if (bh < 3 * cv->line) bh = 3 * cv->line;
     cv->fill(cv->ctx, x, y, w, bh, 6, u->th.surface);
-    cv->clip(cv->ctx, x, y, w, bh); wrap(cv, x + 12, y + 10, w - 24, u->sc_body, strlen(u->sc_body), AA_FONT_MONO, u->th.text, true); cv->unclip(cv->ctx);
+    cv->clip(cv->ctx, x, y, w, bh); double th = wrap(cv, x + 12, y + 10, w - 24, u->sc_body, strlen(u->sc_body), AA_FONT_MONO, u->th.text, true); cv->unclip(cv->ctx);
+    u->sc_full = !u->sc_cut && th + 20 <= bh; /* trust only what was shown in full */
     y += bh + 12;
-    double bx = x + button(u, cv, x, y, "Trust these scripts", true, H_STRUST, u->proj_sel) + 8;
+    double bx = x;
+    if (u->sc_full) bx += button(u, cv, x, y, "Trust these scripts", true, H_STRUST, u->proj_sel) + 8;
+    else { bx += tx(cv, x, y + 6 + cv->ascent, "Too long to show in full here: read the file and trust it with `aer-ai call project.trust`.", AA_FONT_UI, u->th.red) + 12; }
     button(u, cv, bx, y, "Not now", false, H_SCLOSE, 0);
 }
 static void new_view(aa_ui *u, aa_canvas *cv, double x, double y, double w, double h) {
@@ -2181,6 +2192,7 @@ static bool activate(aa_ui *u, const hit_t *t) {
         if (k < 0 || k >= u->nproj || !u->proj_id[k][0]) return true;
         char q[160]; aa_buf b = {0};
         if (t->kind == H_STRUST) {
+            if (!u->sc_open || !u->sc_full) return true; /* never trust text that was not shown whole */
             if (u->sc_dry) { /* import now; trust only if it is what was shown */
                 snprintf(q, sizeof q, "{\"project_id\":\"%s\",\"dry_run\":false}", u->proj_id[k]);
                 aj *r = call(u, "project.import", q, true); bool same = r && aj_bool(r, "ok", false) && !strcmp(aj_str(r, "config_hash", ""), u->sc_hash); aj_free(r);
@@ -2207,7 +2219,8 @@ static bool activate(aa_ui *u, const hit_t *t) {
         if (*aj_str(cfg, "cwd", "")) aa_buf_printf(&b, "\nruns in: %s\n", aj_str(cfg, "cwd", ""));
         if (aj_bool(cfg, "wait_for_setup", false)) aa_buf_puts(&b, "\nthe agent waits until setup succeeds\n");
         const aj *un = aj_get(r, "unsupported"); for (const aj *x = un ? un->child : NULL; x; x = x->next) aa_buf_printf(&b, "%snot imported: %s", x == un->child ? "\n" : ", ", x->s ? x->s : "");
-        cpy_clean(u->sc_body, sizeof u->sc_body, aa_buf_cstr(&b), true); /* the file's text: no bidi overrides or control characters can hide a command */
+        u->sc_cut = cpy_clean(u->sc_body, sizeof u->sc_body, aa_buf_cstr(&b), true); /* the file's text: no bidi overrides or control characters can hide a command */
+        u->sc_full = false; /* decided when drawn */
         aa_buf_free(&b); aj_free(r); u->sc_open = true; return true;
     }
     case H_ADDDIR:
@@ -2267,6 +2280,12 @@ static bool activate(aa_ui *u, const hit_t *t) {
         aj *r = call(u, rt ? "routes.update" : t->kind == H_SCHRUN ? "schedule.run" : t->rev ? "schedule.resume" : "schedule.pause", a.p, true); aa_buf_free(&a);
         if (r && aj_bool(r, "ok", false) && t->kind == H_SCHRUN) snprintf(u->status, sizeof u->status, "Started a run of %.80s.", u->sch[t->idx].name);
         aj_free(r); auto_load(u); return true; }
+    case H_SETUPRETRY: { /* F052: bound to the session drawn */
+        aa_buf q = {0}; aa_buf_puts(&q, "{\"action\":\"session_setup\",\"session_id\":"); jesc(&q, t->ref); aa_buf_putc(&q, '}');
+        aj *r = call(u, "project.script", aa_buf_cstr(&q), true); aa_buf_free(&q);
+        if (r && aj_bool(r, "ok", false)) snprintf(u->status, sizeof u->status, "Setup started; your task goes when it succeeds.");
+        aj_free(r); aa_ui_refresh(u); return true;
+    }
     case H_MOVEBACK: { /* F096, bound to the session drawn */
         if (strcmp(t->ref, u->sel)) return true;
         aa_buf a = {0}; aa_buf_puts(&a, "{\"session_id\":"); jesc(&a, t->ref); aa_buf_putc(&a, '}');
