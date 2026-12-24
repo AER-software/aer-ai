@@ -1,8 +1,10 @@
-/* F014 settings: defaults < organization (unlocked) < user < repository < local; a locked
+/* F014 settings: defaults < account < organization (unlocked) < user < repository < local; a locked
  * organization value wins over all. Files are `key = value` lines with `#` comments; an edit
  * rewrites only its own line, so comments and order survive. A malformed file is rejected whole
  * (its values are ignored and the error is shown); an edit never overwrites a malformed file.
- * Read on every lookup, so a change is live without restarting. */
+ * Read on every lookup, so a change is live without restarting. The account layer holds the
+ * person's preferences that follow them between computers (<state>/account.conf).
+ * shortcut: no account service syncs that file yet; it is edited here like the user layer. */
 #include "cmd_int.h"
 #include "agents/agents.h"
 #include "platform/digest.h"
@@ -13,19 +15,21 @@
 #include <unistd.h>
 
 enum { T_BOOL, T_INT, T_ENUM, T_STR };
-enum { L_ORG = 1, L_USER = 2, L_REPO = 4, L_LOCAL = 8, L_ALL = 15 };
+enum { L_ORG = 1, L_USER = 2, L_REPO = 4, L_LOCAL = 8, L_ALL = 15, L_ACCT = 16 };
 typedef struct { const char *key, *def, *desc; int type; long lo, hi; const char *choices; int layers; } setting_t;
 static const setting_t REG[] = {
-    { "session.mode", "ask", "Permission mode new sessions start in (plan, ask, auto, full). Not from the repository file (agents can write it).", T_ENUM, 0, 0, "plan|ask|auto|full", L_ORG | L_USER | L_LOCAL },
-    { "session.worktree", "false", "Open new sessions in a separate Git worktree by default.", T_BOOL, 0, 0, NULL, L_ALL },
-    { "editor.preferred", "code", "Editor that open.editor uses when none is named.", T_ENUM, 0, 0, "code|cursor|windsurf|zed|subl|idea|fleet|xed", L_ALL },
+    { "session.mode", "ask", "Permission mode new sessions start in (plan, ask, auto, full). Not from the repository file (agents can write it).", T_ENUM, 0, 0, "plan|ask|auto|full", L_ACCT | L_ORG | L_USER | L_LOCAL },
+    { "session.worktree", "false", "Open new sessions in a separate Git worktree by default.", T_BOOL, 0, 0, NULL, L_ALL | L_ACCT },
+    { "editor.preferred", "code", "Editor that open.editor uses when none is named.", T_ENUM, 0, 0, "code|cursor|windsurf|zed|subl|idea|fleet|xed", L_ALL | L_ACCT },
     { "discovery.external", "false", "Look for Claude Code and Codex sessions those tools keep on this computer (off: nothing is scanned).", T_BOOL, 0, 0, NULL, L_ORG | L_USER | L_LOCAL },
     { "terminal.retention_mb", "256", "Megabytes of terminal output kept per session on this computer; older output is removed and counted.", T_INT, 1, 4096, NULL, L_ORG | L_USER },
     { "terminal.retention_days", "0", "Days of terminal output kept (0 keeps it until the size limit).", T_INT, 0, 3650, NULL, L_ORG | L_USER },
-    { "history.retention_days", "0", "Days to keep archived transcripts (0 keeps them).", T_INT, 0, 3650, NULL, L_ORG | L_USER },
+    { "history.retention_days", "0", "Days to keep archived transcripts (0 keeps them).", T_INT, 0, 3650, NULL, L_ACCT | L_ORG | L_USER },
 };
 #define NREG (sizeof REG / sizeof *REG)
-static const char *const LNAME[] = { "default", "organization", "user", "repository", "local" };
+static const char *const LNAME[] = { "default", "organization", "user", "repository", "local", "account" }; /* index 5 resolves before organization */
+static const int LBIT[] = { 0, L_ORG, L_USER, L_REPO, L_LOCAL, L_ACCT };
+static const int LORDER[] = { 5, 1, 2, 3, 4 }; /* lowest to highest precedence after the default */
 
 static const setting_t *reg_find(const char *k) { for (size_t i = 0; i < NREG; i++) if (k && !strcmp(REG[i].key, k)) return &REG[i]; return NULL; }
 static bool valid(const setting_t *s, const char *v, char *why, size_t wn) {
@@ -93,19 +97,21 @@ static void paths(aa_host *h, const char *root, char user[PATH_MAX], char repo[P
 static const aj *org_policy(aa_host *h) { return obj_get(h, AC_COLL_SETTINGS, "org_policy"); } /* {key: {value, locked}} */
 
 typedef struct { const char *value; int source; bool locked; } eff_t;
-static eff_t resolve(aa_host *h, const setting_t *s, layer_t L[5]) {
+static eff_t resolve(aa_host *h, const setting_t *s, layer_t L[6]) {
     eff_t r = { s->def, 0, false };
+    { const kv_t *kv = lget(&L[5], s->key); char why[160];
+      if (kv && (s->layers & L_ACCT) && valid(s, kv->val, why, sizeof why)) { r.value = kv->val; r.source = 5; } }
     const aj *op = aj_get(org_policy(h), s->key);
     if (op && (s->layers & L_ORG)) { r.value = aj_str(op, "value", s->def); r.source = 1; r.locked = aj_bool(op, "locked", false); if (r.locked) return r; }
-    static const int bit[] = { 0, L_ORG, L_USER, L_REPO, L_LOCAL };
     for (int i = 2; i <= 4; i++) {
         const kv_t *kv = lget(&L[i], s->key); char why[160];
-        if (kv && (s->layers & bit[i]) && valid(s, kv->val, why, sizeof why)) { r.value = kv->val; r.source = i; }
+        if (kv && (s->layers & LBIT[i]) && valid(s, kv->val, why, sizeof why)) { r.value = kv->val; r.source = i; }
     }
     return r;
 }
-static void load_all(aa_host *h, const char *root, layer_t L[5]) {
+static void load_all(aa_host *h, const char *root, layer_t L[6]) {
     char u[PATH_MAX], rp[PATH_MAX], lc[PATH_MAX]; paths(h, root, u, rp, lc);
+    char ac[PATH_MAX]; snprintf(ac, sizeof ac, "%s/account.conf", aa_host_dir(h)); load(&L[5], ac);
     memset(&L[0], 0, sizeof L[0]); memset(&L[1], 0, sizeof L[1]);
     load(&L[2], u);
     if (*rp) load(&L[3], rp); else memset(&L[3], 0, sizeof L[3]);
@@ -125,7 +131,7 @@ static bool repo_root_for(const char *path, char *out, size_t n) {
 /* for other commands: the effective value now (no restart); root may be NULL */
 const char *cmd_setting(aa_host *h, const char *root, const char *key, char *out, size_t n) {
     const setting_t *s = reg_find(key); if (!s) return NULL;
-    layer_t *L = calloc(5, sizeof *L); if (!L) { snprintf(out, n, "%s", s->def); return out; }
+    layer_t *L = calloc(6, sizeof *L); if (!L) { snprintf(out, n, "%s", s->def); return out; }
     char rr[PATH_MAX] = "";
     if (root && *root && !repo_root_for(root, rr, sizeof rr)) rr[0] = 0; /* a subfolder reads its repository's files */
     load_all(h, rr, L);
@@ -148,7 +154,7 @@ static bool ci_has(const char *hay, const char *q) {
 CMD(c_settings_get) {
     char rb[PATH_MAX]; const char *root = root_of(h, a, rb, sizeof rb);
     if (!root) FAIL(E_NOT_FOUND, "project or folder not found");
-    layer_t *L = calloc(5, sizeof *L); if (!L) FAIL(E_INTERNAL, "out of memory");
+    layer_t *L = calloc(6, sizeof *L); if (!L) FAIL(E_INTERNAL, "out of memory");
     load_all(h, root, L);
     const char *q = aj_str(a, "query", ""), *only = sarg(a, "key");
     jw_key(w, "settings"); jw_arr(w);
@@ -160,8 +166,14 @@ CMD(c_settings_get) {
         jw_obj(w); jw_kstr(w, "key", s->key); jw_kstr(w, "value", e.value); jw_kstr(w, "source", LNAME[e.source]); jw_kbool(w, "locked", e.locked);
         jw_kstr(w, "default", s->def); jw_kstr(w, "description", s->desc);
         if (s->choices) jw_kstr(w, "choices", s->choices);
-        jw_key(w, "settable_in"); jw_arr(w); for (int b = 1; b <= 4; b++) if (s->layers & (1 << (b - 1))) jw_str(w, LNAME[b]); jw_end_arr(w);
+        jw_key(w, "settable_in"); jw_arr(w); for (int j = 0; j < 5; j++) if (s->layers & LBIT[LORDER[j]]) jw_str(w, LNAME[LORDER[j]]); jw_end_arr(w);
         jw_key(w, "layers"); jw_arr(w); /* every layer that sets it, and whether it counted */
+        { const kv_t *kv = lget(&L[5], s->key); char why[160] = "";
+          if (kv) { bool allowed = s->layers & L_ACCT, ok = allowed && valid(s, kv->val, why, sizeof why);
+            jw_obj(w); jw_kstr(w, "layer", "account"); jw_kstr(w, "value", kv->val); jw_kstr(w, "file", L[5].path); jw_kint(w, "line", kv->line);
+            if (!allowed) jw_kstr(w, "ignored", "this setting cannot be set in this layer"); else if (!ok) jw_kstr(w, "ignored", why);
+            else if (e.source != 5) jw_kstr(w, "ignored", e.locked ? "the organization locked this setting" : "a later layer overrides it");
+            jw_end_obj(w); } }
         const aj *op = aj_get(org_policy(h), s->key);
         if (op) { jw_obj(w); jw_kstr(w, "layer", "organization"); jw_kstr(w, "value", aj_str(op, "value", "")); jw_kbool(w, "locked", aj_bool(op, "locked", false)); jw_end_obj(w); }
         for (int k = 2; k <= 4; k++) {
@@ -177,7 +189,7 @@ CMD(c_settings_get) {
     }
     jw_end_arr(w);
     jw_key(w, "files"); jw_arr(w);
-    for (int k = 2; k <= 4; k++) if (L[k].path[0]) { jw_obj(w); jw_kstr(w, "layer", LNAME[k]); jw_kstr(w, "path", L[k].path); jw_kbool(w, "present", L[k].present); if (L[k].bad) jw_kstr(w, "error", L[k].err); jw_end_obj(w); }
+    for (int j = 0; j < 5; j++) { int k = LORDER[j]; if (k != 1 && L[k].path[0]) { jw_obj(w); jw_kstr(w, "layer", LNAME[k]); jw_kstr(w, "path", L[k].path); jw_kbool(w, "present", L[k].present); if (L[k].bad) jw_kstr(w, "error", L[k].err); jw_end_obj(w); } }
     jw_end_arr(w);
     free(L);
     return 0;
@@ -217,8 +229,8 @@ static int set_or_unset(ARGS, bool unset) {
     const char *layer = aj_str(a, "layer", "user"), *key = sarg(a, "key"), *val = aj_str(a, "value", "");
     const setting_t *s = reg_find(key);
     if (!s) FAIL(E_NOT_FOUND, "unknown setting %s", key ? key : "(none)");
-    int bit = !strcmp(layer, "organization") ? L_ORG : !strcmp(layer, "user") ? L_USER : !strcmp(layer, "repository") ? L_REPO : !strcmp(layer, "local") ? L_LOCAL : 0;
-    if (!bit) FAIL(E_INVALID, "layer is organization, user, repository or local");
+    int bit = !strcmp(layer, "organization") ? L_ORG : !strcmp(layer, "user") ? L_USER : !strcmp(layer, "repository") ? L_REPO : !strcmp(layer, "local") ? L_LOCAL : !strcmp(layer, "account") ? L_ACCT : 0;
+    if (!bit) FAIL(E_INVALID, "layer is account, organization, user, repository or local");
     if (!(s->layers & bit)) FAIL(E_DENIED, "%s cannot be set in the %s layer", key, layer);
     char why[160]; if (!unset && !valid(s, val, why, sizeof why)) FAIL(E_INVALID, "%s", why);
     if (bit == L_ORG) {
@@ -230,13 +242,14 @@ static int set_or_unset(ARGS, bool unset) {
     } else {
         char rb[PATH_MAX]; const char *root = root_of(h, a, rb, sizeof rb);
         if (!root) FAIL(E_NOT_FOUND, "project or folder not found");
-        if (bit != L_USER && !*root) FAIL(E_INVALID, "repository and local settings need project_id or cwd");
+        if (bit != L_USER && bit != L_ACCT && !*root) FAIL(E_INVALID, "repository and local settings need project_id or cwd");
         char u[PATH_MAX], rp[PATH_MAX], lc[PATH_MAX]; paths(h, root, u, rp, lc);
         if (bit == L_REPO) { /* a planted .aer symlink must not move the write outside the repository */
             char d[PATH_MAX]; snprintf(d, sizeof d, "%s/.aer", root); struct stat st;
             if (!lstat(d, &st) && !S_ISDIR(st.st_mode)) FAIL(E_DENIED, "%s is not a plain folder; not writing through it", d);
         }
-        int r = edit_file(bit == L_USER ? u : bit == L_REPO ? rp : lc, key, val, unset, bit == L_USER ? 0600 : 0644, err);
+        char ac[PATH_MAX]; snprintf(ac, sizeof ac, "%s/account.conf", aa_host_dir(h));
+        int r = edit_file(bit == L_ACCT ? ac : bit == L_USER ? u : bit == L_REPO ? rp : lc, key, val, unset, bit == L_USER || bit == L_ACCT ? 0600 : 0644, err);
         if (r) return r;
     }
     jw_kstr(w, "key", key); jw_kstr(w, "layer", layer); jw_kbool(w, unset ? "reverted" : "set", true);

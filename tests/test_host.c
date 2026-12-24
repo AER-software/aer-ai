@@ -2629,6 +2629,18 @@ char q2[600];
         snprintf(c2, sizeof c2, "mkdir -p '%s/.aer' && cd '%s' && git init -q -b main && git -c user.email=t@t -c user.name=t commit -q --allow-empty -m a && "
                  "printf '# team defaults\nsession.worktree = true\n# keep me\n' > .aer/settings.conf", sd, sd); CHECK(system(c2) == 0);
         CHECK_STR(sget(sd, "session.mode", "value"), "ask"); CHECK_STR(sget(sd, "session.mode", "source"), "default");
+        { /* account layer: above the default, below organization policy and the person's user file */
+            aj *ra = call(&CLI, "settings.set", "{\"layer\":\"account\",\"key\":\"session.mode\",\"value\":\"plan\"}"); CHECK(ok(ra)); aj_free(ra);
+            CHECK_STR(sget(sd, "session.mode", "value"), "plan"); CHECK_STR(sget(sd, "session.mode", "source"), "account");
+            ra = call(&CLI, "settings.set", "{\"layer\":\"organization\",\"key\":\"session.mode\",\"value\":\"auto\"}"); CHECK(ok(ra)); aj_free(ra);
+            CHECK_STR(sget(sd, "session.mode", "source"), "organization"); /* unlocked policy still beats the account */
+            ra = call(&CLI, "settings.revert", "{\"layer\":\"organization\",\"key\":\"session.mode\"}"); aj_free(ra);
+            ra = call(&CLI, "settings.set", "{\"layer\":\"account\",\"key\":\"discovery.external\",\"value\":\"true\"}"); CHECK_STR(errcode(ra), "permission_denied"); aj_free(ra); /* per-computer only */
+            aa_caller ag14 = { "agent", "x", "s_x", "local-user", "" };
+            ra = call(&ag14, "settings.set", "{\"layer\":\"account\",\"key\":\"session.mode\",\"value\":\"full\"}"); CHECK_STR(errcode(ra), "permission_denied"); aj_free(ra);
+            ra = call(&CLI, "settings.revert", "{\"layer\":\"account\",\"key\":\"session.mode\"}"); CHECK(ok(ra)); aj_free(ra);
+            CHECK_STR(sget(sd, "session.mode", "source"), "default");
+        }
         CHECK_STR(sget(sd, "session.worktree", "value"), "true"); CHECK_STR(sget(sd, "session.worktree", "source"), "repository");
         snprintf(qq, sizeof qq, "{\"layer\":\"repository\",\"key\":\"session.mode\",\"value\":\"full\",\"cwd\":\"%s\"}", sd);
         aj *r = call(&CLI, "settings.set", qq); CHECK_STR(errcode(r), "permission_denied"); aj_free(r); /* a repository cannot widen agents */

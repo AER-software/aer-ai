@@ -111,7 +111,7 @@ static const aa_cmd T[] = {
     { "session.fork", NULL, NULL, "New session that starts from a labelled summary of this one (up to before_seq); another agent = hand-off. Files are not touched", "session_id:s*,prompt:s*,before_seq:n,agent:s,model_id:s,title:s", true, c_session_fork },
     { "session.edit", NULL, NULL, "Edit an earlier message: fork before turn_seq with the new text (the original transcript stays)", "session_id:s*,turn_seq:n*,text:s*,agent:s,title:s", true, c_session_edit },
     { "session.retry", NULL, NULL, "Send the last message again in the same session (files are not restored)", "session_id:s*", true, c_session_retry },
-    { "settings.get", NULL, NULL, "Effective settings with their source (default, organization, user, repository, local); query searches keys and descriptions", "key:s,query:s,project_id:s,cwd:s", false, c_settings_get },
+    { "settings.get", NULL, NULL, "Effective settings with their source (default, account, organization, user, repository, local); query searches keys and descriptions", "key:s,query:s,project_id:s,cwd:s", false, c_settings_get },
     { "settings.set", NULL, NULL, "Set a value in one layer (people only; organization at the host, optionally locked). Comments in the file are kept", "key:s*,value:s*,layer:s,project_id:s,cwd:s,locked:b", true, c_settings_set },
     { "settings.revert", NULL, NULL, "Remove a layer's value so the inherited one applies again", "key:s*,layer:s,project_id:s,cwd:s", true, c_settings_revert },
     { "project.import", NULL, NULL, "Read setup/run/archive scripts from .paradev/config.json, .superset/config.json, conductor.json or orca.yaml (source files are never changed); dry_run defaults to true", "project_id:s*,source:s,dry_run:b", false, c_project_import },
