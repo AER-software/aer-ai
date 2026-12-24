@@ -148,6 +148,24 @@ int main(void) {
         draw(u, 1100, 720); const rec *pr = NULL; for (int i = 0; i < nR && !pr; i++) if (!strcmp(R[i].s, proj)) pr = &R[i]; /* the Project row, not the "also give access" one below */
         CHECK(pr != NULL); if (pr) { aa_ui_pointer(u, AA_PTR_DOWN, pr->x + 3, pr->y - 4); aa_ui_pointer(u, AA_PTR_UP, pr->x + 3, pr->y - 4); } draw(u, 1100, 720); /* back to the first project for what follows */
     }
+    { /* F052 review screen: setup files in a project show a notice; Review shows exactly what runs; Trust records that version on the host */
+        char cfgp[500], other2[400]; snprintf(other2, sizeof other2, "%s/other", root); snprintf(cfgp, sizeof cfgp, "%s/.paradev", other2); CHECK(mkdir(cfgp, 0700) == 0);
+        snprintf(cfgp, sizeof cfgp, "%s/.paradev/config.toml", other2);
+        FILE *cf = fopen(cfgp, "w"); CHECK(cf != NULL); if (cf) { fputs("setup = \"echo hi-from-setup\"\nwait_for_setup = true\n", cf); fclose(cf); }
+        CHECK(click_exact(u, "+")); /* the New tab, not a "+" link toggle further down */ draw(u, 1100, 720);
+        const rec *orow = NULL; for (int i = 0; i < nR && !orow; i++) if (!strcmp(R[i].s, other2)) orow = &R[i];
+        CHECK(orow != NULL); if (orow) { aa_ui_pointer(u, AA_PTR_DOWN, orow->x + 3, orow->y - 4); aa_ui_pointer(u, AA_PTR_UP, orow->x + 3, orow->y - 4); } draw(u, 1100, 720);
+        CHECK(find("This project has setup scripts that were never reviewed") != NULL);
+        CHECK(click_exact(u, "Review scripts")); draw(u, 1100, 720);
+        CHECK(exact("Review setup scripts") && find("echo hi-from-setup") && find("the agent waits until setup succeeds"));
+        CHECK(click_exact(u, "Trust these scripts")); draw(u, 1100, 720);
+        CHECK(strstr(aa_ui_status(u), "Trusted:") != NULL && find("Trusted setup runs by itself") != NULL);
+        char *o = NULL; CHECK(aer_ai_call(cl, "projects.list", "{}", 10, &o) == AER_AI_OK);
+        const char *op = o ? strstr(o, other2) : NULL; const char *ch = op ? strstr(op, "\"config_hash\":\"") : NULL, *th = op ? strstr(op, "\"trusted_hash\":\"") : NULL;
+        CHECK(ch && th && !strncmp(ch + 15, th + 16, 64)); aer_ai_free(o); o = NULL; /* the shown version is the trusted one */
+        draw(u, 1100, 720); const rec *pr2 = NULL; for (int i = 0; i < nR && !pr2; i++) if (!strcmp(R[i].s, proj)) pr2 = &R[i];
+        CHECK(pr2 != NULL); if (pr2) { aa_ui_pointer(u, AA_PTR_DOWN, pr2->x + 3, pr2->y - 4); aa_ui_pointer(u, AA_PTR_UP, pr2->x + 3, pr2->y - 4); } draw(u, 1100, 720);
+    }
     { /* F003: paths outside the project are asked about before Start; removing them keeps the rest */
         char t[700]; snprintf(t, sizeof t, "read @/etc/hosts and %s/a.c then %s/../x", proj, proj); aa_ui_text(u, t);
         aa_ui_key(u, AA_KEY_ENTER, 0); draw(u, 1100, 720);

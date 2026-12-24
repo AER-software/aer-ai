@@ -311,7 +311,7 @@ int cmd_open_session(aa_host *h, const aa_caller *c, const aj *a, char sid[48], 
         aa_host_put(h, AC_COLL_SESSIONS, sid, s2);
     }
     const char *prompt = sarg(a, "prompt");
-    bool held = !terminal && aj_bool(obj_get(h, AC_COLL_SESSIONS, sid), "worktree_managed", false) && cmd_auto_setup(h, sid, prompt); /* F052 */
+    bool held = !terminal && aj_bool(obj_get(h, AC_COLL_SESSIONS, sid), "worktree_managed", false) && cmd_auto_setup(h, c, sid, prompt); /* F052 */
     if (prompt && !terminal && !held) {
         if (aa_host_start_run(h, sid, prompt, err)) return E_UNAVAILABLE;
     }
@@ -604,6 +604,7 @@ CMD(c_session_stop) {
     if (!s) FAIL(E_NOT_FOUND, "session not found");
     if (aj_bool(s, "surface_pending", false)) { aj *ns = obj_copy(h, AC_COLL_SESSIONS, sid); aj_set_bool(ns, "surface_pending", false); aa_host_put(h, AC_COLL_SESSIONS, sid, ns); s = obj_get(h, AC_COLL_SESSIONS, sid); } /* Stop also cancels a waiting F017 switch */
     int r = aa_host_stop_run(h, sid);
+    if (cmd_setup_cancel(h, sid)) { r = 0; s = obj_get(h, AC_COLL_SESSIONS, sid); jw_kbool(w, "setup_cancelled", true); } /* F052: the held prompt stays unsent */
     bool waited = aj_num(s, "limit_until", 0) > 0;
     if (waited) { aj *ns = obj_copy(h, AC_COLL_SESSIONS, sid); aj_set_num(ns, "limit_until", 0); aa_host_put(h, AC_COLL_SESSIONS, sid, ns); jw_kbool(w, "limit_resume_cancelled", true); } /* F031 */
     /* Stop also cancels tagged child work started from this session (F024) */
@@ -624,6 +625,7 @@ CMD(c_session_close) {
         if (!aj_bool(a, "force", false)) FAIL(E_CONFLICT, "session is running; pass force to stop it");
         aa_host_stop_run(h, sid);
     }
+    if (cmd_setup_cancel(h, sid)) s0 = obj_get(h, AC_COLL_SESSIONS, sid); /* F052: a closed session never starts when setup ends */
     aj *s = aj_clone(s0); aj_set_bool(s, "archived", true); aj_set_bool(s, "closed", true);
     aa_host_put(h, AC_COLL_SESSIONS, sid, s);
     jw_kbool(w, "closed", true);

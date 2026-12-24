@@ -38,7 +38,7 @@ typedef struct {
 typedef struct { char key[48], value[96], source[16], choices[160], desc[200]; bool locked, user_ok, boolean; } set_t; /* one setting as the settings view shows it */
 
 enum { V_WORK, V_INBOX, V_NEW, V_PAIR, V_CANVAS, V_SETTINGS, V_AUTO, V_DISC };
-enum { H_WM = 100, H_TAB = 1, H_SESSION, H_ALLOW, H_DENY, H_CHOICE, H_NEW, H_SEND, H_PROJECT, H_AGENT, H_MODE, H_BACK, H_STOP, H_INPUT, H_CHANGES, H_FSTAGE, H_FUNSTAGE, H_REVIEW, H_COMMIT, H_PALBG, H_PALBOX, H_PALROW, H_TILE, H_PANE, H_PTAB, H_ADDDIR, H_TURN, H_TEDIT, H_TFORK, H_TQUOTE, H_BULK, H_FOPEN, H_HSTAGE, H_MODEL, H_EFFORT, H_MENTION, H_STEPS, H_STPAGE, H_STFAIL, H_STEP, H_HUNSTAGE, H_HDISCARD, H_GROUP, H_SETCHOICE, H_SETRESET, H_SETEDIT, H_HTOGGLE, H_GHEAD, H_RESOLVE, H_GCONT, H_OPENEXT, H_TERM, H_ROOT, H_PALDATE, H_SCHRUN, H_SCHPAUSE, H_ROUTEON, H_DISCON, H_DISCIMP, H_SURFACE, H_DSPLIT, H_HCOLLAPSE, H_SCOPE, H_LINK, H_MOVEBACK };
+enum { H_WM = 100, H_TAB = 1, H_SESSION, H_ALLOW, H_DENY, H_CHOICE, H_NEW, H_SEND, H_PROJECT, H_AGENT, H_MODE, H_BACK, H_STOP, H_INPUT, H_CHANGES, H_FSTAGE, H_FUNSTAGE, H_REVIEW, H_COMMIT, H_PALBG, H_PALBOX, H_PALROW, H_TILE, H_PANE, H_PTAB, H_ADDDIR, H_SREVIEW, H_STRUST, H_SCLOSE, H_TURN, H_TEDIT, H_TFORK, H_TQUOTE, H_BULK, H_FOPEN, H_HSTAGE, H_MODEL, H_EFFORT, H_MENTION, H_STEPS, H_STPAGE, H_STFAIL, H_STEP, H_HUNSTAGE, H_HDISCARD, H_GROUP, H_SETCHOICE, H_SETRESET, H_SETEDIT, H_HTOGGLE, H_GHEAD, H_RESOLVE, H_GCONT, H_OPENEXT, H_TERM, H_ROOT, H_PALDATE, H_SCHRUN, H_SCHPAUSE, H_ROUTEON, H_DISCON, H_DISCIMP, H_SURFACE, H_DSPLIT, H_HCOLLAPSE, H_SCOPE, H_LINK, H_MOVEBACK };
 typedef struct { double x, y, w, h; int kind, idx; char ref[96]; int rev; } hit_t;
 typedef struct { char agent[8], id[96], title[120], cwd[200], imported[48]; int64_t updated; bool busy; } disc_t; /* ref/rev: the object drawn */
 
@@ -80,6 +80,8 @@ struct aa_ui {
     int npn, lfocus; struct { int id, x, y, w, h, nit, act; char kind[16], ref[200], ik[6][16], ir[6][200], body[1600]; } pn[16]; /* body: what a non-chat pane shows */ /* ik/ir: the stack's items (tabs) */
     long long redo_seq; int redo_kind; char redo_sid[48]; /* F027 composer sends an edit (1) or a fork (2) of the message at redo_seq */
     bool pdrag; double pa_x, pa_y, pa_w, pa_h;
+    char proj_id[32][48]; signed char proj_cfg[32]; /* F052: 0 no scripts, 1 imported not trusted, 2 trusted, 3 found not imported */
+    bool sc_open, sc_dry; char sc_hash[72], sc_src[64], sc_body[4096]; /* the scripts under review, exactly as they would be trusted */
     bool path_mode; char stash[4096]; /* F050: the composer takes a folder path; the task typed so far waits in stash */
     int ttab, tdrop; bool ttab_moved; /* F011: a tab held (pane*8+item), the pane it would land in */ /* F011 a divider held between panes; where the panes area was drawn */
     /* F005 multi-select and F004 drag reorder in the session list */
@@ -339,11 +341,18 @@ void aa_ui_refresh(aa_ui *u) {
     if (u->view == V_NEW && !u->nproj) {
         u->link_mask = 0; /* indices change with the list */
         aj *p = call(u, "projects.list", "{}", false);
-        for (aj *x = p && aj_get(p, "projects") ? aj_get(p, "projects")->child : NULL; x && u->nproj < 32; x = x->next) cpy(u->projects[u->nproj++], 512, aj_str(x, "path", ""));
+        for (aj *x = p && aj_get(p, "projects") ? aj_get(p, "projects")->child : NULL; x && u->nproj < 32; x = x->next) {
+            int k = u->nproj++; cpy(u->projects[k], 512, aj_str(x, "path", "")); cpy(u->proj_id[k], sizeof u->proj_id[0], aj_str(x, "id", ""));
+            const char *hs = aj_str(x, "config_hash", ""); u->proj_cfg[k] = (signed char)(!*hs ? 0 : strcmp(aj_str(x, "trusted_hash", ""), hs) ? 1 : 2);
+            if (!*hs && k < 8 && u->proj_id[k][0]) { /* setup files there but never imported: worth a review */
+                char q[120]; snprintf(q, sizeof q, "{\"project_id\":\"%s\",\"dry_run\":true}", u->proj_id[k]);
+                aj *d = call(u, "project.import", q, false); if (d && aj_bool(d, "ok", false) && *aj_str(d, "config_hash", "")) u->proj_cfg[k] = 3; aj_free(d);
+            }
+        }
         aj_free(p);
         for (int i = 0; i < u->nss && u->nproj < 32; i++) { /* folders sessions ran in, after the registered ones */
             bool dup = false; for (int k = 0; k < u->nproj; k++) dup |= !strcmp(u->projects[k], u->ss[i].cwd);
-            if (!dup && u->ss[i].cwd[0]) cpy(u->projects[u->nproj++], 512, u->ss[i].cwd);
+            if (!dup && u->ss[i].cwd[0]) { u->proj_id[u->nproj][0] = 0; u->proj_cfg[u->nproj] = 0; cpy(u->projects[u->nproj++], 512, u->ss[i].cwd); }
         }
         aj *ag = call(u, "agents.list", "{\"probe\":true}", false);
         u->nag = 0;
@@ -1443,6 +1452,18 @@ static void models_load(aa_ui *u) { /* the selected agent's enabled models; 0 = 
             if (aj_bool(m, "enabled", true) && !aj_bool(m, "removed", false)) cpy_shown(u->models[u->nmod++], sizeof u->models[0], aj_str(m, "id", ""));
     aj_free(r);
 }
+/* F052: what the scripts would run, shown exactly as the host would store and hash them */
+static void scripts_review(aa_ui *u, aa_canvas *cv, double x, double y, double w, double h) {
+    tx(cv, x, y + cv->ascent, "Review setup scripts", AA_FONT_BOLD, u->th.text); y += cv->line + 4;
+    char sub[700]; snprintf(sub, sizeof sub, "%s · from %s · these run in every new worktree of this project once you trust them", u->projects[u->proj_sel], u->sc_src[0] ? u->sc_src : "the project");
+    tx_fit(cv, x, y + cv->ascent, w, sub, AA_FONT_UI, u->th.muted); y += cv->line + 12;
+    double bh = h - 2 * cv->line - 40; if (bh < 3 * cv->line) bh = 3 * cv->line;
+    cv->fill(cv->ctx, x, y, w, bh, 6, u->th.surface);
+    cv->clip(cv->ctx, x, y, w, bh); wrap(cv, x + 12, y + 10, w - 24, u->sc_body, strlen(u->sc_body), AA_FONT_MONO, u->th.text, true); cv->unclip(cv->ctx);
+    y += bh + 12;
+    double bx = x + button(u, cv, x, y, "Trust these scripts", true, H_STRUST, u->proj_sel) + 8;
+    button(u, cv, bx, y, "Not now", false, H_SCLOSE, 0);
+}
 static void new_view(aa_ui *u, aa_canvas *cv, double x, double y, double w, double h) {
     cv->fill(cv->ctx, x, y, w, h, 0, u->th.bg);
     double pad = 24, yy = y + 24;
@@ -1461,7 +1482,12 @@ static void new_view(aa_ui *u, aa_canvas *cv, double x, double y, double w, doub
         tx_fit(cv, x + pad + 12, yy + (rh - cv->line) / 2 + cv->ascent, w - 2 * pad - 24, u->projects[i], AA_FONT_MONO, u->th.text);
         hit(u, x + pad, yy, w - 2 * pad, rh, H_PROJECT, i);
     }
+    if (u->sc_open) { scripts_review(u, cv, x + pad, yy, w - 2 * pad, y + h - yy - pad); return; }
     yy += button(u, cv, x + pad, yy, u->path_mode ? "Type the folder's path below…" : "Add folder…", u->path_mode, H_ADDDIR, 0) > 0 ? cv->line + 20 : 0; /* F050: a folder on the host that is not a project yet */
+    if (u->nproj && u->proj_sel < u->nproj && (u->proj_cfg[u->proj_sel] == 1 || u->proj_cfg[u->proj_sel] == 3)) { /* F052: scripts that will not run until a person trusts them */
+        double tw = tx(cv, x + pad, yy + 6 + cv->ascent, u->proj_cfg[u->proj_sel] == 3 ? "This project has setup scripts that were never reviewed, so they will not run." : "This project's setup scripts changed or were never trusted, so they will not run.", AA_FONT_UI, u->th.muted);
+        button(u, cv, x + pad + tw + 12, yy, "Review scripts", false, H_SREVIEW, u->proj_sel); yy += cv->line + 20;
+    } else if (u->nproj && u->proj_sel < u->nproj && u->proj_cfg[u->proj_sel] == 2) { tx(cv, x + pad, yy + cv->ascent, "Trusted setup runs by itself in new worktrees.", AA_FONT_UI, u->th.muted); yy += cv->line + 10; }
     yy += 12;
     if (u->nproj > 1) { /* F050 linked folders: other projects this session may also read and change */
         tx(cv, x + pad, yy + cv->ascent, "Also give the agent access to", AA_FONT_UI, u->th.muted); yy += cv->line + 6;
@@ -2150,6 +2176,40 @@ static bool activate(aa_ui *u, const hit_t *t) {
     case H_DENY: { dec_t *d = dec_checked(u, t->ref, t->rev); if (d) resolve(u, d, false); return true; }
     case H_CHOICE: { dec_t *d = dec_checked(u, t->ref, t->rev); if (d && t->idx < d->nchoices) answer(u, d, d->choices[t->idx]); return true; }
     case H_PROJECT: u->proj_sel = t->idx; u->scope_ask = 0; return true;
+    case H_SREVIEW: case H_STRUST: case H_SCLOSE: {
+        int k = t->idx; if (t->kind == H_SCLOSE) { u->sc_open = false; return true; }
+        if (k < 0 || k >= u->nproj || !u->proj_id[k][0]) return true;
+        char q[160]; aa_buf b = {0};
+        if (t->kind == H_STRUST) {
+            if (u->sc_dry) { /* import now; trust only if it is what was shown */
+                snprintf(q, sizeof q, "{\"project_id\":\"%s\",\"dry_run\":false}", u->proj_id[k]);
+                aj *r = call(u, "project.import", q, true); bool same = r && aj_bool(r, "ok", false) && !strcmp(aj_str(r, "config_hash", ""), u->sc_hash); aj_free(r);
+                if (!same) { snprintf(u->status, sizeof u->status, "The setup files changed since you looked; review them again."); u->sc_open = false; u->nproj = 0; aa_ui_refresh(u); return true; }
+            }
+            snprintf(q, sizeof q, "{\"project_id\":\"%s\",\"config_hash\":\"%s\"}", u->proj_id[k], u->sc_hash);
+            aj *r = call(u, "project.trust", q, true); /* the host refuses anyone but a person at that computer, and a changed config */
+            if (r && aj_bool(r, "ok", false)) {
+                char keep[48]; cpy(keep, sizeof keep, u->proj_id[k]); /* indices change when the list reloads */
+                snprintf(u->status, sizeof u->status, "Trusted: setup runs by itself in new worktrees of this project."); u->sc_open = false; u->nproj = 0; aa_ui_refresh(u);
+                for (int i = 0; i < u->nproj; i++) if (!strcmp(u->proj_id[i], keep)) u->proj_sel = i;
+            }
+            aj_free(r); return true;
+        }
+        /* review: the imported config, or what an import would store */
+        aj *r = NULL; const aj *cfg = NULL;
+        u->sc_dry = u->proj_cfg[k] == 3;
+        if (u->sc_dry) { snprintf(q, sizeof q, "{\"project_id\":\"%s\",\"dry_run\":true}", u->proj_id[k]); r = call(u, "project.import", q, true); cfg = aj_get(r, "config"); cpy(u->sc_hash, sizeof u->sc_hash, aj_str(r, "config_hash", "")); cpy(u->sc_src, sizeof u->sc_src, aj_str(r, "source", "")); }
+        else { r = call(u, "projects.list", "{}", true); for (const aj *x = aj_get(r, "projects") ? aj_get(r, "projects")->child : NULL; x; x = x->next) if (!strcmp(aj_str(x, "id", ""), u->proj_id[k])) { cfg = aj_get(x, "config"); cpy(u->sc_hash, sizeof u->sc_hash, aj_str(x, "config_hash", "")); cpy(u->sc_src, sizeof u->sc_src, aj_str(x, "config_source", "")); } }
+        if (!cfg || !u->sc_hash[0]) { aj_free(r); snprintf(u->status, sizeof u->status, "No setup scripts to review here."); return true; }
+        static const char *const K[] = { "setup", "run", "archive", NULL };
+        for (int i = 0; K[i]; i++) if (*aj_str(cfg, K[i], "")) aa_buf_printf(&b, "%s%s:\n%s\n", b.n ? "\n" : "", K[i], aj_str(cfg, K[i], ""));
+        for (const aj *x = aj_get(cfg, "terminals") ? aj_get(cfg, "terminals")->child : NULL; x; x = x->next) aa_buf_printf(&b, "\nterminal %s:\n%s\n", aj_str(x, "name", ""), aj_str(x, "command", ""));
+        if (*aj_str(cfg, "cwd", "")) aa_buf_printf(&b, "\nruns in: %s\n", aj_str(cfg, "cwd", ""));
+        if (aj_bool(cfg, "wait_for_setup", false)) aa_buf_puts(&b, "\nthe agent waits until setup succeeds\n");
+        const aj *un = aj_get(r, "unsupported"); for (const aj *x = un ? un->child : NULL; x; x = x->next) aa_buf_printf(&b, "%snot imported: %s", x == un->child ? "\n" : ", ", x->s ? x->s : "");
+        cpy_clean(u->sc_body, sizeof u->sc_body, aa_buf_cstr(&b), true); /* the file's text: no bidi overrides or control characters can hide a command */
+        aa_buf_free(&b); aj_free(r); u->sc_open = true; return true;
+    }
     case H_ADDDIR:
         if (u->path_mode) return true;
         u->path_mode = true; cpy(u->stash, sizeof u->stash, u->input); u->input[0] = 0; u->in_len = u->caret = 0; u->input_focus = true;

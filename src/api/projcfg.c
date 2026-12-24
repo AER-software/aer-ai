@@ -204,6 +204,7 @@ static void job_reap(job_t *j) {
 static void setup_done(job_t *j) {
     aa_host *h = g_jh; aj *s = h && *j->sid ? obj_get(h, AC_COLL_SESSIONS, j->sid) : NULL;
     if (!s || strcmp(aj_str(s, "setup_job", ""), j->id)) return;
+    bool closed = aj_bool(s, "closed", false) || aj_bool(s, "archived", false);
     aj *s2 = aj_clone(s); bool wait = aj_bool(s2, "setup_wait", false);
     bool ok = j->code == 0 && !j->cancelled;
     aj_set_str(s2, "setup_state", ok ? "succeeded" : j->cancelled ? "cancelled" : "failed");
@@ -218,10 +219,24 @@ static void setup_done(job_t *j) {
     aj *ev = aj_new(AJ_OBJ); aj_set_str(ev, "k", ok ? "status" : "error");
     char t[200]; snprintf(t, sizeof t, ok ? "Project setup finished." : "Project setup %s (exit %d); the task was kept, not sent. See the job log, then retry setup or resume the queue.", j->cancelled ? "was cancelled" : "failed", j->code);
     aj_set_str(ev, "t", t); aj_set_str(ev, "job", j->id); aa_host_event(h, sid, ev);
-    if (ok && wait && *prompt) { aa_buf e = {0}; if (aa_host_start_run(h, sid, prompt, &e)) { aj *ev2 = aj_new(AJ_OBJ); aj_set_str(ev2, "k", "error"); aj_set_str(ev2, "t", aa_buf_cstr(&e)); aa_host_event(h, sid, ev2); } aa_buf_free(&e); }
+    if (ok && wait && *prompt && !closed) { aa_buf e = {0}; if (aa_host_start_run(h, sid, prompt, &e)) { aj *ev2 = aj_new(AJ_OBJ); aj_set_str(ev2, "k", "error"); aj_set_str(ev2, "t", aa_buf_cstr(&e)); aa_host_event(h, sid, ev2); } aa_buf_free(&e); }
 }
-bool cmd_auto_setup(aa_host *h, const char *sid, const char *prompt) {
+bool cmd_setup_cancel(aa_host *h, const char *sid) {
+    aj *s = obj_get(h, AC_COLL_SESSIONS, sid); job_t *j = s ? job_find(aj_str(s, "setup_job", "")) : NULL;
+    if (!j || !j->running) return false;
+    g_jh = h; j->cancelled = true; aa_proc_stop(&j->proc, 300, 300); job_reap(j); /* setup_done: cancelled, nothing sent */
+    return true;
+}
+bool cmd_auto_setup(aa_host *h, const aa_caller *c, const char *sid, const char *prompt) {
     aj *s = obj_get(h, AC_COLL_SESSIONS, sid); if (!s) return false;
+    /* the same gate as project.script: an agent below auto mode cannot make scripts run, and a plan-mode session runs none */
+    bool agent_low = c && c->session_id && *c->session_id && cmd_caller_mode_cap(h, c) < AM_AUTO;
+    if (agent_low || aa_mode_parse(aj_str(s, "mode", "ask")) <= AM_PLAN) {
+        aa_coll *ps0 = aa_host_coll(h, AC_COLL_PROJECTS); const char *rr0 = aj_str(s, "repo_root", ""); bool has = false;
+        for (size_t i = 0; i < ps0->n && *rr0; i++) if (!strcmp(aj_str(ps0->o[i].v, "path", ""), rr0) && *aj_str(aj_get(ps0->o[i].v, "config"), "setup", "")) has = true;
+        if (has) { aj *s3 = obj_copy(h, AC_COLL_SESSIONS, sid); aj_set_str(s3, "setup_state", "needs_person"); aa_host_put(h, AC_COLL_SESSIONS, sid, s3); }
+        return false;
+    }
     aa_coll *ps = aa_host_coll(h, AC_COLL_PROJECTS); const char *rr = aj_str(s, "repo_root", ""); const aj *p = NULL; char pid[48] = "";
     for (size_t i = 0; i < ps->n && *rr; i++) if (!strcmp(aj_str(ps->o[i].v, "path", ""), rr)) { p = ps->o[i].v; snprintf(pid, sizeof pid, "%s", ps->o[i].id); }
     const char *hs = aj_str(p, "config_hash", "");

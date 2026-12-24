@@ -752,7 +752,10 @@ static void run_schedule(aa_host *h, const char *id, int64_t now, bool manual) {
         } else if (reuse) {
             snprintf(sid, sizeof sid, "%s", prev);
             aj *s2 = aj_clone(ps); aj_set_bool(s2, "resume_native", aj_get(s2, "native_id") != NULL);
-            if (aj_get(s, "mode")) aj_set_str(s2, "mode", aj_str(s, "mode", "")); /* the schedule's mode now, not the one the session had last time */
+            if (aj_get(s, "mode")) { /* the schedule's mode may narrow the session, never widen it (a wider one needs a person or a new session) */
+                int sm = aa_mode_parse(aj_str(s, "mode", "")), cm = aa_mode_parse(aj_str(s2, "mode", "ask"));
+                if (sm >= 0 && (cm < 0 || sm < cm)) aj_set_str(s2, "mode", aa_mode_name((aa_mode)sm));
+            }
             clamp_mode(h, s, s2); aa_host_put(h, AC_COLL_SESSIONS, sid, s2);
             r = aa_host_start_run(h, sid, aj_str(s, "prompt", ""), &e2);
         } else {
@@ -783,6 +786,7 @@ static void run_schedule(aa_host *h, const char *id, int64_t now, bool manual) {
 CMD(c_schedule_run) {
     const char *id = sarg(a, "schedule_id");
     if (!sched_ctl(h, c, id)) FAIL(E_NOT_FOUND, "schedule not found");
+    if (c && c->session_id) { aj *s = obj_copy(h, AC_COLL_SCHEDULES, id); stamp_cap(h, c, s); aa_host_put(h, AC_COLL_SCHEDULES, id, s); } /* an agent running it lowers the cap to its own */
     run_schedule(h, id, aa_host_now(h), true); /* runs even if paused; does not unpause (F081) */
     jw_key(w, "schedule"); sched_out(h, w, id, obj_get(h, AC_COLL_SCHEDULES, id));
     return 0;

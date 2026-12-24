@@ -61,7 +61,9 @@ CMD(c_diff_view);
 int cmd_remote_safe(const char *wt, aa_buf *err); /* refuses transport settings from a checkout's own git config */ CMD(c_forge_checks); CMD(c_forge_route_failure); CMD(c_forge_pr_preview); CMD(c_forge_pr_submit); CMD(c_forge_merge); CMD(c_deliver_start); CMD(c_deliver_status); CMD(c_issues_list); CMD(c_issues_open_work); CMD(c_issues_assign); CMD(c_terminal_drop_paths); CMD(c_terminal_screen); CMD(c_terminal_select); CMD(c_terminal_links); CMD(c_terminal_paste); CMD(c_terminal_clipboard); CMD(c_notes_block_types); CMD(c_notes_undo); CMD(c_notes_move_blocks); CMD(c_notes_table); CMD(c_session_renew_lease); CMD(c_hosts_set_workers); CMD(c_workers_place); CMD(c_workers_status); CMD(c_workers_stop); CMD(c_workers_replace); CMD(c_hosts_install_helper); CMD(c_hosts_helper_rollback); CMD(c_hosts_helper_uninstall); CMD(c_hosts_map_path); CMD(c_session_migrate); CMD(c_session_migrate_status); CMD(c_session_migrate_back); CMD(c_layout_get); CMD(c_layout_edit); CMD(c_canvas_view); CMD(c_canvas_tile); CMD(c_session_share); CMD(c_session_unshare); CMD(c_session_transfer_owner); CMD(c_session_members);
 const char *cmd_secretish(const char *s);
 /* F052: a new managed worktree runs its project's trusted setup script; true when the first prompt must wait for it */
-bool cmd_auto_setup(aa_host *h, const char *sid, const char *prompt);
+bool cmd_auto_setup(aa_host *h, const aa_caller *c, const char *sid, const char *prompt);
+/* F052: stop a session's pending setup; the held prompt is kept (paused queue), never sent. True if one was running */
+bool cmd_setup_cancel(aa_host *h, const char *sid);
 /* F087: start a bot's session (instructions, memory, connectors); extra: more session.open options (mode cap, denied tools) or NULL */
 int cmd_bot_start(aa_host *h, const aa_caller *c, const char *bid, const char *prompt, const aj *extra, char sid[48], aa_buf *gone, aa_buf *kept, aa_buf *err);
 aj *cmd_md_to_blocks(aa_host *h, const char *md); /* cmd_more.c: Markdown to note blocks */

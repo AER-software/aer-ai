@@ -1349,6 +1349,10 @@ char q2[600];
             snprintf(sq2, sizeof sq2, "{\"schedule_id\":\"%s\"}", RI); rs = call(&CLI, "schedule.run", sq2); CHECK(ok(rs) && !strcmp(aj_str(aj_get(rs, "schedule"), "session", ""), R1)); aj_free(rs); /* the same session, reused */
             aa_coll *cs3 = aa_host_coll(H, AC_COLL_SESSIONS); const aj *m1 = NULL; for (size_t i = 0; i < cs3->n; i++) if (!strcmp(cs3->o[i].id, R1)) m1 = cs3->o[i].v;
             CHECK(m1 && !strcmp(aj_str(m1, "mode", ""), "plan")); CHECK(pump_until(R1, "succeeded"));
+            snprintf(sq2, sizeof sq2, "{\"schedule_id\":\"%s\",\"mode\":\"full\"}", RI); rs = call(&CLI, "schedule.update", sq2); CHECK(ok(rs)); aj_free(rs);
+            snprintf(sq2, sizeof sq2, "{\"schedule_id\":\"%s\"}", RI); rs = call(&CLI, "schedule.run", sq2); CHECK(ok(rs)); aj_free(rs);
+            cs3 = aa_host_coll(H, AC_COLL_SESSIONS); m1 = NULL; for (size_t i = 0; i < cs3->n; i++) if (!strcmp(cs3->o[i].id, R1)) m1 = cs3->o[i].v;
+            CHECK(m1 && !strcmp(aj_str(m1, "mode", ""), "plan")); CHECK(pump_until(R1, "succeeded")); /* reuse never widens the session */
             rs = call(&CLI, "schedule.delete", sq2); aj_free(rs);
         }
             { /* the schedule's mode holds even when the default mode is wider (fail closed) */
@@ -2874,6 +2878,25 @@ char q2[600];
           cs = aa_host_coll(H, AC_COLL_SESSIONS); SX(u2);
           CHECK(x && !strcmp(aj_str(x, "setup_state", ""), "failed") && aj_bool(x, "queue_paused", false) && aj_get(x, "queue") && aj_get(x, "queue")->len == 1);
           CHECK(transcript_has(u2, "Project setup failed (exit 3)") && !transcript_has(u2, "You asked: must not run"));
+          /* gates: an agent below auto mode, or a plan-mode session, does not make setup run; Stop cancels a pending setup and sends nothing */
+          snprintf(cw, sizeof cw, "printf '%%s\\n' 'setup = \"sleep 5\"' 'wait_for_setup = true' > '%s/.paradev/config.toml'", pw); CHECK(system(cw) == 0);
+          snprintf(qq, sizeof qq, "{\"project_id\":\"%s\",\"dry_run\":false}", wid); r = call(&CLI, "project.import", qq); CHECK(ok(r)); snprintf(wh, sizeof wh, "%s", aj_str(r, "config_hash", "")); aj_free(r);
+          snprintf(qq, sizeof qq, "{\"project_id\":\"%s\",\"config_hash\":\"%s\"}", wid, wh); r = call(&CLI, "project.trust", qq); CHECK(ok(r)); aj_free(r);
+          { aa_caller ag = { "agent", "agent", u1, "local-user", "" }; /* u1 runs in ask mode */
+            snprintf(qq, sizeof qq, "{\"cwd\":\"%s\",\"agent\":\"fixture\",\"fixture_scenario\":\"echo\",\"worktree\":true,\"prompt\":\"agent child\"}", pw);
+            r = call(&ag, "session.open", qq); CHECK(ok(r)); char u3[48]; snprintf(u3, sizeof u3, "%s", aj_str(aj_get(r, "session"), "id", "")); aj_free(r);
+            cs = aa_host_coll(H, AC_COLL_SESSIONS); SX(u3); CHECK(x && !aj_get(x, "setup_job") && !strcmp(aj_str(x, "setup_state", ""), "needs_person")); }
+          snprintf(qq, sizeof qq, "{\"cwd\":\"%s\",\"agent\":\"fixture\",\"fixture_scenario\":\"echo\",\"worktree\":true,\"mode\":\"plan\",\"prompt\":\"plan only\"}", pw);
+          r = call(&CLI, "session.open", qq); CHECK(ok(r)); { char u4[48]; snprintf(u4, sizeof u4, "%s", aj_str(aj_get(r, "session"), "id", "")); aj_free(r);
+            cs = aa_host_coll(H, AC_COLL_SESSIONS); SX(u4); CHECK(x && !aj_get(x, "setup_job") && !strcmp(aj_str(x, "setup_state", ""), "needs_person")); }
+          snprintf(qq, sizeof qq, "{\"cwd\":\"%s\",\"agent\":\"fixture\",\"fixture_scenario\":\"echo\",\"worktree\":true,\"prompt\":\"stopped before setup\"}", pw);
+          r = call(&CLI, "session.open", qq); CHECK(ok(r)); char u5[48]; snprintf(u5, sizeof u5, "%s", aj_str(aj_get(r, "session"), "id", "")); aj_free(r);
+          cs = aa_host_coll(H, AC_COLL_SESSIONS); SX(u5); CHECK(x && aj_bool(x, "setup_wait", false));
+          snprintf(qq, sizeof qq, "{\"session_id\":\"%s\"}", u5); r = call(&CLI, "session.stop", qq); CHECK(ok(r) && aj_bool(r, "setup_cancelled", false)); aj_free(r);
+          for (int k = 0; k < 20; k++) aa_host_step(H, 20);
+          cs = aa_host_coll(H, AC_COLL_SESSIONS); SX(u5);
+          CHECK(x && !strcmp(aj_str(x, "setup_state", ""), "cancelled") && !aj_bool(x, "setup_wait", false) && aj_bool(x, "queue_paused", false) && aj_get(x, "queue") && aj_get(x, "queue")->len == 1);
+          CHECK(!transcript_has(u5, "You asked: stopped before setup"));
 #undef SX
         }
         { /* .paradev/config.toml: the same keys as config.json; anything outside the TOML subset is refused with its line */
