@@ -914,7 +914,7 @@ static void changes_panel(aa_ui *u, aa_canvas *cv, double x, double y, double w,
                 tx_fit(cv, x + 20, yy + cv->ascent, w - 40 - hw, hd2, AA_FONT_MONO, u->th.accent);
                 hit_ref(u, x + 20, yy, w - 40 - hw, cv->line, H_HCOLLAPSE, k, u->hk[k].id, 0);
                 yy += cv->line;
-                if (col) { yy += u->hk_staged ? 8 : (u->touch ? 44 : 28) + 14; continue; } /* room for the hunk's buttons */
+                if (col) { double rb = u->touch ? 44 : 28, need = (u->hk_staged ? rb : 2 * rb + 6) + 12 - cv->line; yy += need > 8 ? need : 8; continue; } /* room for the hunk's buttons */
             }
             const char *body = strchr(u->hk[k].text, '\n'); body = body ? body + 1 : "";
             if (u->dsplit && w >= 640) { yy = split_hunk(u, cv, x + 20, yy, w - 40 - hw, y + h, body) + 8; continue; }
