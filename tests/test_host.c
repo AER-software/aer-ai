@@ -665,6 +665,13 @@ int main(void) {
             te = aa_mono_ms() + 2600; while (aa_mono_ms() < te) aa_host_step(H, 20);
             CHECK(transcript_has(I2, "unfinished line") && !aj_bool(obj_get_s(H, I2), "read_only", true) && transcript_has(I2, "No longer in use"));
             CHECK(!*aj_str(obj_get_s(H, I2), "follow_path", ""));
+            { /* discovery turned off while following: it stops reading but stays read-only */
+                aj *sx = aj_clone(obj_get_s(H, I2)); aj_set_bool(sx, "read_only", true); aj_set_str(sx, "follow_path", f2); aj_set_num(sx, "follow_off", 0); aa_host_put(H, AC_COLL_SESSIONS, I2, sx);
+                r = call(&CLI, "settings.set", "{\"layer\":\"user\",\"key\":\"discovery.external\",\"value\":\"false\"}"); aj_free(r);
+                te = aa_mono_ms() + 2600; while (aa_mono_ms() < te) aa_host_step(H, 20);
+                CHECK(aj_bool(obj_get_s(H, I2), "read_only", false) && !*aj_str(obj_get_s(H, I2), "follow_path", "") && transcript_has(I2, "stays read-only"));
+                r = call(&CLI, "settings.set", "{\"layer\":\"user\",\"key\":\"discovery.external\",\"value\":\"true\"}"); aj_free(r);
+            }
             snprintf(qq, sizeof qq, "{\"session_id\":\"%s\",\"follow_path\":\"/etc/hosts\"}", I2); r = call(&CLI, "session.update", qq); CHECK_STR(errcode(r), "invalid_argument"); aj_free(r); /* never set by a caller */
         }
         r = call(&CLI, "settings.revert", "{\"layer\":\"user\",\"key\":\"discovery.external\"}"); aj_free(r);
@@ -1925,6 +1932,35 @@ char q2[600];
         r = call(&CLI, "devices.select", q9); CHECK(ok(r)); aj_free(r); /* the released simulator is free for another session */
         CHECK(transcript_has(D1, "8886D1A3-76A3-4287-831C-0FEE26630DF6 revoked"));
         unsetenv("AER_AI_SIMCTL");
+        { /* Android by serial through adb: same grant, taps and typing only while the app under test is in front, shell-quoted */
+            char ad[700], lg2[700], fr[700]; snprintf(ad, sizeof ad, "%s/adb", root); snprintf(lg2, sizeof lg2, "%s/adb.log", root); snprintf(fr, sizeof fr, "%s/front", root);
+            FILE *af = fopen(ad, "w");
+            fprintf(af, "#!/bin/sh\nfor x in \"$@\"; do printf '[%%s]' \"$x\" >> '%s'; done; echo >> '%s'\n"
+                        "case \"$*\" in\n\"devices\") printf 'List of devices attached\\nemulator-5554\\tdevice\\n' ;;\n"
+                        "*dumpsys*) echo \"  topResumedActivity=ActivityRecord{1 u0 $(cat '%s')/.Main t9}\" ;;\n"
+                        "*pull*) printf PNG > \"$5\" ;;\n*) ;;\nesac\n", lg2, lg2, fr);
+            fclose(af); chmod(ad, 0755); setenv("AER_AI_ADB", ad, 1);
+            FILE *ff = fopen(fr, "w"); if (ff) { fputs("com.example.app", ff); fclose(ff); }
+            r = call(&CLI, "devices.list", "{}"); { const aj *dv = aj_get(aj_get(r, "android"), "devices"); CHECK(dv && dv->len == 1 && !strcmp(aj_str(aj_at(dv, 0), "udid", ""), "emulator-5554")); } aj_free(r);
+            snprintf(q9, sizeof q9, "{\"session_id\":\"%s\",\"udid\":\"emulator-5554\",\"app\":\"com.example.app\"}", D1);
+            r = call(&CLI, "devices.select", q9); CHECK(ok(r)); aj_free(r);
+            snprintf(q9, sizeof q9, "{\"session_id\":\"%s\",\"udid\":\"emulator-9999\",\"app\":\"com.example.app\"}", D2);
+            r = call(&CLI, "devices.select", q9); CHECK_STR(errcode(r), "not_found"); aj_free(r); /* not attached */
+            unlink(lg2);
+            r = call(&ag, "devices.act", "{\"action\":\"launch\"}"); CHECK(ok(r)); aj_free(r);
+            r = call(&ag, "devices.act", "{\"action\":\"open_url\",\"url\":\"https://x.test/a?b=1&c=';rm -rf /'\"}"); CHECK(ok(r)); aj_free(r);
+            r = call(&ag, "devices.act", "{\"action\":\"tap\",\"x\":120,\"y\":300}"); CHECK(ok(r)); aj_free(r);
+            r = call(&ag, "devices.act", "{\"action\":\"type\",\"text\":\"hi there; ls\"}"); CHECK(ok(r)); aj_free(r);
+            r = call(&ag, "devices.act", "{\"action\":\"screenshot\"}"); CHECK(ok(r)); { struct stat sst; CHECK(stat(aj_str(r, "path", ""), &sst) == 0); } aj_free(r);
+            { char lg[3000] = ""; FILE *lf = fopen(lg2, "r"); if (lf) { size_t nn = fread(lg, 1, sizeof lg - 1, lf); lg[nn] = 0; fclose(lf); }
+              CHECK(strstr(lg, "[-s][emulator-5554][shell][monkey -p 'com.example.app' -c android.intent.category.LAUNCHER 1]") != NULL);
+              CHECK(strstr(lg, "[am start -a android.intent.action.VIEW -d 'https://x.test/a?b=1&c='\\'';rm -rf /'\\''']") != NULL); /* one quoted word on the device */
+              CHECK(strstr(lg, "[input tap 120 300]") && strstr(lg, "[input text 'hi%sthere;%sls']")); }
+            ff = fopen(fr, "w"); if (ff) { fputs("com.other.mail", ff); fclose(ff); }
+            r = call(&ag, "devices.act", "{\"action\":\"tap\",\"x\":1,\"y\":1}"); CHECK_STR(errcode(r), "conflict"); aj_free(r); /* another app in front */
+            r = call(&ag, "devices.act", "{\"action\":\"type\",\"text\":\"caf\\u00e9\"}"); CHECK(!ok(r)); aj_free(r);
+            unsetenv("AER_AI_ADB");
+        }
     }
     { /* F084 Teams, Notion, Gmail and Calendar with chosen scopes: unrelated items are dropped unstored; posting needs a route grant */
         char q4[1600]; aj *r; aa_caller agx = { "agent", "x", "s-none", "local-user", "" };

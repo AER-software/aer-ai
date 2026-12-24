@@ -211,17 +211,17 @@ void cmd_discover_tick(aa_host *h, int64_t now) {
     for (int i = 0; i < n; i++) {
         const aj *s0 = obj_get(h, AC_COLL_SESSIONS, ids[i]); if (!s0) continue;
         char path[PATH_MAX], agent[8]; snprintf(path, sizeof path, "%s", aj_str(s0, "follow_path", "")); snprintf(agent, sizeof agent, "%s", aj_str(s0, "imported_from", ""));
-        long long off = AJ_INT(long long, s0, "follow_off", 0), end = off; int msgs = 0; size_t bytes = 0; bool cut = false;
+        long long off = AJ_INT(long long, s0, "follow_off", 0), end = off; int msgs = 0; size_t bytes = 0; bool cut = false; /* msgs/bytes per pass: only the 1 MB pass limit cuts */
         struct stat st; bool ok = enabled(h) && (!strcmp(agent, "claude") || !strcmp(agent, "codex")) && !lstat(path, &st) && S_ISREG(st.st_mode);
         if (ok && (long long)st.st_size > off) read_lines(h, ids[i], agent, path, off, &end, &msgs, &bytes, &cut, 1u << 20);
-        int64_t mt = ok ? (int64_t)st.st_mtime * 1000 : 0;
-        bool quiet = !ok || (int64_t)time(NULL) * 1000 - mt > BUSY_MS;
+        bool idle = ok && !cut && (int64_t)time(NULL) * 1000 - (int64_t)st.st_mtime * 1000 > BUSY_MS; /* unlock only on a fresh, successful look */
         aj *s = obj_copy(h, AC_COLL_SESSIONS, ids[i]);
-        aj_set_num(s, "follow_off", (double)end);
-        if (quiet || cut) {
-            aj_del(s, "follow_path"); aj_del(s, "follow_off"); aj_set_bool(s, "read_only", false);
+        aj_set_num(s, "follow_off", (double)end); /* a large burst continues from here next pass */
+        if (idle || !ok) {
+            aj_del(s, "follow_path"); aj_del(s, "follow_off");
+            if (idle) aj_set_bool(s, "read_only", false); /* otherwise it stays read-only: an explicit import re-checks */
             aj *ev = aj_new(AJ_OBJ); aj_set_str(ev, "k", "status");
-            aj_set_str(ev, "t", cut ? "Stopped following: too much new text at once; import again for the rest" : !ok ? "Stopped following: the other app's session file is gone or discovery was turned off" : "No longer in use in the other app: you can continue here");
+            aj_set_str(ev, "t", idle ? "No longer in use in the other app: you can continue here" : "Stopped following (the other app's session file is unreadable or discovery is off); it stays read-only until you import it again while it is idle");
             aa_host_event(h, ids[i], ev);
         }
         aa_host_put(h, AC_COLL_SESSIONS, ids[i], s);
