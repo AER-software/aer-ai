@@ -215,6 +215,6 @@ MCP clients; event sources (HMAC-signed webhooks); scheduled and routed runs.
 
 ## Quoting and editing earlier messages (F027)
 - Quote copies an agent's reply into the composer. The text is cleaned first (no bidi overrides or control characters, cut on a code-point boundary), as it is on screen.
-- A quoted line ("> ...") tags nobody: both the app's mention check and the host's `session.ask` parser skip such lines, so a reply that says "@other-agent do X" cannot be relayed to another agent by quoting it (tested in test_host).
+- A quoted line ("> ...") tags nobody: both the app's mention check and the host's `session.ask` parser skip such lines, so a reply that says "@other-agent do X" cannot be relayed to another agent by quoting it (tested in test_host). A quote pasted after typed text starts its own line, so "> " covers it there too (tested in test_ui).
 - The transcript's click targets (message, Edit, Fork, Quote) are clipped to the transcript area, and the buttons are drawn only when fully inside it, so a long message scrolled off the top cannot lay a target over the header, approval or composer controls.
 - Edit and Fork create a new session (session.edit / session.fork); the original transcript and files are not changed.

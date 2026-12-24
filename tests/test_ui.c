@@ -610,6 +610,35 @@ int main(void) {
             if (rr) { aa_ui_pointer(u, AA_PTR_MOVE, rr->x + 3, rr->y - 4); draw(u, 1100, 720); CHECK(click_exact(u, "Quote")); draw(u, 1100, 720); CHECK(find("> You asked: go") != NULL); }
         }
     }
+    { /* F027 quoting: after typed text the quote starts its own line, so an "@agent" in the reply tags nobody; a long reply is cut on a whole character */
+        static char big[4096]; size_t bo = 0; bo += (size_t)snprintf(big + bo, sizeof big - bo, "@fixture:a  "); /* the quote's 25-byte prefix leaves an odd number of bytes for the "é"s */
+        for (int k = 0; k < 1100; k++) { big[bo++] = (char)0xC3; big[bo++] = (char)0xA9; } big[bo] = 0; /* "é" x1100: the quote is cut inside one */
+        char *o = NULL; static char a[8192]; char sq[48];
+        snprintf(a, sizeof a, "{\"agent\":\"fixture\",\"cwd\":\"%s\",\"title\":\"Quote checks\",\"prompt\":\"%s\",\"mode\":\"ask\",\"fixture_scenario\":\"echo\"}", proj, big);
+        CHECK(aer_ai_call(cl, "session.open", a, 10, &o) == AER_AI_OK);
+        const char *pi = o ? strstr(o, "\"id\":\"") : NULL; snprintf(sq, sizeof sq, "%.*s", pi ? (int)strcspn(pi + 6, "\"") : 0, pi ? pi + 6 : ""); aer_ai_free(o); o = NULL;
+        CHECK(wait_state(sq, "succeeded"));
+        char lk4[96]; snprintf(lk4, sizeof lk4, "aerai://session/%s", sq); CHECK(aa_ui_open_link(u, lk4)); aa_ui_refresh(u); draw(u, 1100, 720);
+        aa_ui_text(u, "hi "); const rec *rr = find("You asked: @fixture:a"); CHECK(rr != NULL);
+        if (rr) {
+            aa_ui_pointer(u, AA_PTR_MOVE, rr->x + 3, rr->y - 4); draw(u, 1100, 720); CHECK(click_exact(u, "Quote")); draw(u, 1100, 720);
+            aa_ui_key(u, AA_KEY_ENTER, 0); CHECK(wait_state(sq, "succeeded"));
+            char q2[160]; snprintf(q2, sizeof q2, "{\"session_id\":\"%s\"}", sq);
+            CHECK(aer_ai_call(cl, "session.list", "{}", 10, &o) == AER_AI_OK);
+            char par[80]; snprintf(par, sizeof par, "\"parent\":\"%s\"", sq); CHECK(o && !strstr(o, par)); aer_ai_free(o); o = NULL; /* nobody was tagged */
+            CHECK(aer_ai_call(cl, "session.read", q2, 10, &o) == AER_AI_OK);
+            const char *hq = o ? strstr(o, "hi \\n> You asked: @fixture:a ") : NULL; CHECK(hq != NULL); /* sent as typed text, then the quote on its own line */
+            bool valid = true; /* every multi-byte sequence in the reply is whole */
+            for (const unsigned char *b = (const unsigned char *)o; b && *b; ) {
+                int L = *b < 0x80 ? 1 : (*b & 0xE0) == 0xC0 ? 2 : (*b & 0xF0) == 0xE0 ? 3 : (*b & 0xF8) == 0xF0 ? 4 : 0;
+                if (!L) { valid = false; break; }
+                for (int k = 1; k < L; k++) if ((b[k] & 0xC0) != 0x80) { valid = false; break; }
+                if (!valid) break;
+                b += L;
+            }
+            CHECK(valid && !strstr(o, "\xEF\xBF\xBD") && !strstr(o, "\\ufffd") && !strstr(o, "\\uFFFD")); aer_ai_free(o); o = NULL; /* no half character either (the escaper would make it U+FFFD) */
+        }
+    }
     { /* F011 the client draws the host's layout: two panes side by side, the focused one is the workspace, clicking the other focuses it */
         char sa[48], sb[48], q[300]; char *o = NULL;
         open_sess(proj, "Left pane", "echo", "", sa); open_sess(proj, "Right pane", "echo", "", sb);

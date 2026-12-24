@@ -2053,9 +2053,15 @@ static bool activate(aa_ui *u, const hit_t *t) {
         static char txt[4200]; cpy_clean(txt, sizeof txt, aj_str(e, "t", ""), true); /* agent text is untrusted: no bidi overrides or control characters into the composer */
         if (t->kind == H_TQUOTE) { /* the reply as a quote at the caret: "> " before each line */
             char q[2048]; size_t o = 0;
-            for (const char *p = txt; *p && o + 8 < sizeof q; p++) { if (p == txt || p[-1] == '\n') { q[o++] = '>'; q[o++] = ' '; } q[o++] = *p; }
-            while (o > 0 && ((unsigned char)q[o - 1] & 0xC0) == 0x80) o--; if (o > 0 && (unsigned char)q[o - 1] >= 0xC0) o--; /* cut on a code-point boundary */
+            const char *p = txt;
+            for (; *p && o + 8 < sizeof q; p++) { if (p == txt || p[-1] == '\n') { q[o++] = '>'; q[o++] = ' '; } q[o++] = *p; }
+            if (((unsigned char)*p & 0xC0) == 0x80) { /* stopped inside a character: drop its first bytes too */
+                while (o > 0 && ((unsigned char)q[o - 1] & 0xC0) == 0x80) o--;
+                if (o > 0) o--;
+            }
             if (o + 3 < sizeof q) { q[o++] = '\n'; q[o++] = '\n'; } q[o] = 0;
+            bool nl = u->caret > 0 && u->input[u->caret - 1] != '\n'; /* a quote always starts a line, so its "> " covers every line of it */
+            if (nl && o + 1 < sizeof q) { memmove(q + 1, q, o + 1); q[0] = '\n'; }
             size_t n = strlen(q); if (u->in_len + n < sizeof u->input) { memmove(u->input + u->caret + n, u->input + u->caret, u->in_len - u->caret + 1); memcpy(u->input + u->caret, q, n); u->caret += n; u->in_len += n; }
             u->input_focus = true; return true;
         }
