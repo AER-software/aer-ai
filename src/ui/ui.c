@@ -77,7 +77,7 @@ struct aa_ui {
     /* F012 canvas: world top-left, zoom, and the tiles the host sent for this viewport */
     double cvx, cvy, cvz; bool cv_fit; int ntl, cv_total; struct { char id[48], title[128], state[24], preview[164]; double x, y; bool match; } tl[256];
     /* F011 the workspace layout "main" (aer-terminal's layout engine on the host): rects in thousandths of the area */
-    int npn, lfocus; struct { int id, x, y, w, h, nit, act; char kind[16], ref[200], ik[6][16], ir[6][200]; } pn[16]; /* ik/ir: the stack's items (tabs) */
+    int npn, lfocus; struct { int id, x, y, w, h, nit, act; char kind[16], ref[200], ik[6][16], ir[6][200], body[1600]; } pn[16]; /* body: what a non-chat pane shows */ /* ik/ir: the stack's items (tabs) */
     long long redo_seq; int redo_kind; char redo_sid[48]; /* F027 composer sends an edit (1) or a fork (2) of the message at redo_seq */
     bool pdrag; double pa_x, pa_y, pa_w, pa_h;
     int ttab, tdrop; bool ttab_moved; /* F011: a tab held (pane*8+item), the pane it would land in */ /* F011 a divider held between panes; where the panes area was drawn */
@@ -198,6 +198,30 @@ static void term_panel(aa_ui *u, aa_canvas *cv, double x, double y, double w, do
 static void hunks_load(aa_ui *u);
 static void canvas_fetch(aa_ui *u);
 /* F011 the host's layout (thousandths of the panes area); the focused pane's session becomes the selection when focus moved */
+static bool cpy_clean(char *d, size_t n, const char *s, bool keep_nl);
+/* F011: a terminal, note, diff, file list or preview in a pane shows its content, read from the host when the layout arrives */
+static void pane_body(aa_ui *u, int i) {
+    char *b = u->pn[i].body, a[400]; const char *k = u->pn[i].kind; aa_buf r0 = {0}; aj *r = NULL; b[0] = 0;
+    jesc(&r0, u->pn[i].ref);
+    if (!strcmp(k, "terminal")) { snprintf(a, sizeof a, "{\"session_id\":%s,\"cols\":100,\"rows\":24}", aa_buf_cstr(&r0)); r = call(u, "terminal.screen", a, false); }
+    else if (!strcmp(k, "note")) { snprintf(a, sizeof a, "{\"note_id\":%s}", aa_buf_cstr(&r0)); r = call(u, "notes.read", a, false); }
+    else if (!strcmp(k, "diff")) { snprintf(a, sizeof a, "{\"session_id\":%s,\"stat\":true}", aa_buf_cstr(&r0)); r = call(u, "session.diff", a, false); }
+    else if (!strcmp(k, "files")) { snprintf(a, sizeof a, "{\"session_id\":%s}", aa_buf_cstr(&r0)); r = call(u, "files.list", a, false); }
+    aa_buf_free(&r0);
+    aa_buf t = {0};
+    if (r && aj_bool(r, "ok", false)) {
+        if (!strcmp(k, "terminal")) { /* the screen without its blank tail */
+            const aj *ln = aj_get(r, "lines"); size_t last = 0, n = 0;
+            for (const aj *x = ln ? ln->child : NULL; x; x = x->next) { n++; if (x->s && x->s[strspn(x->s, " ")]) last = n; }
+            n = 0; for (const aj *x = ln ? ln->child : NULL; x && n < last; x = x->next, n++) { aa_buf_puts(&t, x->s ? x->s : ""); aa_buf_putc(&t, '\n'); }
+        } else if (!strcmp(k, "note")) { const aj *nt = aj_get(r, "note"); aa_buf_printf(&t, "%s\n\n%s", aj_str(nt, "title", ""), aj_str(nt, "markdown", "")); }
+        else if (!strcmp(k, "diff")) aa_buf_puts(&t, *aj_str(r, "stat", "") ? aj_str(r, "stat", "") : "No changes.");
+        else for (const aj *x = aj_get(r, "entries") ? aj_get(r, "entries")->child : NULL; x; x = x->next) aa_buf_printf(&t, "%s%s\n", aj_str(x, "name", ""), !strcmp(aj_str(x, "type", ""), "dir") ? "/" : "");
+    } else if (!strcmp(k, "preview") || !strcmp(k, "browser")) aa_buf_printf(&t, "Opens %s in the preview window.", u->pn[i].ref);
+    else aa_buf_puts(&t, r ? aj_str(aj_get(r, "error"), "message", "Not available.") : "Not available.");
+    cpy_clean(b, sizeof u->pn[0].body, aa_buf_cstr(&t), true); /* host and agent text: no bidi overrides or control characters on screen */
+    aa_buf_free(&t); aj_free(r);
+}
 static void layout_take(aa_ui *u, aj *lv) {
     if (!lv) { u->npn = 0; return; }
     int prevf = u->lfocus; u->npn = 0; u->lfocus = (int)aj_num(lv, "focus", -1);
@@ -210,6 +234,7 @@ static void layout_take(aa_ui *u, aj *lv) {
         for (const aj *t = its ? its->child : NULL; t && u->pn[u->npn].nit < 6; t = t->next, u->pn[u->npn].nit++) {
             cpy(u->pn[u->npn].ik[u->pn[u->npn].nit], sizeof u->pn[0].ik[0], aj_str(t, "kind", "")); cpy(u->pn[u->npn].ir[u->pn[u->npn].nit], sizeof u->pn[0].ir[0], aj_str(t, "ref", ""));
         }
+        if (strcmp(u->pn[u->npn].kind, "chat")) pane_body(u, u->npn); /* shortcut: refetched on every layout read, fine for 16 panes; push updates if it shows in profiles */
         if (u->lfocus == u->pn[u->npn].id && u->lfocus != prevf && !strcmp(u->pn[u->npn].kind, "chat") && *u->pn[u->npn].ref) cpy(u->sel, sizeof u->sel, u->pn[u->npn].ref);
         u->npn++;
     }
@@ -1531,6 +1556,16 @@ static void do_pair(aa_ui *u) {
 }
 
 static void canvas_view(aa_ui *u, aa_canvas *cv, double x, double y, double w, double h);
+static void pane_content(aa_ui *u, aa_canvas *cv, int i, double px, double py, double pw, double ph) {
+    static const char *const K[][2] = { { "terminal", "Terminal" }, { "note", "Note" }, { "diff", "Changes" }, { "files", "Files" }, { "preview", "Preview" }, { "browser", "Browser" } };
+    const char *lab = u->pn[i].kind; for (size_t k = 0; k < sizeof K / sizeof K[0]; k++) if (!strcmp(K[k][0], lab)) lab = K[k][1];
+    double tw = tx(cv, px + 16, py + 16 + cv->ascent, lab, AA_FONT_BOLD, u->th.text);
+    const char *sub = u->pn[i].ref; for (int k = 0; k < u->nss; k++) if (!strcmp(u->ss[k].id, sub) && u->ss[k].title[0]) sub = u->ss[k].title; /* a session's title, not its id */
+    if (strcmp(u->pn[i].kind, "note")) tx_fit(cv, px + 24 + tw, py + 16 + cv->ascent, pw - 40 - tw, sub, AA_FONT_UI, u->th.muted); /* a note's title leads its text */
+    int font = !strcmp(u->pn[i].kind, "note") || !strcmp(u->pn[i].kind, "preview") || !strcmp(u->pn[i].kind, "browser") ? AA_FONT_UI : AA_FONT_MONO;
+    wrap(cv, px + 16, py + 24 + cv->line, pw - 32, u->pn[i].body, strlen(u->pn[i].body), font, u->th.text, true);
+    (void)ph; /* the caller clips to the pane */
+}
 /* F011: every pane at the rectangle the host's layout gave; the focused one is the full workspace, the others a summary to click into */
 static void panes_draw(aa_ui *u, aa_canvas *cv, double x, double y, double w, double h) {
     cv->fill(cv->ctx, x, y, w, h, 0, u->th.bg); u->pa_x = x; u->pa_y = y; u->pa_w = w; u->pa_h = h;
@@ -1555,14 +1590,14 @@ static void panes_draw(aa_ui *u, aa_canvas *cv, double x, double y, double w, do
         if (foc) {
             cv->clip(cv->ctx, px, py, pw, ph);
             if (!strcmp(u->pn[i].kind, "chat")) workspace_main(u, cv, px, py, pw, ph);
-            else { tx(cv, px + 16, py + 16 + cv->ascent, u->pn[i].kind, AA_FONT_BOLD, u->th.text); tx_fit(cv, px + 16, py + 16 + cv->line + cv->ascent, pw - 32, u->pn[i].ref, AA_FONT_UI, u->th.muted); }
+            else pane_content(u, cv, i, px, py, pw, ph);
             cv->unclip(cv->ctx);
         } else {
             cv->fill(cv->ctx, px, py, pw, ph, 0, hovered(u, H_PANE, i) ? u->th.raised : u->th.surface);
-            const sess_t *ps = NULL; for (int k = 0; k < u->nss; k++) if (!strcmp(u->ss[k].id, u->pn[i].ref)) ps = &u->ss[k];
+            const sess_t *ps = NULL; for (int k = 0; k < u->nss && !strcmp(u->pn[i].kind, "chat"); k++) if (!strcmp(u->ss[k].id, u->pn[i].ref)) ps = &u->ss[k]; /* a files or diff pane names a session too */
             cv->clip(cv->ctx, px, py, pw, ph);
             if (ps) { glyph(u, cv, px + 20, py + 16 + cv->line / 2, ps->state); tx_fit(cv, px + 34, py + 16 + cv->ascent, pw - 48, ps->title[0] ? ps->title : ps->id, AA_FONT_UI, u->th.text); tx_fit(cv, px + 34, py + 16 + cv->line + cv->ascent, pw - 48, state_label(ps->state), AA_FONT_UI, u->th.muted); }
-            else { char lab[240]; snprintf(lab, sizeof lab, "%s · %s", u->pn[i].kind, u->pn[i].ref); tx_fit(cv, px + 16, py + 16 + cv->ascent, pw - 32, lab, AA_FONT_UI, u->th.muted); }
+            else pane_content(u, cv, i, px, py, pw, ph);
             cv->unclip(cv->ctx);
             hit(u, px, py, pw, ph, H_PANE, i);
         }

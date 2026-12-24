@@ -701,6 +701,24 @@ int main(void) {
             CHECK(aer_ai_call(cl, "layout.edit", "{\"name\":\"main\",\"op\":\"tile\",\"pane\":1}", 10, &o) == AER_AI_OK); aer_ai_free(o); o = NULL;
             aa_ui_refresh(u); draw(u, 1100, 720);
         }
+        { /* panes that are not chats show their content: a note's text, a folder's files, a turn's changes */
+            CHECK(aer_ai_call(cl, "notes.create", "{\"title\":\"Plan\",\"markdown\":\"Ship the pane bodies\"}", 10, &o) == AER_AI_OK);
+            const char *ni = o ? strstr(o, "\"id\":\"") : NULL; char nid[48]; snprintf(nid, sizeof nid, "%.*s", ni ? (int)strcspn(ni + 6, "\"") : 0, ni ? ni + 6 : ""); aer_ai_free(o); o = NULL;
+            snprintf(q, sizeof q, "{\"name\":\"main\",\"op\":\"open\",\"kind\":\"note\",\"ref\":\"%s\",\"split\":\"right\"}", nid); CHECK(aer_ai_call(cl, "layout.edit", q, 10, &o) == AER_AI_OK); aer_ai_free(o); o = NULL;
+            snprintf(q, sizeof q, "{\"name\":\"main\",\"op\":\"open\",\"kind\":\"files\",\"ref\":\"%s\",\"split\":\"down\"}", sa); CHECK(aer_ai_call(cl, "layout.edit", q, 10, &o) == AER_AI_OK); aer_ai_free(o); o = NULL;
+            snprintf(q, sizeof q, "{\"name\":\"main\",\"op\":\"open\",\"kind\":\"diff\",\"ref\":\"%s\",\"split\":\"down\"}", sa); CHECK(aer_ai_call(cl, "layout.edit", q, 10, &o) == AER_AI_OK); aer_ai_free(o); o = NULL;
+            CHECK(aer_ai_call(cl, "files.list", "{\"session_id\":\"x\"}", 10, &o) != AER_AI_OK); aer_ai_free(o); o = NULL;
+            snprintf(q, sizeof q, "{\"session_id\":\"%s\"}", sa); CHECK(aer_ai_call(cl, "files.list", q, 10, &o) == AER_AI_OK);
+            const char *en = o ? strstr(o, "\"name\":\"") : NULL; char fname[64]; snprintf(fname, sizeof fname, "%.*s", en ? (int)strcspn(en + 8, "\"") : 0, en ? en + 8 : ""); aer_ai_free(o); o = NULL;
+            aa_ui_refresh(u); draw(u, 1100, 720);
+            CHECK(exact("Note") && find("Ship the pane bodies") && exact("Files") && exact("Changes")); /* labelled panes with their content */
+            CHECK(fname[0] && find(fname) != NULL); /* the folder's first entry */
+            CHECK(!find("note · ")); /* no bare "kind · ref" placeholders */
+            CHECK(aer_ai_call(cl, "layout.edit", "{\"name\":\"main\",\"op\":\"undo\"}", 10, &o) == AER_AI_OK); aer_ai_free(o); o = NULL;
+            CHECK(aer_ai_call(cl, "layout.edit", "{\"name\":\"main\",\"op\":\"undo\"}", 10, &o) == AER_AI_OK); aer_ai_free(o); o = NULL;
+            CHECK(aer_ai_call(cl, "layout.edit", "{\"name\":\"main\",\"op\":\"undo\"}", 10, &o) == AER_AI_OK); aer_ai_free(o); o = NULL;
+            aa_ui_refresh(u); draw(u, 1100, 720);
+        }
     }
     { /* F096 a session that moved to another machine: the notice and "Bring it back here" are drawn; here it is read-only */
         char sm[48]; open_sess(proj, "Moved away", "echo", "", sm); CHECK(wait_state(sm, "succeeded"));
