@@ -88,7 +88,8 @@ void cmd_model_used(aa_host *h, const char *agent, const char *model);
 CMD(c_instructions_sources); CMD(c_project_agent_config);
 CMD(c_root_lease); CMD(c_root_status); CMD(c_root_release);
 bool cmd_root_carry_held(aa_host *h, const char *sid);
-void cmd_discover_tick(aa_host *h, int64_t now); /* F009 live follow of read-only imported sessions */
+void cmd_discover_tick(aa_host *h, int64_t now);
+bool cmd_branch_template_ok(const char *t); /* F050 worktree.branch_template check */ /* F009 live follow of read-only imported sessions */
 CMD(c_session_fork); CMD(c_session_ask); CMD(c_session_edit); CMD(c_session_retry);
 CMD(c_settings_get); CMD(c_settings_set); CMD(c_settings_revert);
 const char *cmd_setting(aa_host *h, const char *root, const char *key, char *out, size_t n);

@@ -22,6 +22,7 @@ static const setting_t REG[] = {
     { "session.worktree", "false", "Open new sessions in a separate Git worktree by default.", T_BOOL, 0, 0, NULL, L_ALL | L_ACCT },
     { "editor.preferred", "code", "Editor that open.editor uses when none is named.", T_ENUM, 0, 0, "code|cursor|windsurf|zed|subl|idea|fleet|xed", L_ALL | L_ACCT },
     { "discovery.external", "false", "Look for Claude Code and Codex sessions those tools keep on this computer (off: nothing is scanned).", T_BOOL, 0, 0, NULL, L_ORG | L_USER | L_LOCAL },
+    { "worktree.branch_template", "aer/{slug}-{id}", "Branch name for a new separate copy: {slug} (from the title), {id} (unique), {agent}, {date}; letters, digits and / - _ . otherwise.", T_STR, 0, 0, NULL, L_ALL | L_ACCT },
     { "terminal.retention_mb", "256", "Megabytes of terminal output kept per session on this computer; older output is removed and counted.", T_INT, 1, 4096, NULL, L_ORG | L_USER },
     { "terminal.retention_days", "0", "Days of terminal output kept (0 keeps it until the size limit).", T_INT, 0, 3650, NULL, L_ORG | L_USER },
     { "history.retention_days", "0", "Days to keep archived transcripts (0 keeps them).", T_INT, 0, 3650, NULL, L_ACCT | L_ORG | L_USER },
@@ -44,6 +45,7 @@ static bool valid(const setting_t *s, const char *v, char *why, size_t wn) {
         if (!ok) { snprintf(why, wn, "%s takes one of %s", s->key, s->choices); return false; }
     }
     if (strlen(v) > 200 || strchr(v, '\n')) { snprintf(why, wn, "%s: value too long or multi-line", s->key); return false; }
+    if (!strcmp(s->key, "worktree.branch_template") && !cmd_branch_template_ok(v)) { snprintf(why, wn, "%s: use {slug} {id} {agent} {date} and letters, digits, / - _ . (no leading - or /, no .., //, or trailing / or .lock)", s->key); return false; }
     return true;
 }
 

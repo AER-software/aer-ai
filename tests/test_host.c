@@ -2646,6 +2646,16 @@ char q2[600];
         aj *r = call(&CLI, "settings.set", qq); CHECK_STR(errcode(r), "permission_denied"); aj_free(r); /* a repository cannot widen agents */
         snprintf(qq, sizeof qq, "{\"layer\":\"user\",\"key\":\"session.mode\",\"value\":\"banana\"}");
         r = call(&CLI, "settings.set", qq); CHECK_STR(errcode(r), "invalid_argument"); aj_free(r);
+        { /* F050 naming template: a new separate copy's branch follows worktree.branch_template; unsafe templates refused */
+            static const char *const bad[] = { "-x{id}", "a/../b", "{evil}", "a b", "x.lock", "/a", "a//b", "a;rm", NULL };
+            for (const char *const *b = bad; *b; b++) { snprintf(qq, sizeof qq, "{\"layer\":\"user\",\"key\":\"worktree.branch_template\",\"value\":\"%s\"}", *b); aj *rt = call(&CLI, "settings.set", qq); CHECK_STR(errcode(rt), "invalid_argument"); aj_free(rt); }
+            aj *rt = call(&CLI, "settings.set", "{\"layer\":\"user\",\"key\":\"worktree.branch_template\",\"value\":\"team/{agent}/{slug}-{id}\"}"); CHECK(ok(rt)); aj_free(rt);
+            char W1[48]; snprintf(qq, sizeof qq, "{\"cwd\":\"%s\",\"agent\":\"fixture\",\"title\":\"Fix Login\",\"worktree\":true}", sd); open_sess(qq, W1);
+            const char *br = aj_str(obj_get_s(H, W1), "branch", "");
+            CHECK(!strncmp(br, "team/fixture/fix-login-", 23) && strlen(br) == 29 && !strcmp(br + 23, W1 + strlen(W1) - 6));
+            snprintf(c2, sizeof c2, "cd '%s' && git rev-parse --verify -q 'refs/heads/%s' >/dev/null", sd, br); CHECK(system(c2) == 0);
+            rt = call(&CLI, "settings.revert", "{\"layer\":\"user\",\"key\":\"worktree.branch_template\"}"); aj_free(rt);
+        }
         snprintf(qq, sizeof qq, "{\"layer\":\"repository\",\"key\":\"editor.preferred\",\"value\":\"subl\",\"cwd\":\"%s\"}", sd);
         r = call(&CLI, "settings.set", qq); CHECK(ok(r)); aj_free(r);
         snprintf(qq, sizeof qq, "{\"layer\":\"local\",\"key\":\"editor.preferred\",\"value\":\"zed\",\"cwd\":\"%s\"}", sd);

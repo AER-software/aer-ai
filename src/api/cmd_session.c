@@ -6,6 +6,7 @@
 #include <limits.h>
 #include <strings.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 #define MAX_DEPTH 8
@@ -102,6 +103,30 @@ static int depth_of(aa_host *h, const char *sid) {
     return d;
 }
 
+/* F050 naming template -> branch. Placeholders expand to safe characters only, so checking the template's
+ * literal text is enough to keep the result a valid, option-proof ref name. */
+static const char *const TPL[] = { "{slug}", "{id}", "{agent}", "{date}" };
+bool cmd_branch_template_ok(const char *t) {
+    if (!*t || *t == '-' || *t == '/' || strstr(t, "..") || strstr(t, "//") || strlen(t) > 100) return false;
+    size_t L = strlen(t); if (t[L - 1] == '/' || t[L - 1] == '.' || (L >= 5 && !strcmp(t + L - 5, ".lock"))) return false;
+    for (const char *p = t; *p;) {
+        if (*p == '{') { bool k = false; for (size_t i = 0; i < 4; i++) if (!strncmp(p, TPL[i], strlen(TPL[i]))) { p += strlen(TPL[i]); k = true; break; } if (!k) return false; continue; }
+        if (!(isalnum((unsigned char)*p) || strchr("/-_.", *p))) return false;
+        p++;
+    }
+    return true;
+}
+static void branch_from(const char *tpl, const char *sl, const char *id6, const char *agent, char *out, size_t n) {
+    char date[16]; time_t now = time(NULL); struct tm tm; localtime_r(&now, &tm); strftime(date, sizeof date, "%Y%m%d", &tm);
+    char ag[24] = ""; for (size_t i = 0; agent && agent[i] && i < sizeof ag - 1; i++) ag[i] = isalnum((unsigned char)agent[i]) ? agent[i] : '-';
+    const char *val[4] = { *sl ? sl : "task", id6, *ag ? ag : "agent", date };
+    size_t o = 0; out[0] = 0;
+    for (const char *p = tpl; *p && o + 1 < n;) {
+        bool k = false;
+        for (size_t i = 0; i < 4; i++) if (!strncmp(p, TPL[i], strlen(TPL[i]))) { int w = snprintf(out + o, n - o, "%s", val[i]); o += w > 0 ? (size_t)w : 0; if (o >= n) o = n - 1; p += strlen(TPL[i]); k = true; break; }
+        if (!k) { out[o++] = *p++; out[o] = 0; }
+    }
+}
 static void slug(const char *in, char *out, size_t n) {
     size_t k = 0;
     for (const char *p = in; *p && k + 1 < n && k < 40; p++) {
@@ -196,7 +221,8 @@ int cmd_open_session(aa_host *h, const aa_caller *c, const aj *a, char sid[48], 
         if (!repo.is_git) { aj_free(s); FAIL(E_UNAVAILABLE, "a separate copy needs a Git repository; %s is a plain folder (you can still chat and edit in place)", real); }
         char sl[48]; slug(sarg(a, "title") ? sarg(a, "title") : sarg(a, "prompt") ? sarg(a, "prompt") : sid, sl, sizeof sl);
         char br[128]; snprintf(br, sizeof br, "%s", sarg(a, "branch") ? sarg(a, "branch") : "");
-        if (!br[0]) snprintf(br, sizeof br, "aer/%s-%.6s", *sl ? sl : "task", sid + strlen(sid) - 6);
+        if (!br[0]) { char tpl[208]; cmd_setting(h, real, "worktree.branch_template", tpl, sizeof tpl); /* checked when set; an invalid file value is ignored for the default */
+                      branch_from(cmd_branch_template_ok(tpl) ? tpl : "aer/{slug}-{id}", sl, sid + strlen(sid) - 6, sarg(a, "agent"), br, sizeof br); }
         char wtdir[PATH_MAX]; snprintf(wtdir, sizeof wtdir, "%s/worktrees", aa_host_dir(h)); mkdir(wtdir, 0700);
         const char *base = strrchr(repo.root, '/');
         snprintf(path, sizeof path, "%s/%s-%s", wtdir, base ? base + 1 : "repo", sid);
