@@ -590,6 +590,23 @@ int main(void) {
         aa_ui_pointer(u, AA_PTR_DOWN, lx + 3, 90); aa_ui_pointer(u, AA_PTR_UP, lx + 3, 90); draw(u, 1100, 720);
         aa_ui_describe(u, d, sizeof d); CHECK(strstr(d, "Selected: Left pane") != NULL);
         CHECK(aer_ai_call(cl, "layout.get", "{\"name\":\"main\"}", 10, &o) == AER_AI_OK); CHECK(o && strstr(o, "\"focus\":1") ); aer_ai_free(o); o = NULL; /* the host's focus moved */
+        { /* dragging the divider between the panes: it follows the pointer, the host keeps it, leaving cancels, undo puts it back */
+            const char *g = "{\"name\":\"main\",\"w\":1000,\"h\":1000,\"gap\":0}";
+            double dx = 261 + 839 / 2.0, my = 400; int w0 = -1, w1 = -1, w2 = -1;
+#define LW(var) do { CHECK(aer_ai_call(cl, "layout.get", g, 10, &o) == AER_AI_OK); const char *pw = o ? strstr(o, "\"w\":") : NULL; var = pw ? atoi(pw + 4) : -1; aer_ai_free(o); o = NULL; } while (0)
+            LW(w0); CHECK(w0 >= 490 && w0 <= 510);
+            aa_ui_pointer(u, AA_PTR_DOWN, dx, my); aa_ui_pointer(u, AA_PTR_MOVE, dx + 50, my); aa_ui_pointer(u, AA_PTR_MOVE, dx + 100, my); draw(u, 1100, 720);
+            double rx2 = -1; for (int i = 0; i < nR; i++) if (!strcmp(R[i].s, "Right pane") && R[i].x > rx2) rx2 = R[i].x;
+            CHECK(rx2 > rx + 80); /* the right pane is drawn further right while held */
+            aa_ui_pointer(u, AA_PTR_UP, dx + 100, my); LW(w1); CHECK(w1 >= w0 + 100 && w1 <= w0 + 140); /* 100 px of 839 is about 119 thousandths */
+            aa_ui_describe(u, d, sizeof d); CHECK(strstr(d, "Selected: Left pane") != NULL); /* a divider drag is not a click on a pane */
+            double d2 = 261 + 839 * w1 / 1000.0;
+            aa_ui_pointer(u, AA_PTR_DOWN, d2, my); aa_ui_pointer(u, AA_PTR_MOVE, d2 - 200, my); aa_ui_pointer(u, AA_PTR_LEAVE, 0, 0); LW(w2); CHECK(w2 == w1); /* cancelled */
+            CHECK(aer_ai_call(cl, "layout.edit", "{\"name\":\"main\",\"op\":\"undo\"}", 10, &o) == AER_AI_OK); aer_ai_free(o); o = NULL;
+            LW(w2); CHECK(w2 == w0);
+#undef LW
+            aa_ui_refresh(u); draw(u, 1100, 720);
+        }
     }
     { /* F022 Steps: the turn's steps a page at a time; it opens on the failing step with its output */
         char sf[48]; open_sess(proj, "Steps view", "exec", ",\"fixture_args\":[\"--exec\",\"sh\",\"-c\",\"exit 3\",\"--\"]", sf);

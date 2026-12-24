@@ -78,6 +78,7 @@ struct aa_ui {
     double cvx, cvy, cvz; bool cv_fit; int ntl, cv_total; struct { char id[48], title[128], state[24], preview[164]; double x, y; bool match; } tl[256];
     /* F011 the workspace layout "main" (aer-terminal's layout engine on the host): rects in thousandths of the area */
     int npn, lfocus; struct { int id, x, y, w, h; char kind[16], ref[200]; } pn[16];
+    bool pdrag; double pa_x, pa_y, pa_w, pa_h; /* F011 a divider held between panes; where the panes area was drawn */
     /* F005 multi-select and F004 drag reorder in the session list */
     char mids[64][48]; int nm; int pmods; int drag_from, drag_to; double down_y, drag_y; bool dragging; int64_t down_ms;
     int tdrag; bool tdragging; double tdx, tdy, down_x; /* F012 a tile held on the canvas; tdx/tdy: the grab point inside it, in canvas units */
@@ -194,6 +195,20 @@ static void term_load(aa_ui *u);
 static void term_panel(aa_ui *u, aa_canvas *cv, double x, double y, double w, double h);
 static void hunks_load(aa_ui *u);
 static void canvas_fetch(aa_ui *u);
+/* F011 the host's layout (thousandths of the panes area); the focused pane's session becomes the selection when focus moved */
+static void layout_take(aa_ui *u, aj *lv) {
+    if (!lv) { u->npn = 0; return; }
+    int prevf = u->lfocus; u->npn = 0; u->lfocus = (int)aj_num(lv, "focus", -1);
+    for (const aj *x = lv && aj_get(lv, "panes") ? aj_get(lv, "panes")->child : NULL; x && u->npn < 16; x = x->next) {
+        const aj *its = aj_get(x, "items"); const aj *it = its && its->len ? aj_at(its, (size_t)aj_num(x, "active", 0) < its->len ? (size_t)aj_num(x, "active", 0) : 0) : NULL;
+        u->pn[u->npn].id = (int)aj_num(x, "pane", 0); u->pn[u->npn].x = (int)aj_num(x, "x", 0); u->pn[u->npn].y = (int)aj_num(x, "y", 0);
+        u->pn[u->npn].w = (int)aj_num(x, "w", 0); u->pn[u->npn].h = (int)aj_num(x, "h", 0);
+        cpy(u->pn[u->npn].kind, sizeof u->pn[0].kind, aj_str(it, "kind", "")); cpy(u->pn[u->npn].ref, sizeof u->pn[0].ref, aj_str(it, "ref", ""));
+        if (u->lfocus == u->pn[u->npn].id && u->lfocus != prevf && !strcmp(u->pn[u->npn].kind, "chat") && *u->pn[u->npn].ref) cpy(u->sel, sizeof u->sel, u->pn[u->npn].ref);
+        u->npn++;
+    }
+    aj_free(lv);
+}
 void aa_ui_refresh(aa_ui *u) {
     u->stale = true;
     if (u->view == V_PAIR) return;
@@ -230,17 +245,7 @@ void aa_ui_refresh(aa_ui *u) {
         }
     }
     if (u->view == V_WORK && !u->compact) { /* F011: the panes, and the focused pane's session becomes the selection when focus moved */
-        aj *lv = call(u, "layout.get", "{\"name\":\"main\",\"w\":1000,\"h\":1000,\"gap\":0}", false);
-        int prevf = u->lfocus; u->npn = 0; u->lfocus = lv ? (int)aj_num(lv, "focus", -1) : -1;
-        for (const aj *x = lv && aj_get(lv, "panes") ? aj_get(lv, "panes")->child : NULL; x && u->npn < 16; x = x->next) {
-            const aj *its = aj_get(x, "items"); const aj *it = its && its->len ? aj_at(its, (size_t)aj_num(x, "active", 0) < its->len ? (size_t)aj_num(x, "active", 0) : 0) : NULL;
-            u->pn[u->npn].id = (int)aj_num(x, "pane", 0); u->pn[u->npn].x = (int)aj_num(x, "x", 0); u->pn[u->npn].y = (int)aj_num(x, "y", 0);
-            u->pn[u->npn].w = (int)aj_num(x, "w", 0); u->pn[u->npn].h = (int)aj_num(x, "h", 0);
-            cpy(u->pn[u->npn].kind, sizeof u->pn[0].kind, aj_str(it, "kind", "")); cpy(u->pn[u->npn].ref, sizeof u->pn[0].ref, aj_str(it, "ref", ""));
-            if (u->lfocus == u->pn[u->npn].id && u->lfocus != prevf && !strcmp(u->pn[u->npn].kind, "chat") && *u->pn[u->npn].ref) cpy(u->sel, sizeof u->sel, u->pn[u->npn].ref);
-            u->npn++;
-        }
-        aj_free(lv);
+        layout_take(u, call(u, "layout.get", "{\"name\":\"main\",\"w\":1000,\"h\":1000,\"gap\":0}", false));
     }
     v = call(u, "inbox", "{\"sessions\":false}", false);
     if (v) {
@@ -1513,7 +1518,7 @@ static void do_pair(aa_ui *u) {
 static void canvas_view(aa_ui *u, aa_canvas *cv, double x, double y, double w, double h);
 /* F011: every pane at the rectangle the host's layout gave; the focused one is the full workspace, the others a summary to click into */
 static void panes_draw(aa_ui *u, aa_canvas *cv, double x, double y, double w, double h) {
-    cv->fill(cv->ctx, x, y, w, h, 0, u->th.bg);
+    cv->fill(cv->ctx, x, y, w, h, 0, u->th.bg); u->pa_x = x; u->pa_y = y; u->pa_w = w; u->pa_h = h;
     for (int i = 0; i < u->npn; i++) {
         double px = x + w * u->pn[i].x / 1000.0, py = y + h * u->pn[i].y / 1000.0, pw = w * u->pn[i].w / 1000.0, ph = h * u->pn[i].h / 1000.0;
         bool foc = u->pn[i].id == u->lfocus;
@@ -2174,8 +2179,34 @@ static int hit_at(aa_ui *u, double x, double y) {
     for (int i = u->nhits - 1; i >= 0; i--) { hit_t *t = &u->hits[i]; if (x >= t->x && x < t->x + t->w && y >= t->y && y < t->y + t->h) return i; }
     return -1;
 }
+/* F011: a press within 5 px of a pane edge inside the panes area (not the area's own border) grabs that divider */
+static bool on_divider(const aa_ui *u, double x, double y) {
+    if (u->view != V_WORK || u->compact || u->npn < 2 || u->pa_w <= 0 || x < u->pa_x || y < u->pa_y || x > u->pa_x + u->pa_w || y > u->pa_y + u->pa_h) return false;
+    for (int i = 0; i < u->npn; i++) {
+        double px = u->pa_x + u->pa_w * u->pn[i].x / 1000.0, py = u->pa_y + u->pa_h * u->pn[i].y / 1000.0, r = px + u->pa_w * u->pn[i].w / 1000.0, b = py + u->pa_h * u->pn[i].h / 1000.0;
+        if (r < u->pa_x + u->pa_w - 2 && fabs(x - r) <= 5 && y >= py && y <= b) return true;
+        if (b < u->pa_y + u->pa_h - 2 && fabs(y - b) <= 5 && x >= px && x <= r) return true;
+    }
+    return false;
+}
+static void divider_op(aa_ui *u, const char *op, double x, double y) { /* the host moves the divider; its answer is the new layout */
+    char a[200]; snprintf(a, sizeof a, "{\"name\":\"main\",\"op\":\"%s\",\"x\":%d,\"y\":%d,\"w\":1000,\"h\":1000,\"gap\":0}", op,
+                          (int)((x - u->pa_x) / u->pa_w * 1000), (int)((y - u->pa_y) / u->pa_h * 1000));
+    aj *r = call(u, "layout.edit", a, true);
+    if (r) layout_take(u, r); else if (strcmp(op, "drag_move")) u->pdrag = false;
+}
 bool aa_ui_pointer(aa_ui *u, aa_ptr kind, double x, double y) {
     int i = kind == AA_PTR_LEAVE ? -1 : hit_at(u, x, y);
+    if (u->pdrag) { /* a held divider follows the pointer; released, the host keeps it (undo puts it back); leaving the window cancels */
+        if (kind == AA_PTR_MOVE) divider_op(u, "drag_move", x, y);
+        else { divider_op(u, kind == AA_PTR_UP ? "drag_end" : "drag_cancel", x, y); u->pdrag = false; u->pressed = -1; }
+        return true;
+    }
+    if (kind == AA_PTR_DOWN && on_divider(u, x, y)) {
+        aj *r = NULL; char a[200];
+        snprintf(a, sizeof a, "{\"name\":\"main\",\"op\":\"drag_begin\",\"x\":%d,\"y\":%d,\"w\":1000,\"h\":1000,\"gap\":0}", (int)((x - u->pa_x) / u->pa_w * 1000), (int)((y - u->pa_y) / u->pa_h * 1000));
+        if ((r = call(u, "layout.edit", a, true))) { layout_take(u, r); u->pdrag = true; u->pressed = -1; return true; }
+    }
     if (u->tdrag >= 0 && u->tdrag < u->ntl) { /* F012: a held tile follows the pointer once it moves; released, the host keeps its place */
         double z = u->cvz > 0 ? u->cvz : 1;
         if (kind == AA_PTR_MOVE && !u->tdragging && u->touch && now_ms() - u->down_ms < 400) u->tdrag = -1; /* touch: a quick move pans; a held tile drags */

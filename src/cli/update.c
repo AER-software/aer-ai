@@ -42,11 +42,13 @@ extern int SecRequirementCreateWithString(CFStringRef text, unsigned int flags, 
 extern int SecCodeCopySigningInformation(SecStaticCodeRef code, unsigned int flags, CFDictionaryRef *info);
 extern const CFStringRef kSecCodeInfoTeamIdentifier, kSecCodeInfoIdentifier;
 #endif
+#ifdef __APPLE__
 static bool ident_ok(const char *v, size_t min, size_t max) { /* goes into a requirement string: no quotes or spaces */
     size_t n = strlen(v); if (n < min || n > max) return false;
     for (; *v; v++) if (!((*v >= 'A' && *v <= 'Z') || (*v >= 'a' && *v <= 'z') || (*v >= '0' && *v <= '9') || *v == '.' || *v == '-' || *v == '_')) return false;
     return true;
 }
+#endif
 /* true when path's code signature is valid against the requirement text (all architectures, strict); when
  * team/ident are given, they receive its Team ID and identifier */
 static bool satisfies(const char *path, const char *req, char *team, char *ident, size_t cap) {
