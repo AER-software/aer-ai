@@ -68,12 +68,39 @@ CMD(c_session_transfer_owner) {
     jw_kstr(w, "owner", p);
     return 0;
 }
+/* F103 presence: people (never agents) who read, followed or wrote to a session lately. In memory:
+ * it describes the present, and ends with the host. */
+#define PRES_N 128
+#define PRES_MS 60000
+static struct { char sid[48], who[64]; int64_t at; } g_pres[PRES_N];
+static aa_host *g_presh;
+void cmd_presence_seen(aa_host *h, const aa_caller *c, const char *sid) {
+    if (!c || (c->session_id && *c->session_id) || !sid || !*sid) return;
+    if (g_presh != h) { memset(g_pres, 0, sizeof g_pres); g_presh = h; }
+    const char *who = c->principal && *c->principal ? c->principal : "local-user";
+    int k = -1; int64_t now = aa_host_now(h);
+    for (int i = 0; i < PRES_N; i++) if (!strcmp(g_pres[i].sid, sid) && !strcmp(g_pres[i].who, who)) { k = i; break; }
+    if (k < 0) for (int i = 0; i < PRES_N; i++) if (k < 0 || g_pres[i].at < g_pres[k].at) k = i; /* the oldest entry gives way */
+    snprintf(g_pres[k].sid, sizeof g_pres[k].sid, "%s", sid); snprintf(g_pres[k].who, sizeof g_pres[k].who, "%s", who); g_pres[k].at = now;
+}
+static int64_t seen_at(aa_host *h, const char *sid, const char *who) {
+    if (g_presh != h) return 0;
+    for (int i = 0; i < PRES_N; i++) if (!strcmp(g_pres[i].sid, sid) && !strcmp(g_pres[i].who, who)) return g_pres[i].at;
+    return 0;
+}
 CMD(c_session_members) {
     const char *sid = sarg(a, "session_id"); const aj *s = sid ? obj_get(h, AC_COLL_SESSIONS, sid) : NULL;
     if (!s || !cmd_visible(h, c, s)) FAIL(E_NOT_FOUND, "session not found");
-    jw_kstr(w, "owner", aj_str(s, "principal", "local-user")); jw_kstr(w, "you", cmd_role(h, c, s));
+    cmd_presence_seen(h, c, sid);
+    int64_t now = aa_host_now(h);
+    const char *own = aj_str(s, "principal", "local-user");
+    jw_kstr(w, "owner", own); jw_kstr(w, "you", cmd_role(h, c, s));
+    { int64_t t = seen_at(h, sid, own); jw_kbool(w, "owner_here", t && now - t < PRES_MS); }
     jw_key(w, "members"); jw_arr(w);
-    for (const aj *x = aj_get(s, "members") ? aj_get(s, "members")->child : NULL; x; x = x->next) { jw_obj(w); jw_kstr(w, "principal", x->key); jw_kstr(w, "role", aj_str(x, "role", "")); jw_end_obj(w); }
+    for (const aj *x = aj_get(s, "members") ? aj_get(s, "members")->child : NULL; x; x = x->next) {
+        int64_t t = seen_at(h, sid, x->key);
+        jw_obj(w); jw_kstr(w, "principal", x->key); jw_kstr(w, "role", aj_str(x, "role", "")); jw_kbool(w, "here", t && now - t < PRES_MS); jw_end_obj(w);
+    }
     jw_end_arr(w);
     return 0;
 }

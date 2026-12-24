@@ -49,6 +49,7 @@ static char *state_of(const char *sid, char *buf, size_t n) {
 }
 /* runs the host loop until the session reaches `want` (prefix match) or 15 s pass */
 static int64_t g_clock_off;
+const char *cmd_secretish(const char *s); bool cmd_json_secretish(const char *json); /* src/api (host library) */
 static int64_t off_clock(void) { return aa_now_ms() + g_clock_off; }
 static bool pump_until(const char *sid, const char *want) {
     char st[32];
@@ -1829,6 +1830,24 @@ char q2[600];
           r = call(&ana, "session.follow", qf); { char *dd = aj_dump(r); CHECK(ok(r) && !strstr(dd, "sk-ant-api03") && strstr(dd, "hidden from observers")); free(dd); } aj_free(r);
           r = call(&bo, "session.follow", qf); { char *dd = aj_dump(r); CHECK(ok(r) && strstr(dd, "sk-ant-api03")); free(dd); } aj_free(r);
           r = call(&dee, "session.follow", qf); CHECK(!ok(r)); aj_free(r);
+          { /* hiding reads what the JSON says once decoded: escapes do not hide a key; text that does not parse is hidden */
+            const char *esc = "{\"k\":\"text\",\"t\":\"key sk\\u002dant-api03-AbCdEf0123\"}";
+            CHECK(!cmd_secretish(esc) && cmd_json_secretish(esc));
+            CHECK(cmd_json_secretish("{\"k\":\"text\",\"t\":\"x\\u0000ghp_abc\"}") && cmd_json_secretish("{not json") && !cmd_json_secretish("{\"k\":\"text\",\"t\":\"hello\"}")); }
+          { /* presence: who looked lately; agents never count; it fades after a minute */
+            snprintf(qf, sizeof qf, "{\"session_id\":\"%s\"}", TS3);
+            r = call(&cy, "session.members", qf); CHECK(ok(r));
+            { int here_ana = 0, here_cy = 0, here_bo = 0; for (aj *m = aj_get(r, "members")->child; m; m = m->next) { bool hh = aj_bool(m, "here", false);
+                const char *pm = aj_str(m, "principal", "");
+                here_ana |= !strcmp(pm, "ana") && hh;
+                here_bo |= !strcmp(pm, "bo") && hh;
+                here_cy |= !strcmp(pm, "cy") && hh; }
+              CHECK(here_ana && here_bo && here_cy); } aj_free(r);
+            aa_host_set_clock(H, off_clock); g_clock_off = 61 * 1000;
+            r = call(&cy, "session.members", qf); CHECK(ok(r));
+            { int n_here = 0; for (aj *m = aj_get(r, "members")->child; m; m = m->next) n_here += aj_bool(m, "here", false); CHECK(n_here == 1); } /* only cy, who just asked */
+            aa_host_set_clock(H, NULL); g_clock_off = 0; aj_free(r);
+          }
           /* a port claimed for this session: hidden from people who cannot see the session; previews only for a person at this computer */
           snprintf(qf, sizeof qf, "{\"session_id\":\"%s\",\"name\":\"teamweb\"}", TS3); r = call(&CLI, "ports.claim", qf); CHECK(ok(r)); int tp = (int)aj_num(r, "port", 0); aj_free(r);
           aa_caller deel = { "cli", "dee-cli", NULL, "dee", "" };

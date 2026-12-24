@@ -21,6 +21,22 @@ const char *cmd_secretish(const char *s) {
     }
     return NULL;
 }
+/* the same check on what a JSON value says once decoded (escapes like \u002d cannot hide a key),
+ * every string and member name; a value that does not parse counts as key-looking (fail closed) */
+static bool val_secretish(const aj *v) {
+    if (!v) return false;
+    if (v->key && cmd_secretish(v->key)) return true;
+    if (v->t == AJ_STR && v->s) for (size_t o = 0; o <= v->sn; o += strlen(v->s + o) + 1) { if (cmd_secretish(v->s + o)) return true; if (o >= v->sn) break; } /* each piece around an embedded NUL */
+    for (const aj *x = v->child; x; x = x->next) if (val_secretish(x)) return true;
+    return false;
+}
+bool cmd_json_secretish(const char *json) {
+    if (!json) return false;
+    const char *e = NULL; aj *v = aj_parse(json, strlen(json), &e);
+    bool r = !v || val_secretish(v) || cmd_secretish(json);
+    aj_free(v);
+    return r;
+}
 static int check_secrets(const aj *v, aa_buf *err) {
     if (!v) return 0;
     if (v->t == AJ_STR) { const char *w = cmd_secretish(v->s); if (w) { aa_buf_printf(err, "this looks like a key or token (%s); bots never store secrets — use the provider's own sign-in or a secret_env reference on a source", w); return E_INVALID; } return 0; }

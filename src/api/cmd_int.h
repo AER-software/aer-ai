@@ -38,7 +38,8 @@ CMD(c_wt_copy_preview);
 #include "git/wtcopy.h"
 int cmd_wt_plan(const aa_caller *c, const aj *a, const char *root, aa_wt_plan *p, aa_buf *err);
 int cmd_wt_carry(const char *root, const char *dest, aa_buf *err);
- CMD(c_open_editor); CMD(c_open_preview); CMD(c_draft_set); CMD(c_draft_get);
+ CMD(c_open_editor); CMD(c_open_preview);
+void cmd_presence_seen(aa_host *h, const aa_caller *c, const char *sid); /* F103 */ CMD(c_draft_set); CMD(c_draft_get);
 void cmd_triggers_tick(aa_host *h, int64_t now);
 bool cmd_triggers_active(aa_host *h);
 CMD(c_sessions_discover); CMD(c_sessions_import);
@@ -60,6 +61,7 @@ CMD(c_files_list); CMD(c_files_read); CMD(c_files_write); CMD(c_files_replace); 
 CMD(c_diff_view);
 int cmd_remote_safe(const char *wt, aa_buf *err); /* refuses transport settings from a checkout's own git config */ CMD(c_forge_checks); CMD(c_forge_route_failure); CMD(c_forge_pr_preview); CMD(c_forge_pr_submit); CMD(c_forge_merge); CMD(c_deliver_start); CMD(c_deliver_status); CMD(c_issues_list); CMD(c_issues_open_work); CMD(c_issues_assign); CMD(c_terminal_drop_paths); CMD(c_terminal_screen); CMD(c_terminal_select); CMD(c_terminal_links); CMD(c_terminal_paste); CMD(c_terminal_clipboard); CMD(c_notes_block_types); CMD(c_notes_undo); CMD(c_notes_move_blocks); CMD(c_notes_table); CMD(c_session_renew_lease); CMD(c_hosts_set_workers); CMD(c_workers_place); CMD(c_workers_status); CMD(c_workers_stop); CMD(c_workers_replace); CMD(c_hosts_install_helper); CMD(c_hosts_helper_rollback); CMD(c_hosts_helper_uninstall); CMD(c_hosts_map_path); CMD(c_session_migrate); CMD(c_session_migrate_status); CMD(c_session_migrate_back); CMD(c_layout_get); CMD(c_layout_edit); CMD(c_canvas_view); CMD(c_canvas_tile); CMD(c_session_share); CMD(c_session_unshare); CMD(c_session_transfer_owner); CMD(c_session_members);
 const char *cmd_secretish(const char *s);
+bool cmd_json_secretish(const char *json); /* decoded strings and names of a JSON text; unparsable counts */
 /* F052: a new managed worktree runs its project's trusted setup script; true when the first prompt must wait for it */
 bool cmd_auto_setup(aa_host *h, const aa_caller *c, const char *sid, const char *prompt);
 /* F052: stop a session's pending setup; the held prompt is kept (paused queue), never sent. True if one was running */

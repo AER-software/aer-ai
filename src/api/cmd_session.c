@@ -439,6 +439,7 @@ CMD(c_session_read) {
     const char *sid = cmd_caller_session(c, a, "session_id");
     aj *s = sid ? visible_session(h, c, sid) : NULL;
     if (!s) FAIL(E_NOT_FOUND, "session not found");
+    cmd_presence_seen(h, c, sid); /* F103 */
     long last_n = AJ_INT(long, a, "last_n", 10);
     bool steps = aj_bool(a, "include_steps", false);
     long max_chars = AJ_INT(long, a, "max_chars", 16000);
@@ -468,14 +469,14 @@ CMD(c_session_read) {
             long len = (long)strlen(t->e[i].json);
             if (used + len > max_chars) { truncated = true; aj_free(e); break; }
             used += len;
-            if (observer && cmd_secretish(t->e[i].json)) { jw_obj(w); jw_kint(w, "seq", t->e[i].seq); jw_kstr(w, "k", "hidden"); jw_kstr(w, "t", "hidden from observers: it looks like a key or token"); jw_end_obj(w); }
+            if (observer && cmd_json_secretish(t->e[i].json)) { jw_obj(w); jw_kint(w, "seq", t->e[i].seq); jw_kstr(w, "k", "hidden"); jw_kstr(w, "t", "hidden from observers: it looks like a key or token"); jw_end_obj(w); }
             else jw_raw(w, t->e[i].json);
         }
         aj_free(e);
     }
     jw_end_arr(w);
     jw_kbool(w, "truncated", truncated); /* explicit: never silently cut */
-    if (aj_get(s, "submitted_result")) { char *rd = aj_dump(aj_get(s, "submitted_result")); bool hide = observer && cmd_secretish(rd); free(rd);
+    if (aj_get(s, "submitted_result")) { char *rd = aj_dump(aj_get(s, "submitted_result")); bool hide = observer && cmd_json_secretish(rd); free(rd);
         if (!hide) { jw_key(w, "result"); jw_value(w, aj_get(s, "submitted_result")); } }
     jw_kint(w, "last_seq", t && t->n ? t->e[t->n - 1].seq : 0);
     return 0;
@@ -485,6 +486,7 @@ CMD(c_session_follow) {
     const char *sid = sarg(a, "session_id");
     aj *s = sid ? visible_session(h, c, sid) : NULL;
     if (!s) FAIL(E_NOT_FOUND, "session not found");
+    cmd_presence_seen(h, c, sid); /* F103 */
     int64_t after = AJ_INT(int64_t, a, "after", 0);
     aa_transcript *t = aa_host_transcript(h, sid);
     size_t lim = AJ_INT(size_t, a, "limit", 1000), k = 0;
@@ -495,7 +497,7 @@ CMD(c_session_follow) {
     int64_t last = after;
     bool observer = !strcmp(cmd_role(h, c, s), "observer"); /* F103: observers follow live, with what session.read hides hidden here too */
     for (size_t i = 0; t && i < t->n && k < lim; i++) if (t->e[i].seq > after) {
-        if (observer && cmd_secretish(t->e[i].json)) { jw_obj(w); jw_kint(w, "seq", t->e[i].seq); jw_kstr(w, "k", "hidden"); jw_kstr(w, "t", "hidden from observers: it looks like a key or token"); jw_end_obj(w); }
+        if (observer && cmd_json_secretish(t->e[i].json)) { jw_obj(w); jw_kint(w, "seq", t->e[i].seq); jw_kstr(w, "k", "hidden"); jw_kstr(w, "t", "hidden from observers: it looks like a key or token"); jw_end_obj(w); }
         else jw_raw(w, t->e[i].json);
         last = t->e[i].seq; k++;
     }
