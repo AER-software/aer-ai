@@ -408,7 +408,8 @@ int main(void) {
             CHECK(find("Also give the agent access to") != NULL);
             const rec *pr = NULL; for (int i = 0; i < nR; i++) if (!strcmp(R[i].s, proj)) pr = &R[i];
             CHECK(pr != NULL); if (pr) { char pl[400]; snprintf(pl, sizeof pl, "%s", pr->s); CHECK(click(u, pl)); draw(u, 1100, 720); }
-            CHECK(click(u, "linkedproj")); draw(u, 1100, 720);
+            CHECK(click(u, p2)); draw(u, 1100, 720);
+            { int on = 0; for (int i = 0; i < nR; i++) on += !strcmp(R[i].s, "✓"); CHECK(on == 1); } /* shown with its full path, marked on */
             CHECK(click(u, "fixture")); draw(u, 1100, 720);
             aa_ui_text(u, "use the linked folder"); aa_ui_key(u, AA_KEY_ENTER, 0);
             char want[500]; snprintf(want, sizeof want, "(linked: %s)", p2); bool seen = false;

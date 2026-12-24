@@ -83,6 +83,13 @@ int main(void) {
     snprintf(c, sizeof c, "AER_AI_NO_FSYNC=1 '%s' --state '%s' call sources.list; '%s' --state '%s' host stop >/dev/null; sleep 1", cli, st, cli, st);
     CHECK(run(c) == 0 && !strstr(out, src_id));
     snprintf(c, sizeof c, "ls -d '%s'.before-restore-* >/dev/null", st); CHECK(run(c) == 0);
+    /* a restore that stopped mid-swap: the host refuses to start; restoring again finishes it from the copy made before */
+    snprintf(c, sizeof c, "A=$(ls -d '%s'.before-restore-* | head -1) && printf '%%s\\n' \"$A\" > '%s/RESTORING' && AER_AI_NO_FSYNC=1 '%s' --state '%s' host serve --idle-exit 100 2>&1; true", st, st, cli, st);
+    CHECK(run(c) == 0 && strstr(out, "restore did not finish"));
+    snprintf(c, sizeof c, "'%s' --state '%s' data backup '%s/bk2' 2>&1", cli, st, root); CHECK(run(c) == 1 && strstr(out, "did not finish"));
+    snprintf(c, sizeof c, "'%s' --state '%s' data restore \"$(ls -d '%s'.before-restore-* | head -1)\" --yes 2>&1", cli, st, st);
+    CHECK(run(c) == 0 && strstr(out, "did not finish") && strstr(out, "Restored"));
+    snprintf(c, sizeof c, "%s/RESTORING", st); CHECK(stat(c, &sb) != 0);
     snprintf(c, sizeof c, "echo x >> '%s/bk/journal.aaj'; '%s' --state '%s' data restore '%s/bk' --yes 2>&1", root, cli, st, root);
     CHECK(run(c) == 1 && strstr(out, "did not check out"));
     snprintf(c, sizeof c, "'%s' --state '%s/nowhere' data remove --yes 2>&1", cli, root);

@@ -4,6 +4,7 @@
 #include "cmd_int.h"
 #include "platform/digest.h"
 #include "git/git.h"
+#include <fcntl.h>
 #include <strings.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -421,5 +422,147 @@ CMD(c_session_migrate_status) {
     static const char *const F[] = { "state", "phase", "why", "host", "worker", NULL };
     for (int i = 0; F[i]; i++) if (sarg(rec, F[i])) jw_kstr(w, F[i], aj_str(rec, F[i], ""));
     aj_free(rec);
+    return 0;
+}
+
+/* ---- F096 moving back: the work done on the other machine returns here the same way it went (restart-based,
+ * labelled). The other machine stays the only writer until the work is rebuilt here and proven the same. ---- */
+static bool sha_of(const char *out, const char *name, char hex[65]) { /* "<64 hex>  <name>" */
+    for (const char *l = out; *l; ) {
+        const char *e = strchr(l, '\n'); size_t n = e ? (size_t)(e - l) : strlen(l);
+        if (n > 66) { const char *nm = l + 64; while (*nm == ' ' || *nm == '*') nm++; if ((size_t)(l + n - nm) == strlen(name) && !strncmp(nm, name, strlen(name))) { memcpy(hex, l, 64); hex[64] = 0; return true; } }
+        l += n + (e ? 1 : 0);
+    }
+    return false;
+}
+static int wfile(const char *path, const char *p, size_t n, mode_t m) {
+    int fd = open(path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, m); if (fd < 0) return -1;
+    bool ok = !n || write(fd, p, n) == (ssize_t)n; close(fd); return ok ? 0 : -1;
+}
+static int back_stop(aa_host *h, const char *sid, aj *rec, const char *phase, const char *why, aa_buf *err) {
+    sess_set(h, sid, NULL, NULL); /* unlocked; moved_to stays: the work is still there */
+    aj_set_str(rec, "state", "failed"); aj_set_str(rec, "phase", phase); aj_set_str(rec, "why", why); mig_save(h, sid, rec);
+    aa_buf_printf(err, "moving back stopped at %s: %s; the session stays on the other machine", phase, why);
+    return E_CONFLICT;
+}
+CMD(c_session_migrate_back) {
+    if (!local_person(c)) FAIL(E_DENIED, "a person at this computer moves sessions");
+    const char *sid = sarg(a, "session_id");
+    const aj *s0 = sid ? obj_get(h, AC_COLL_SESSIONS, sid) : NULL;
+    if (!s0 || !cmd_visible(h, c, s0)) FAIL(E_NOT_FOUND, "session not found");
+    const aj *mv = aj_get(s0, "moved_to");
+    if (!mv) FAIL(E_CONFLICT, "this session has not moved to another machine");
+    if (*aj_str(s0, "migrating", "")) FAIL(E_CONFLICT, "a move is already in progress (session.migrate_status)");
+    const aj *un = aj_get(a, "untracked");
+    if (un && (un->t != AJ_ARR || un->len > 200)) FAIL(E_INVALID, "untracked: up to 200 relative paths");
+    for (const aj *u = un ? un->child : NULL; u; u = u->next) if (u->t != AJ_STR || !rel_ok(u->s)) FAIL(E_INVALID, "untracked paths are relative, inside the folder, without .. or .git");
+    char sidc[48], host[64], rcwd[PATH_MAX], rsid[64], wid[48], cwd[PATH_MAX];
+    snprintf(sidc, sizeof sidc, "%s", sid); snprintf(host, sizeof host, "%s", aj_str(mv, "host", "")); snprintf(rcwd, sizeof rcwd, "%s", aj_str(mv, "cwd", ""));
+    snprintf(rsid, sizeof rsid, "%s", aj_str(mv, "remote_session", "")); snprintf(wid, sizeof wid, "%s", aj_str(mv, "worker", "")); snprintf(cwd, sizeof cwd, "%s", aj_str(s0, "cwd", ""));
+    if (!*rsid || !*rcwd || rcwd[0] != '/' || strpbrk(rcwd, "'\n\r")) FAIL(E_CONFLICT, "the move record is incomplete; check session.migrate_status");
+    aa_repo rp; if (aa_git_inspect(cwd, &rp) || !rp.is_git) FAIL(E_CONFLICT, "the repository this session came from is not here any more");
+    { /* the agent there must have stopped: until the work is back it stays the only writer */
+        aj *q = aj_new(AJ_OBJ); aj_set_str(q, "query", wid); int rc = 0; aa_buf e2 = {0};
+        aj *j = remote_call(h, host, "session.list", q, &e2, &rc); aj_free(q); aa_buf_free(&e2);
+        const aj *ss = j ? aj_get(j, "sessions") : NULL, *rs = NULL;
+        for (const aj *x = ss && ss->t == AJ_ARR ? ss->child : NULL; x; x = x->next) if (!strcmp(aj_str(x, "id", ""), rsid)) rs = x;
+        char st[32]; snprintf(st, sizeof st, "%s", rs ? aj_str(rs, "state", "") : "");
+        bool reach = ss != NULL; aj_free(j);
+        if (!reach) FAIL(E_UNAVAILABLE, "the other machine cannot be reached; the session stays there");
+        if (!rs) FAIL(E_CONFLICT, "the moved session was not found on the other machine");
+        if (!settled(st)) FAIL(E_CONFLICT, "the agent is still working on the other machine; stop it there first (workers.stop)");
+    }
+    unsigned char rb[6]; char tag[13]; aa_random(rb, sizeof rb); for (int i = 0; i < 6; i++) snprintf(tag + 2 * i, 3, "%02x", rb[i]);
+    sess_set(h, sidc, tag, NULL);
+    aj *rec = aj_new(AJ_OBJ); aj_set_str(rec, "tag", tag); aj_set_str(rec, "host", host); aj_set_str(rec, "direction", "back"); aj_set_str(rec, "state", "moving"); aj_set_str(rec, "phase", "checkpoint"); mig_save(h, sidc, rec);
+    char dir[160]; snprintf(dir, sizeof dir, MROOT "/outgoing/back-%s", tag);
+    size_t nu = un ? un->len : 0; char why[300] = ""; const char *phase = "checkpoint";
+    /* phase 1: checkpoint there: commit history (bundle), staged and unstaged changes, chosen untracked files, with their hashes */
+    aa_buf sc = {0}, o = {0};
+    aa_buf_printf(&sc, "set -e; umask 077; G='git -c core.hooksPath=/dev/null -c core.fsmonitor=false'; F='--binary --no-color --no-ext-diff --no-textconv --no-renames --full-index --src-prefix=a/ --dst-prefix=b/'; "
+                       "D=\"$HOME/%s\"; mkdir -p \"$D/u\"; cd '%s'; echo HEAD=$($G rev-parse HEAD); $G bundle create -q \"$D/bundle\" HEAD; $G diff $F --cached > \"$D/staged.patch\"; $G diff $F > \"$D/unstaged.patch\"; ", dir, rcwd);
+    for (size_t i = 0; i < nu; i++) { /* never through a symbolic link there */
+        const char *up_ = aj_at(un, i)->s;
+        for (const char *q = up_; (q = strchr(q, '/')); q++) aa_buf_printf(&sc, "[ ! -L '%.*s' ] || { echo LINKED; exit 9; }; ", (int)(q - up_), up_);
+        aa_buf_printf(&sc, "[ ! -L '%s' ] && [ -f '%s' ] || { echo MISSING; exit 9; }; cp '%s' \"$D/u/%zu\"; ", up_, up_, up_, i);
+    }
+    aa_buf_puts(&sc, "cd \"$D\"; for f in bundle staged.patch unstaged.patch u/*; do [ -f \"$f\" ] && { shasum -a 256 \"$f\" 2>/dev/null || sha256sum \"$f\"; }; done; echo CHECKPOINTED");
+    int r = cmd_ssh_run(h, host, aa_buf_cstr(&sc), NULL, 0, &o, err); aa_buf_free(&sc);
+    char head[48] = "", hb[65], hs[65], hu[65]; const char *ot = aa_buf_cstr(&o); const char *hp = strstr(ot, "HEAD=");
+    if (hp) snprintf(head, sizeof head, "%.*s", (int)strspn(hp + 5, "0123456789abcdef"), hp + 5);
+    if (r || strlen(head) < 40 || !strstr(ot, "CHECKPOINTED") || !sha_of(ot, "bundle", hb) || !sha_of(ot, "staged.patch", hs) || !sha_of(ot, "unstaged.patch", hu))
+        snprintf(why, sizeof why, strstr(ot, "LINKED") || strstr(ot, "MISSING") ? "an untracked file is missing there or behind a symbolic link" : "could not read the work there");
+    char (*uh)[65] = calloc(nu + 1, sizeof *uh);
+    for (size_t i = 0; !*why && i < nu; i++) { char nm[32]; snprintf(nm, sizeof nm, "u/%zu", i); if (!sha_of(ot, nm, uh[i])) snprintf(why, sizeof why, "could not read the work there"); }
+    /* phase 2: bring every file here and check its hash */
+    aa_buf fb = {0}, fs = {0}, fu = {0}, *fx = calloc(nu + 1, sizeof *fx);
+    if (!*why) {
+        phase = "transfer"; aj_set_str(rec, "phase", phase); mig_save(h, sidc, rec);
+        struct { const char *nm; aa_buf *b; const char *want; size_t cap; } F[3] = { { "bundle", &fb, hb, 512u << 20 }, { "staged.patch", &fs, hs, 512u << 20 }, { "unstaged.patch", &fu, hu, 512u << 20 } };
+        for (size_t i = 0; !*why && i < 3 + nu; i++) {
+            char nm[32], line[400], got[65]; const char *want; aa_buf *b; size_t cap;
+            if (i < 3) { snprintf(nm, sizeof nm, "%s", F[i].nm); b = F[i].b; want = F[i].want; cap = F[i].cap; } else { snprintf(nm, sizeof nm, "u/%zu", i - 3); b = &fx[i - 3]; want = uh[i - 3]; cap = 16u << 20; }
+            snprintf(line, sizeof line, "cat \"$HOME/%s/%s\"", dir, nm);
+            aa_buf e2 = {0}; int fr = cmd_ssh_fetch(h, host, line, b, cap, &e2); aa_buf_free(&e2);
+            aa_sha256_hex(b->p ? b->p : "", b->n, got);
+            if (fr || strcmp(got, want)) snprintf(why, sizeof why, "what arrived does not match what was there");
+        }
+    }
+    /* phase 3: rebuild the work here in a new worktree and prove it is the same */
+    char wt[PATH_MAX], br[64], bp[PATH_MAX], sp[PATH_MAX], upth[PATH_MAX]; bool made = false;
+    snprintf(wt, sizeof wt, "%s-aer-back-%s", rp.root, tag); snprintf(br, sizeof br, "aer/back-%s", tag);
+    snprintf(bp, sizeof bp, "%s/tmp-back-%s.bundle", aa_host_dir(h), tag); snprintf(sp, sizeof sp, "%s/tmp-back-%s.staged", aa_host_dir(h), tag); snprintf(upth, sizeof upth, "%s/tmp-back-%s.unstaged", aa_host_dir(h), tag);
+    if (!*why) {
+        phase = "verify"; aj_set_str(rec, "phase", phase); mig_save(h, sidc, rec);
+        char ref[80]; snprintf(ref, sizeof ref, "HEAD:refs/aer/back-%s", tag);
+        const char *fa[] = { "fetch", "-q", bp, ref, NULL };
+        aa_buf g = {0}, e2 = {0};
+        if (wfile(bp, fb.p ? fb.p : "", fb.n, 0600) || wfile(sp, fs.p ? fs.p : "", fs.n, 0600) || wfile(upth, fu.p ? fu.p : "", fu.n, 0600)) snprintf(why, sizeof why, "could not stage the work here");
+        else if (aa_git(rp.root, fa, NULL, 120000) || aa_git_worktree_add(rp.root, wt, br, head, &e2)) snprintf(why, sizeof why, "could not rebuild the commit here");
+        else {
+            made = true;
+            const char *aI[] = { "apply", "--index", sp, NULL }, *aU[] = { "apply", upth, NULL }, *rv[] = { "rev-parse", "HEAD", NULL };
+            const char *dI[] = { "diff", "--binary", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "--full-index", "--src-prefix=a/", "--dst-prefix=b/", "--cached", NULL };
+            const char *dU[] = { "diff", "--binary", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "--full-index", "--src-prefix=a/", "--dst-prefix=b/", NULL };
+            char x1[65], x2[65];
+            if ((fs.n && aa_git(wt, aI, NULL, 60000)) || (fu.n && aa_git(wt, aU, NULL, 60000))) snprintf(why, sizeof why, "the changes did not apply here");
+            else if (aa_git(wt, rv, &g, 20000) || strncmp(aa_buf_cstr(&g), head, strlen(head))) snprintf(why, sizeof why, "the rebuilt commit does not match");
+            else {
+                g.n = 0; aa_git(wt, dI, &g, 60000); aa_sha256_hex(g.p ? g.p : "", g.n, x1);
+                g.n = 0; aa_git(wt, dU, &g, 60000); aa_sha256_hex(g.p ? g.p : "", g.n, x2);
+                if (strcmp(x1, hs) || strcmp(x2, hu)) snprintf(why, sizeof why, "the work rebuilt here does not match (staged or unstaged changes)");
+            }
+            for (size_t i = 0; !*why && i < nu; i++) { /* after the proof; never through a symbolic link in the new worktree */
+                const char *rel = aj_at(un, i)->s; char fp[PATH_MAX * 2]; snprintf(fp, sizeof fp, "%s/%s", wt, rel);
+                for (char *q = fp + strlen(wt) + 1; *q && !*why; q++) if (*q == '/') { *q = 0; struct stat ps; if (!lstat(fp, &ps) ? !S_ISDIR(ps.st_mode) : mkdir(fp, 0755) != 0) snprintf(why, sizeof why, "an untracked file's folder is not a plain folder here"); *q = '/'; }
+                if (!*why && wfile(fp, fx[i].p ? fx[i].p : "", fx[i].n, 0644)) snprintf(why, sizeof why, "an untracked file could not be written here (it may already exist)");
+            }
+        }
+        aa_buf_free(&g); aa_buf_free(&e2);
+    }
+    unlink(bp); unlink(sp); unlink(upth);
+    aa_buf_free(&fb); aa_buf_free(&fs); aa_buf_free(&fu); for (size_t i = 0; i < nu; i++) aa_buf_free(&fx[i]); free(fx); free(uh);
+    { char line[400]; snprintf(line, sizeof line, "rm -rf \"$HOME/%s\"", dir); aa_buf o2 = {0}, e2 = {0}; cmd_ssh_run(h, host, line, NULL, 0, &o2, &e2); aa_buf_free(&o2); aa_buf_free(&e2); }
+    if (*why) {
+        if (made) { aa_buf e2 = {0}; aa_git_worktree_remove(rp.root, wt, true, &e2); const char *bd[] = { "branch", "-D", br, NULL }; aa_git(rp.root, bd, NULL, 20000); aa_buf_free(&e2); }
+        aa_buf_free(&o); err->n = 0; r = back_stop(h, sidc, rec, phase, why, err); aj_free(rec); return r;
+    }
+    /* phase 4: hand back. The session continues here in the rebuilt worktree; the run there is closed so nothing resumes it */
+    aj_set_str(rec, "phase", "own"); mig_save(h, sidc, rec);
+    { aj *q = aj_new(AJ_OBJ); aj_set_str(q, "session_id", rsid); aj_set_bool(q, "archived", true); int rc = 0; aa_buf e2 = {0};
+      aj_free(remote_call(h, host, "session.update", q, &e2, &rc)); aj_free(q); aa_buf_free(&e2); } /* best effort: the agent there has already stopped */
+    { char k[64]; snprintf(k, sizeof k, "worker:%s", wid); aj *wr = obj_copy(h, AC_COLL_SETTINGS, k); if (wr) { aj_set_str(wr, "state", "returned"); aa_host_put(h, AC_COLL_SETTINGS, k, wr); } }
+    aj *s = obj_copy(h, AC_COLL_SESSIONS, sidc);
+    if (s) {
+        aj_del(s, "moved_to"); aj_del(s, "migrating"); aj_set_str(s, "cwd", wt); aj_set_str(s, "branch", br);
+        aj *mb = aj_new(AJ_OBJ); aj_set_str(mb, "host", host); aj_set_str(mb, "remote_session", rsid); aj_set_num(mb, "at", (double)aa_host_now(h)); aj_set(s, "moved_back", mb);
+        aa_host_put(h, AC_COLL_SESSIONS, sidc, s);
+    }
+    aj *ev = aj_new(AJ_OBJ); aj_set_str(ev, "k", "status");
+    { char m[600]; snprintf(m, sizeof m, "Moved back from %s (restart-based: no process was transferred). The same commit, staged and unstaged changes%s are in %s; the next message starts the agent here.", host, nu ? " and chosen files" : "", wt); aj_set_str(ev, "t", m); }
+    aa_host_event(h, sidc, ev);
+    aj_set_str(rec, "state", "returned"); mig_save(h, sidc, rec); aj_free(rec); aa_buf_free(&o);
+    jw_kstr(w, "state", "returned"); jw_kstr(w, "cwd", wt); jw_kstr(w, "branch", br);
+    jw_kstr(w, "note", "restart-based: the work came back; the agent starts again here with the next message");
     return 0;
 }

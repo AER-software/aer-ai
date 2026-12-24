@@ -24,19 +24,21 @@ static bool version_ok(const char *v) {
 }
 
 /* ssh to the host running a fixed shell line; optional stdin bytes; output into out */
-int cmd_ssh_run(aa_host *h, const char *host_id, const char *line, const void *in, size_t inn, aa_buf *out, aa_buf *err) {
+/* merge: stderr joins out (messages); otherwise stdout alone is kept and stderr discarded (file bytes). Over cap: E_INVALID */
+static int ssh_exec(aa_host *h, const char *host_id, const char *line, const void *in, size_t inn, aa_buf *out, size_t cap, bool merge, aa_buf *err) {
     aa_strv v = {0}; int rc = cmd_host_ssh_argv(h, host_id, &v, err); if (rc) { aa_strv_free(&v); return rc; }
     aa_strv_push(&v, line);
     signal(SIGPIPE, SIG_IGN); /* a host that hangs up mid-upload is an error, not a crash (the host server ignores it too) */
-    aa_proc p; aa_spawn_opts o = { .argv = (const char *const *)v.v, .merge_stderr = true };
+    aa_proc p; aa_spawn_opts o = { .argv = (const char *const *)v.v, .merge_stderr = merge }; bool over = false;
     if (aa_proc_spawn(&p, &o)) { aa_strv_free(&v); aa_buf_puts(err, "could not start ssh"); return E_UNAVAILABLE; }
     aa_strv_free(&v);
     size_t off = 0; int64_t end = aa_mono_ms() + 120000;
     if (!in || !inn) { close(p.in); p.in = -1; } else aa_set_nonblock(p.in);
     for (;;) { /* write stdin and drain output together, so neither side can block the other */
-        struct pollfd pf[2] = { { p.out, POLLIN, 0 }, { p.in, POLLOUT, 0 } };
+        struct pollfd pf[3] = { { p.out, POLLIN, 0 }, { p.in, POLLOUT, 0 }, { p.err, POLLIN, 0 } }; /* a closed end is -1, which poll skips */
         int64_t left = end - aa_mono_ms(); if (left <= 0) { aa_proc_stop(&p, 100, 100); aa_proc_close_fds(&p); aa_buf_puts(err, "the host did not answer in time"); return E_UNAVAILABLE; }
-        if (poll(pf, p.in >= 0 ? 2 : 1, (int)left) < 0) continue;
+        if (poll(pf, 3, (int)left) < 0) continue;
+        if (p.err >= 0 && (pf[2].revents & (POLLIN | POLLHUP | POLLERR))) { char b[4096]; if (read(p.err, b, sizeof b) <= 0) { close(p.err); p.err = -1; } } /* discarded, never left to fill */
         if (p.in >= 0 && (pf[1].revents & (POLLOUT | POLLERR | POLLHUP))) {
             ssize_t k = write(p.in, (const char *)in + off, inn - off > 65536 ? 65536 : inn - off);
             if (k > 0) off += (size_t)k;
@@ -46,13 +48,20 @@ int cmd_ssh_run(aa_host *h, const char *host_id, const char *line, const void *i
         if (pf[0].revents & (POLLIN | POLLHUP | POLLERR)) {
             char b[4096]; ssize_t k = read(p.out, b, sizeof b);
             if (k <= 0) break;
-            if (out->n < (1u << 20)) aa_buf_put(out, b, (size_t)k);
+            if (out->n + (size_t)k <= cap) aa_buf_put(out, b, (size_t)k); else { over = true; if (!merge) break; } /* a file over the limit: stop reading */
         }
     }
     if (p.in >= 0) { close(p.in); p.in = -1; }
+    if (over && !merge) { aa_proc_stop(&p, 100, 100); aa_proc_close_fds(&p); aa_buf_puts(err, "the file is larger than allowed"); return E_INVALID; }
     aa_proc_wait(&p, 10000); aa_proc_close_fds(&p);
     int code = aa_proc_exit_code(&p);
     return code ? -code : 0;
+}
+int cmd_ssh_run(aa_host *h, const char *host_id, const char *line, const void *in, size_t inn, aa_buf *out, aa_buf *err) {
+    return ssh_exec(h, host_id, line, in, inn, out, 1u << 20, true, err);
+}
+int cmd_ssh_fetch(aa_host *h, const char *host_id, const char *line, aa_buf *out, size_t cap, aa_buf *err) {
+    return ssh_exec(h, host_id, line, NULL, 0, out, cap, false, err);
 }
 
 /* `aer-ai --json version` through path on the host: 0 and fields, or <0 */

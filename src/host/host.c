@@ -393,6 +393,8 @@ aa_host *aa_host_open(const char *dir, const aa_host_opts *o, const char **err) 
     h->sched = aa_sched_new(h->o.capacity, 60000);
     if (mkdir(dir, 0700) && errno != EEXIST) { *err = "cannot create state directory"; free(h); return NULL; }
     chmod(dir, 0700);
+    { char mk[PATH_MAX]; struct stat ms; snprintf(mk, sizeof mk, "%s/RESTORING", dir); /* `aer-ai data restore` stopped part way: its files are mixed */
+      if (!lstat(mk, &ms)) { *err = "a restore did not finish here; run `aer-ai data restore` again (the folder it names in RESTORING holds the state from before)"; aa_sched_free(h->sched); free(h); return NULL; } }
     h->j = aa_journal_open(dir, h->o.durable, err);
     if (!h->j) { aa_sched_free(h->sched); free(h); return NULL; }
     h->replaying = true;

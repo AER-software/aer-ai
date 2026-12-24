@@ -1373,15 +1373,15 @@ static void new_view(aa_ui *u, aa_canvas *cv, double x, double y, double w, doub
     yy += 12;
     if (u->nproj > 1) { /* F050 linked folders: other projects this session may also read and change */
         tx(cv, x + pad, yy + cv->ascent, "Also give the agent access to", AA_FONT_UI, u->th.muted); yy += cv->line + 6;
-        double lx = x + pad;
-        for (int i = 0; i < u->nproj && i < 8; i++) {
-            if (i == u->proj_sel) continue;
-            const char *b = strrchr(u->projects[i], '/'); b = b && b[1] ? b + 1 : u->projects[i];
-            double pw = ms(cv, b, AA_FONT_UI) + 32; if (pw < 72) pw = 72;
-            if (lx + pw > x + w - pad) { lx = x + pad; yy += 30; }
-            pill(u, cv, lx, yy, pw, u->touch ? 36 : 24, b, (u->link_mask >> i) & 1, hovered(u, H_LINK, i), H_LINK, i); lx += pw + 3;
+        for (int i = 0; i < u->nproj && i < 8; i++, yy += rh + 2) { /* full paths: two folders can share a name */
+            if (i == u->proj_sel) { yy -= rh + 2; continue; }
+            bool on = (u->link_mask >> i) & 1;
+            if (on || hovered(u, H_LINK, i)) cv->fill(cv->ctx, x + pad, yy, w - 2 * pad, rh, 6, u->th.raised);
+            tx(cv, x + pad + 8, yy + (rh - cv->line) / 2 + cv->ascent, on ? "✓" : "+", AA_FONT_UI, on ? u->th.accent : u->th.muted);
+            tx_fit(cv, x + pad + 28, yy + (rh - cv->line) / 2 + cv->ascent, w - 2 * pad - 40, u->projects[i], AA_FONT_MONO, on ? u->th.text : u->th.muted);
+            hit(u, x + pad, yy, w - 2 * pad, rh, H_LINK, i);
         }
-        yy += (u->touch ? 36 : 24) + 16;
+        yy += 12;
     }
     tx(cv, x + pad, yy + cv->ascent, "Agent", AA_FONT_UI, u->th.muted); yy += cv->line + 6;
     double bx = x + pad;

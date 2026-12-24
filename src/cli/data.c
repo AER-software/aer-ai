@@ -28,7 +28,7 @@ typedef struct { char rel[PATH_MAX]; } fent;
 
 /* the state's own files: top-level regular files and the per-repository settings under repos/ */
 static bool skip_name(const char *n) {
-    return !strcmp(n, "host.lock") || !strncmp(n, "host.log", 8) || strstr(n, ".sock") || strstr(n, ".tmp") || strstr(n, ".corrupt") || !strcmp(n, "MANIFEST");
+    return !strcmp(n, "host.lock") || !strncmp(n, "host.log", 8) || strstr(n, ".sock") || strstr(n, ".tmp") || strstr(n, ".corrupt") || !strcmp(n, "MANIFEST") || !strcmp(n, "RESTORING");
 }
 /* -1 when there are more than max (never a silent partial list) */
 static int list_files(const char *dir, fent *f, int max) {
@@ -124,7 +124,7 @@ static int rm_tree(const char *p) { /* nftw refuses a plain file on Darwin */
 /* authority is never brought back by a restore: whatever grants trust or access stays exactly as it is now,
  * so something revoked after the backup stays revoked. The one list of it (new kinds of authority go here):
  * whole collections, trust fields of projects, settings entries by id prefix, and a page's link digest. */
-static const aa_coll_id AUTH[] = { AC_COLL_DEVICES, AC_COLL_GRANTS, AC_COLL_SOURCES, AC_COLL_HOSTS, AC_COLL_ORG };
+static const aa_coll_id AUTH[] = { AC_COLL_DEVICES, AC_COLL_GRANTS, AC_COLL_SOURCES, AC_COLL_ROUTES, AC_COLL_HOSTS, AC_COLL_ORG };
 static const char *const PROJ_TRUST[] = { "trusted_hash", "agent_config_trusted", "agent_config_hash", "project_config_trusted" };
 static const char *const SET_AUTH[] = { "abrowser:allow:", "desktop", "org_policy" };
 static bool set_auth(const char *id) { for (size_t k = 0; k < sizeof SET_AUTH / sizeof *SET_AUTH; k++) if (!strncmp(id, SET_AUTH[k], strlen(SET_AUTH[k]))) return true; return false; }
@@ -219,6 +219,8 @@ int aa_data_cmd(const char *state, int ac, char **av) {
     if (!f || !g) goto out;
     if (!strcmp(sub, "backup")) {
         if (ac < 2 || av[1][0] != '/') { fputs("usage: aer-ai data backup /absolute/new/folder\n", stderr); rc = 2; goto out; }
+        { char mk[PATH_MAX + 16]; struct stat ms; snprintf(mk, sizeof mk, "%s/RESTORING", state);
+          if (!lstat(mk, &ms)) { fputs("aer-ai: a restore did not finish here, so these files are mixed; finish it first (aer-ai data restore)\n", stderr); goto out; } }
         if (mkdir(av[1], 0700)) { fprintf(stderr, "aer-ai: %s: %s (choose a new folder)\n", av[1], strerror(errno)); goto out; }
         int n = list_files(state, f, MAXF);
         if (n < 0 || copy_set(state, av[1], f, n, true)) goto out;
@@ -226,13 +228,18 @@ int aa_data_cmd(const char *state, int ac, char **av) {
     } else if (!strcmp(sub, "restore")) {
         if (ac < 2 || av[1][0] != '/') { fputs("usage: aer-ai data restore /absolute/backup/folder [--yes]\n", stderr); rc = 2; goto out; }
         int nb = 0; char ver[32] = "?"; if (check_backup(av[1], f, &nb, ver, sizeof ver)) goto out;
-        int nc = list_files(state, g, MAXF); if (nc < 0) goto out;
+        char mk[PATH_MAX + 16], prev[PATH_MAX + 64] = ""; snprintf(mk, sizeof mk, "%s/RESTORING", state);
+        { char *mb = NULL; size_t ml = 0; if (!read_all(mk, &mb, &ml)) { snprintf(prev, sizeof prev, "%.*s", (int)strcspn(mb, "\n"), mb); free(mb); } }
+        if (*prev && (prev[0] != '/' || !is_state_dir(prev))) { fprintf(stderr, "aer-ai: an unfinished restore left %s, which does not name a usable copy; nothing was done\n", mk); goto out; }
+        if (*prev) printf("An earlier restore did not finish; the state before it (in %s) counts as now.\n", prev);
+        const char *cur = *prev ? prev : state; /* never a half-swapped state: its authority could be the backup's */
+        int nc = list_files(cur, g, MAXF); if (nc < 0) goto out;
         long cb[AC_COLL__COUNT] = {0}, cc[AC_COLL__COUNT] = {0};
-        if (counts(av[1], f, nb, cb, NULL) || counts(state, g, nc, cc, &auth)) goto out;
+        if (counts(av[1], f, nb, cb, NULL) || counts(cur, g, nc, cc, &auth)) goto out;
         for (size_t k = 0; k < sizeof AUTH / sizeof *AUTH; k++) cb[AUTH[k]] = cc[AUTH[k]];
         printf("Backup from aer-ai %s (this is %s). What changes:\n", ver, AA_VERSION);
         for (int c = 0; c < AC_COLL__COUNT; c++) if (cb[c] || cc[c]) printf("  %-10s now %ld, after restore %ld\n", aa_coll_name((aa_coll_id)c), cc[c], cb[c]);
-        puts("Trust and access stay as they are now: paired devices, app grants, webhook sources, added hosts, organization, project trust, app approvals and shared page links.");
+        puts("Trust and access stay as they are now: paired devices, app grants, webhook sources, chat routes, added hosts, organization, project trust, app approvals and shared page links.");
         if (!yes) { puts("Nothing changed. Run again with --yes to restore; the current files are kept beside the state folder."); rc = 0; goto out; }
         /* built complete in a staging folder beside the state (same file system); the live state changes only once it opened and took the current authority */
         long long now = (long long)time(NULL);
@@ -243,13 +250,18 @@ int aa_data_cmd(const char *state, int ac, char **av) {
         int ns = ar ? -1 : list_files(stg, f, MAXF);
         if (ns < 0) { fprintf(stderr, "aer-ai: the backup did not open with the current trust carried over (%s); nothing was changed\n", err ? err : "could not write it"); rm_tree(stg); goto out; }
         char aside[PATH_MAX + 64]; snprintf(aside, sizeof aside, "%s.before-restore-%lld", state, now);
-        if (mkdir(aside, 0700) || copy_set(state, aside, g, nc, true)) { fprintf(stderr, "aer-ai: could not keep the current files in %s; nothing was changed\n", aside); rm_tree(stg); goto out; }
-        for (int i = 0; i < nc; i++) { char p[PATH_MAX * 2]; snprintf(p, sizeof p, "%s/%s", state, g[i].rel); unlink(p); }
+        if (*prev) snprintf(aside, sizeof aside, "%s", prev); /* the earlier copy is still the state to go back to */
+        else if (mkdir(aside, 0700) || copy_set(state, aside, g, nc, true)) { fprintf(stderr, "aer-ai: could not keep the current files in %s; nothing was changed\n", aside); rm_tree(stg); goto out; }
+        { char ml[PATH_MAX + 80]; int mn = snprintf(ml, sizeof ml, "%s\n", aside); if (!*prev && write_all(mk, ml, (size_t)mn)) { fprintf(stderr, "aer-ai: could not mark the restore as started; nothing was changed\n"); rm_tree(stg); goto out; } }
+        int sfd = open(state, O_RDONLY | O_CLOEXEC); if (sfd >= 0) { fsync(sfd); close(sfd); } /* the marker is durable before any file moves */
+        int nl = list_files(state, g, MAXF); for (int i = 0; i < nl; i++) { char p[PATH_MAX * 2]; snprintf(p, sizeof p, "%s/%s", state, g[i].rel); unlink(p); }
         for (int i = 0; i < ns; i++) {
             char a1[PATH_MAX * 2], b1[PATH_MAX * 2]; snprintf(a1, sizeof a1, "%s/%s", stg, f[i].rel); snprintf(b1, sizeof b1, "%s/%s", state, f[i].rel);
             if (mkdirs_for(state, f[i].rel) || rename(a1, b1)) { fprintf(stderr, "aer-ai: restore failed part way; the previous files are in %s (aer-ai data restore %s --yes puts them back)\n", aside, aside); goto out; }
         }
         rm_tree(stg);
+        if (unlink(mk) && errno != ENOENT) { fprintf(stderr, "aer-ai: restored, but %s could not be removed; remove it to let the host start\n", mk); goto out; }
+        { int dfd = open(state, O_RDONLY | O_CLOEXEC); if (dfd >= 0) { fsync(dfd); close(dfd); } }
         printf("Restored. The previous files are in %s; restoring that folder undoes this.\n", aside); rc = 0;
     } else {
         char wt[PATH_MAX + 16]; snprintf(wt, sizeof wt, "%s/worktrees", state);

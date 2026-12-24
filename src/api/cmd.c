@@ -135,6 +135,7 @@ static const aa_cmd T[] = {
     { "hosts.map_path", NULL, NULL, "Confirm which folder on a host holds a local repository (same root commit required, not the same name)", "host_id:s*,local_path:s*,remote_path:s*", true, c_hosts_map_path },
     { "session.migrate", NULL, NULL, "Move a stopped session to another machine (restart-based): checkpoint commit, staged, unstaged and chosen untracked files plus a summary, verify them there, then hand over", "session_id:s*,host_id:s*,untracked:a,prompt:s,lease_s:i,fixture_scenario:s", true, c_session_migrate },
     { "session.migrate_status", NULL, NULL, "State of a move; reconciles a hand-over whose answer was lost", "session_id:s*", true, c_session_migrate_status },
+    { "session.migrate_back", NULL, NULL, "Bring a moved session back here (restart-based): checkpoint its work on the other machine once the agent there has stopped, bring and check every file, rebuild it in a new worktree here, prove it matches, then continue here", "session_id:s*,untracked:a", true, c_session_migrate_back },
     { "session.share", NULL, NULL, "Let a person take part in a session as observer (follows) or editor (sends, decides); owner only", "session_id:s*,principal:s*,role:s", true, c_session_share },
     { "session.unshare", NULL, NULL, "Remove a person from a session; owner only", "session_id:s*,principal:s*", true, c_session_unshare },
     { "session.transfer_owner", NULL, NULL, "Hand a session to one of its editors; you stay an editor", "session_id:s*,principal:s*", true, c_session_transfer_owner },

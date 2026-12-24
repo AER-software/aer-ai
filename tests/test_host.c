@@ -1642,7 +1642,29 @@ char q2[600];
             snprintf(c3, sizeof c3, "cd '%s' && [ \"$(git rev-parse HEAD)\" = \"$(git -C '%s/lrepo' rev-parse HEAD)\" ] && git diff --cached --name-only | grep -qx a && git diff --name-only | grep -qx b && grep -q todo 'notes dir/to do.txt' && [ ! -e private.txt ]", rwt, wd);
             CHECK(system(c3) == 0); }
           snprintf(c3, sizeof c3, "{\"session_id\":\"%s\",\"prompt\":\"more\"}", MS); r = call(&CLI, "session.send", c3); CHECK_STR(errcode(r), "conflict"); aj_free(r);
-          snprintf(c3, sizeof c3, "{\"worker_id\":\"%s\"}", aj_str(mv, "worker", "")); r = call(&CLI, "workers.status", c3); CHECK(ok(r) && *aj_str(aj_get(r, "worker"), "state", "")); aj_free(r); }
+          snprintf(c3, sizeof c3, "{\"worker_id\":\"%s\"}", aj_str(mv, "worker", "")); r = call(&CLI, "workers.status", c3); CHECK(ok(r) && *aj_str(aj_get(r, "worker"), "state", "")); aj_free(r);
+          { /* F096 moving back: the work done there returns, proven the same; a drop leaves it there */
+            char rwt[900], qb[900]; snprintf(rwt, sizeof rwt, "%s", aj_str(aj_get(obj_get_s(H, MS), "moved_to"), "cwd", ""));
+            snprintf(c3, sizeof c3, "cd '%s' && echo c > c && git add c && git -c user.email=t@t -c user.name=t commit -qm three && echo st2 >> a && git add a && echo un2 >> b && echo n2 > 'notes dir/back.txt'", rwt);
+            CHECK(system(c3) == 0);
+            snprintf(qb, sizeof qb, "{\"session_id\":\"%s\",\"untracked\":[\"notes dir/back.txt\"]}", MS);
+            { aa_caller mob = { "mobile", "phone", NULL, "local-user", "" }; r = call(&mob, "session.migrate_back", qb); CHECK_STR(errcode(r), "permission_denied"); aj_free(r); }
+            snprintf(fp, sizeof fp, "%s/failpat-w47b.example", wd); { FILE *x = fopen(fp, "w"); if (x) { fputs("cat \"$HOME", x); fclose(x); } }
+            bool busy = true; /* the fixture agent there finishes its turn first */
+            for (int i = 0; i < 100 && busy; i++) { r = call(&CLI, "session.migrate_back", qb); busy = strstr(aj_str(aj_get(r, "error"), "message", ""), "still working") != NULL; if (!busy) { CHECK_STR(errcode(r), "conflict"); } aj_free(r); if (busy) usleep(100000); }
+            CHECK(!busy);
+            snprintf(c3, sizeof c3, "{\"session_id\":\"%s\"}", MS); r = call(&CLI, "session.migrate_status", c3); CHECK_STR(aj_str(r, "phase", ""), "transfer"); CHECK_STR(aj_str(r, "state", ""), "failed"); aj_free(r);
+            CHECK(aj_get(obj_get_s(H, MS), "moved_to") != NULL && !*aj_str(obj_get_s(H, MS), "migrating", "")); /* still there, unlocked */
+            unlink(fp);
+            r = call(&CLI, "session.migrate_back", qb); CHECK(ok(r)); CHECK_STR(aj_str(r, "state", ""), "returned");
+            char lwt[900]; snprintf(lwt, sizeof lwt, "%s", aj_str(r, "cwd", "")); aj_free(r);
+            snprintf(c3, sizeof c3, "cd '%s' && [ \"$(git rev-parse HEAD)\" = \"$(git -C '%s' rev-parse HEAD)\" ] && git diff --cached --name-only | grep -qx a && git diff --name-only | grep -qx b && grep -q un2 b && grep -q n2 'notes dir/back.txt' && [ -f c ]", lwt, rwt);
+            CHECK(system(c3) == 0);
+            CHECK(aj_get(obj_get_s(H, MS), "moved_to") == NULL && !strcmp(aj_str(obj_get_s(H, MS), "cwd", ""), lwt));
+            snprintf(c3, sizeof c3, "{\"session_id\":\"%s\",\"prompt\":\"continue here\"}", MS); r = call(&CLI, "session.send", c3); CHECK(ok(r)); aj_free(r);
+            CHECK(pump_until(MS, "succeeded"));
+            r = call(&CLI, "session.migrate_back", qb); CHECK_STR(errcode(r), "conflict"); aj_free(r); /* nothing left there to bring back */
+          } }
         for (int i = 0; i < 2; i++) { snprintf(c3, sizeof c3, "AER_AI_STATE='%s/r-%s' '%s/aer-ai' host stop >/dev/null 2>&1", wd, hosts[i], bdir); if (system(c3)) {} }
         unsetenv("AER_AI_SSH");
         /* the remote side: a worker whose lease is not renewed stops itself */
