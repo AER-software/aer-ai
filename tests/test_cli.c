@@ -107,12 +107,18 @@ int main(void) {
     snprintf(c, sizeof c, "%s/worktrees/clean", st); CHECK(stat(c, &sb) != 0);
     { /* F015 updates from a local manifest and package, on a copy of this binary */
         char ub[700], up[700], st2[700]; snprintf(ub, sizeof ub, "%s/bin/aer-ai", root); snprintf(up, sizeof up, "%s/upd", root); snprintf(st2, sizeof st2, "%s/state2", root);
-        snprintf(c, sizeof c, "mkdir -p '%s/bin' '%s' && cp '%s' '%s' && cp '%s' '%s/aer-ai-pkg' && h=$(sha256sum '%s/aer-ai-pkg' 2>/dev/null || shasum -a 256 '%s/aer-ai-pkg') && "
+        snprintf(c, sizeof c, "mkdir -p '%s/bin' '%s' && cp '%s' '%s' && cp '%s' '%s/aer-ai-same' && "
+                 "perl -0777 -pe 's/(\\naer-ai-version:)[0-9.]+\\n/${1}9.9.9\\n/' '%s' > '%s/aer-ai-pkg' && chmod 755 '%s/aer-ai-pkg' && "
+                 "{ ! command -v codesign >/dev/null || codesign -f -s - '%s/aer-ai-pkg' 2>/dev/null; } && "
+                 "cur=$('%s' --json version | sed 's/.*\"version\":\"\\([^\"]*\\)\".*/\\1/') && "
+                 "h=$(sha256sum '%s/aer-ai-pkg' 2>/dev/null || shasum -a 256 '%s/aer-ai-pkg') && s=$(sha256sum '%s/aer-ai-same' 2>/dev/null || shasum -a 256 '%s/aer-ai-same') && "
                  "printf '{\"product\":\"aer-ai\",\"version\":\"9.9.9\",\"file\":\"aer-ai-pkg\",\"sha256\":\"%%s\"}' \"${h%%%% *}\" > '%s/new.json' && "
-                 "printf '{\"product\":\"aer-ai\",\"version\":\"0.0.1\",\"file\":\"aer-ai-pkg\",\"sha256\":\"%%s\"}' \"${h%%%% *}\" > '%s/old.json' && "
+                 "printf '{\"product\":\"aer-ai\",\"version\":\"9.9.9\",\"file\":\"aer-ai-same\",\"sha256\":\"%%s\"}' \"${s%%%% *}\" > '%s/lie.json' && "
+                 "printf '{\"product\":\"aer-ai\",\"version\":\"%%s\",\"file\":\"aer-ai-same\",\"sha256\":\"%%s\"}' \"$cur\" \"${s%%%% *}\" > '%s/old.json' && "
                  "printf '{\"product\":\"aer-ai\",\"version\":\"9.9.9\",\"file\":\"../bin/aer-ai\",\"sha256\":\"%%s\"}' \"${h%%%% *}\" > '%s/esc.json'",
-                 root, up, cli, ub, cli, up, up, up, up, up, up);
+                 root, up, cli, ub, cli, up, cli, up, up, up, cli, up, up, up, up, up, up, up, up);
         CHECK(run(c) == 0);
+        snprintf(c, sizeof c, "'%s' update check '%s/lie.json' 2>&1", ub, up); CHECK(run(c) == 1 && strstr(out, "as its manifest claims")); /* the version comes from the file, not the manifest */
         snprintf(c, sizeof c, "AER_AI_NO_FSYNC=1 AA_FAKE_AGENT='%s' '%s' --state '%s' doctor >/dev/null && '%s' --state '%s' host stop >/dev/null", fa, ub, st2, ub, st2); CHECK(run(c) == 0);
         snprintf(c, sizeof c, "'%s' update check '%s/new.json'", ub, up); CHECK(run(c) == 0 && strstr(out, "update is available"));
         snprintf(c, sizeof c, "'%s' update apply '%s/new.json' --yes", ub, up); CHECK(run(c) == 1 && strstr(out, "cannot be shown") && strstr(out, "Not applied")); /* not signed by this program's developer: refused */

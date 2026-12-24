@@ -8,9 +8,11 @@
  *   uninstall [--yes] [--remove-data]  remove this program (and the kept previous version); the data folder stays
  *                                   unless asked, projects and agent sign-ins are never touched; host stopped
  * The state format does not change between these versions, so the previous binary still reads the data.
- * Who made it: the hash only proves the package is the one its manifest names. On macOS the staged file must pass
- * the system's code-signature check and carry this program's Team ID; where that cannot be shown (Linux, or an
- * unsigned / ad-hoc build) apply refuses unless the person vouches for the file with --trust-unsigned. */
+ * Who made it: the hash only proves the package is the one its manifest names. On macOS this program's own
+ * signature must chain to Apple (ad-hoc does not), and the package, then the staged file, must satisfy the
+ * requirement "anchor apple generic, this identifier, this Team ID"; where that cannot be shown (Linux, or an
+ * unsigned / ad-hoc build) apply refuses unless the person vouches for the file with --trust-unsigned.
+ * Which version: read from the package's own bytes (covered by its signature), never only from the manifest. */
 #include "update.h"
 #include "data.h"
 #include "host/server.h"
@@ -28,35 +30,63 @@
 #ifdef __APPLE__
 #include <mach-o/dyld.h>
 /* Security.framework's C API, declared here because its headers need clang blocks (the gcc build compiles this) */
-typedef const void *CFTypeRef; typedef const void *CFURLRef; typedef const void *CFStringRef; typedef const void *CFDictionaryRef; typedef const void *SecStaticCodeRef;
+typedef const void *CFTypeRef; typedef const void *CFURLRef; typedef const void *CFStringRef; typedef const void *CFDictionaryRef; typedef const void *SecStaticCodeRef; typedef const void *SecRequirementRef;
 extern CFURLRef CFURLCreateFromFileSystemRepresentation(const void *alloc, const unsigned char *buf, long len, unsigned char isdir);
+extern CFStringRef CFStringCreateWithCString(const void *alloc, const char *s, unsigned int enc);
 extern const void *CFDictionaryGetValue(CFDictionaryRef d, const void *key);
 extern unsigned char CFStringGetCString(CFStringRef s, char *buf, long cap, unsigned int enc);
 extern void CFRelease(CFTypeRef cf);
 extern int SecStaticCodeCreateWithPath(CFURLRef path, unsigned int flags, SecStaticCodeRef *code);
-extern int SecStaticCodeCheckValidity(SecStaticCodeRef code, unsigned int flags, const void *requirement);
+extern int SecStaticCodeCheckValidity(SecStaticCodeRef code, unsigned int flags, SecRequirementRef requirement);
+extern int SecRequirementCreateWithString(CFStringRef text, unsigned int flags, SecRequirementRef *req);
 extern int SecCodeCopySigningInformation(SecStaticCodeRef code, unsigned int flags, CFDictionaryRef *info);
-extern const CFStringRef kSecCodeInfoTeamIdentifier;
+extern const CFStringRef kSecCodeInfoTeamIdentifier, kSecCodeInfoIdentifier;
 #endif
-/* the Team ID a valid code signature on path names ("" when unsigned, ad-hoc or not valid; always "" off macOS) */
-static void team_of(const char *path, char *out, size_t cap) {
-    out[0] = 0;
+static bool ident_ok(const char *v, size_t min, size_t max) { /* goes into a requirement string: no quotes or spaces */
+    size_t n = strlen(v); if (n < min || n > max) return false;
+    for (; *v; v++) if (!((*v >= 'A' && *v <= 'Z') || (*v >= 'a' && *v <= 'z') || (*v >= '0' && *v <= '9') || *v == '.' || *v == '-' || *v == '_')) return false;
+    return true;
+}
+/* true when path's code signature is valid against the requirement text (all architectures, strict); when
+ * team/ident are given, they receive its Team ID and identifier */
+static bool satisfies(const char *path, const char *req, char *team, char *ident, size_t cap) {
+    bool ok = false;
 #ifdef __APPLE__
     CFURLRef url = CFURLCreateFromFileSystemRepresentation(NULL, (const unsigned char *)path, (long)strlen(path), 0);
-    SecStaticCodeRef code = NULL; CFDictionaryRef info = NULL;
-    if (url && !SecStaticCodeCreateWithPath(url, 0, &code) && !SecStaticCodeCheckValidity(code, (1u << 0) | (1u << 4) /* all architectures, strict */, NULL)
-        && !SecCodeCopySigningInformation(code, 1u << 1 /* signing information */, &info) && info) {
-        CFStringRef t = CFDictionaryGetValue(info, kSecCodeInfoTeamIdentifier);
-        if (!t || !CFStringGetCString(t, out, (long)cap, 0x08000100 /* UTF-8 */)) out[0] = 0;
+    CFStringRef rt = CFStringCreateWithCString(NULL, req, 0x08000100 /* UTF-8 */);
+    SecStaticCodeRef code = NULL; SecRequirementRef r = NULL; CFDictionaryRef info = NULL;
+    ok = url && rt && !SecRequirementCreateWithString(rt, 0, &r) && !SecStaticCodeCreateWithPath(url, 0, &code)
+         && !SecStaticCodeCheckValidity(code, (1u << 0) | (1u << 4), r);
+    if (ok && team) {
+        ok = !SecCodeCopySigningInformation(code, 1u << 1 /* signing information */, &info) && info;
+        CFStringRef t = ok ? CFDictionaryGetValue(info, kSecCodeInfoTeamIdentifier) : NULL, id = ok ? CFDictionaryGetValue(info, kSecCodeInfoIdentifier) : NULL;
+        ok = t && id && CFStringGetCString(t, team, (long)cap, 0x08000100) && CFStringGetCString(id, ident, (long)cap, 0x08000100) && ident_ok(team, 10, 10) && ident_ok(ident, 1, 120);
     }
     if (info) CFRelease(info);
     if (code) CFRelease(code);
+    if (r) CFRelease(r);
+    if (rt) CFRelease(rt);
     if (url) CFRelease(url);
 #else
-    (void)path; (void)cap;
+    (void)path; (void)req; (void)team; (void)ident; (void)cap;
 #endif
+    return ok;
 }
-
+/* the version marker every aer-ai binary carries; a package's version is read from its own bytes */
+#define VTAG "\naer-ai-version:"
+__attribute__((used)) static const char k_version_tag[] = VTAG AA_VERSION "\n";
+static long vnum(const char *v);
+static bool embedded_version(const char *b, size_t n, char *out, size_t cap) {
+    const size_t tl = sizeof VTAG - 1;
+    for (size_t i = 0; i + tl < n; i++) {
+        if (memcmp(b + i, VTAG, tl)) continue;
+        size_t j = i + tl, k = 0; char v[32];
+        while (j < n && k + 1 < sizeof v && b[j] != '\n' && b[j]) v[k++] = b[j++];
+        v[k] = 0;
+        if (j < n && b[j] == '\n' && vnum(v) >= 0) { snprintf(out, cap, "%s", v); return true; }
+    }
+    return false;
+}
 static int read_file(const char *path, char **buf, size_t *n) {
     int fd = open(path, O_RDONLY | O_CLOEXEC); struct stat st;
     if (fd < 0 || fstat(fd, &st) || !S_ISREG(st.st_mode) || st.st_size > (1LL << 30)) { if (fd >= 0) close(fd); return -1; }
@@ -141,9 +171,15 @@ int aa_update_cmd(int ac, char **av) {
     if (!mpath) { fprintf(stderr, "aer-ai: name the update's manifest file\n"); return 2; }
     upd u; if (load(mpath, &u)) return 1;
     long cur = vnum(AA_VERSION), want = vnum(u.version);
-    char mine[64], theirs[64]; team_of(bin, mine, sizeof mine); team_of(u.pkg, theirs, sizeof theirs);
-    bool vouched = *mine && !strcmp(mine, theirs);
-    printf(vouched ? "Signed by the same developer as this program (Team ID %s).\n" : "Who made it cannot be shown here (no matching code signature%s).\n", vouched ? mine : *mine ? "" : "; this program is not signed by a developer");
+    char team[128] = "", ident[128] = "", req[400] = "", inside[32] = "";
+    bool mine_ok = satisfies(bin, "anchor apple generic", team, ident, sizeof team); /* ad-hoc and self-made certificates fail here */
+    if (mine_ok) snprintf(req, sizeof req, "anchor apple generic and identifier \"%s\" and certificate leaf[subject.OU] = \"%s\"", ident, team);
+    bool vouched = mine_ok && satisfies(u.pkg, req, NULL, NULL, 0);
+    printf(vouched ? "Signed by the same developer as this program (Team ID %s).\n" : "Who made it cannot be shown here (no matching Apple-anchored signature%s).\n", vouched ? team : mine_ok ? "" : "; this program is not signed by a developer");
+    if (!embedded_version(u.data, u.len, inside, sizeof inside) || strcmp(inside, u.version)) { /* the manifest cannot claim a version the file does not carry */
+        fprintf(stderr, "aer-ai: the package says it is %s, not %s as its manifest claims; nothing was changed\n", *inside ? inside : "no aer-ai version", u.version);
+        free(u.data); return 1;
+    }
     printf("This is aer-ai %s; the package is %s (%zu bytes, SHA-256 matches its manifest; the manifest is not signed).\n", AA_VERSION, u.version, u.len);
     int rc = 0;
     if (want <= cur) { printf("It is not newer. To go back to the version before an update, use: aer-ai update rollback\n"); rc = !strcmp(sub, "apply"); }
@@ -152,9 +188,8 @@ int aa_update_cmd(int ac, char **av) {
     else if (!yes) printf("Would keep %s as %s and put %s in its place. Run again with --yes.\n", bin, prev, u.version);
     else {
         char *cb = NULL; size_t cl = 0;
-        char staged[64] = "";
         if (read_file(bin, &cb, &cl) || write_exe(neu, u.data, u.len)) { fprintf(stderr, "aer-ai: could not stage the update; this version stays\n"); unlink(neu); rc = 1; }
-        else if (vouched && (team_of(neu, staged, sizeof staged), strcmp(staged, mine))) { fprintf(stderr, "aer-ai: the staged file's signature no longer checks out; this version stays\n"); unlink(neu); rc = 1; } /* what is renamed is what was checked */
+        else if (vouched && !satisfies(neu, req, NULL, NULL, 0)) { fprintf(stderr, "aer-ai: the staged file's signature no longer checks out; this version stays\n"); unlink(neu); rc = 1; } /* what is renamed is what was checked */
         else if (write_exe(prev, cb, cl)) { fprintf(stderr, "aer-ai: could not keep this version; it stays\n"); unlink(neu); rc = 1; }
         else if (rename(neu, bin)) { fprintf(stderr, "aer-ai: could not put the update in place: %s; this version stays\n", strerror(errno)); unlink(neu); rc = 1; }
         else { sync_dir_of(bin); printf("Updated to %s; the version before is kept as %s. Restart the host to use it.\n", u.version, prev); }
