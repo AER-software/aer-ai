@@ -60,7 +60,14 @@ static void scroll(id self, SEL _c, id ev) {
     (void)_c; CGPoint p = loc(self, ev);
     double dy = MSG(double (*)(id, SEL), ev, S("scrollingDeltaY"));
     if (!MSG(BOOL (*)(id, SEL), ev, S("hasPreciseScrollingDeltas"))) dy *= 16;
+    unsigned long fl = MSG(unsigned long (*)(id, SEL), ev, S("modifierFlags"));
+    aa_ui_set_pointer_mods(g_ui, (fl & (1ul << 17) ? AA_MOD_SHIFT : 0) | (fl & (1ul << 18) ? AA_MOD_CTRL : 0) | (fl & (1ul << 19) ? AA_MOD_ALT : 0) | (fl & (1ul << 20) ? AA_MOD_CMD : 0));
     if (aa_ui_scroll(g_ui, p.x, p.y, dy)) redraw();
+}
+static void magnify(id self, SEL _c, id ev) { /* trackpad pinch */
+    (void)_c; CGPoint p = loc(self, ev);
+    double m = MSG(double (*)(id, SEL), ev, S("magnification"));
+    if (aa_ui_pinch(g_ui, 1 + m, p.x, p.y)) redraw();
 }
 static void paste(void) {
     id pb = MSG(id (*)(id, SEL), C("NSPasteboard"), S("generalPasteboard"));
@@ -174,6 +181,7 @@ int main(int argc, char **argv) {
     class_addMethod(vc, S("mouseMoved:"), (IMP)mouse_moved, "v@:@");
     class_addMethod(vc, S("mouseExited:"), (IMP)mouse_exited, "v@:@");
     class_addMethod(vc, S("scrollWheel:"), (IMP)scroll, "v@:@");
+    class_addMethod(vc, S("magnifyWithEvent:"), (IMP)magnify, "v@:@");
     class_addMethod(vc, S("keyDown:"), (IMP)key_down, "v@:@");
     class_addMethod(vc, S("updateTrackingAreas"), (IMP)update_tracking, "v@:");
     class_addMethod(vc, S("isAccessibilityElement"), (IMP)yes, "c@:");

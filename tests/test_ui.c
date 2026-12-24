@@ -4,6 +4,7 @@
 #include "t.h"
 #include "ui/ui.h"
 #include "aer_ai/aer_ai.h"
+#include <math.h>
 #include <sys/stat.h>
 #include <limits.h>
 #include <stdlib.h>
@@ -499,7 +500,25 @@ int main(void) {
         for (int i = 0; i < 40; i++) aa_ui_scroll(u, 500, 400, -400); /* pan far away: nothing in view */
         draw(u, 1100, 720); aa_ui_describe(u, d, sizeof d); cp = strstr(d, "Canvas: "); CHECK(cp && sscanf(cp, "Canvas: %d", &sh2) == 1 && sh2 == 0);
         aa_ui_text(u, "0"); draw(u, 1100, 720); /* fit again */
+        { /* pinch: zooms about the fingers, so what is under them stays under them; Ctrl/Cmd + wheel does the same */
+            const rec *t0 = NULL; for (int i = 0; i < nR && !t0; i++) if (!strcmp(R[i].s, "Linked")) t0 = &R[i];
+            CHECK(t0 != NULL);
+            if (t0) {
+                double px = t0->x - 30, py = t0->y - 12 - CV.ascent; int q0 = 0, q1 = 0; /* the tile's corner: its title sits 30, 12 px inside it */
+                aa_ui_describe(u, d, sizeof d); cp = strstr(d, "Canvas: "); CHECK(cp && sscanf(cp, "Canvas: %*d of %*d sessions in view at %d%%", &q0) == 1);
+                CHECK(aa_ui_pinch(u, 1.5, px, py) && aa_ui_pinch(u, 4.0 / 3.0, px, py)); draw(u, 1100, 720);
+                aa_ui_describe(u, d, sizeof d); cp = strstr(d, "Canvas: "); CHECK(cp && sscanf(cp, "Canvas: %*d of %*d sessions in view at %d%%", &q1) == 1);
+                CHECK(q1 >= 2 * q0 - 1 && q1 <= 2 * q0 + 1);
+                const rec *t1 = NULL; for (int i = 0; i < nR && !t1; i++) if (!strcmp(R[i].s, "Linked")) t1 = &R[i];
+                CHECK(t1 && fabs(t1->x - 30 - px) < 1 && fabs(t1->y - 12 - CV.ascent - py) < 1); /* the tile's corner stayed under the pinch */
+                aa_ui_set_pointer_mods(u, AA_MOD_CTRL); CHECK(aa_ui_scroll(u, px, py, -100)); aa_ui_set_pointer_mods(u, 0); draw(u, 1100, 720);
+                aa_ui_describe(u, d, sizeof d); cp = strstr(d, "Canvas: "); int q2 = 0; CHECK(cp && sscanf(cp, "Canvas: %*d of %*d sessions in view at %d%%", &q2) == 1 && q2 < q1);
+                CHECK(!aa_ui_pinch(u, 0, px, py)); /* nonsense scales are ignored */
+            }
+            aa_ui_text(u, "0"); draw(u, 1100, 720);
+        }
         CHECK(click(u, "Linked")); draw(u, 1100, 720);
+        CHECK(!aa_ui_pinch(u, 2, 500, 400)); /* only the canvas zooms */
         aa_ui_describe(u, d, sizeof d); CHECK(strstr(d, "Selected: Linked") != NULL && !strstr(d, "Canvas:"));
     }
     { /* F011 the client draws the host's layout: two panes side by side, the focused one is the workspace, clicking the other focuses it */

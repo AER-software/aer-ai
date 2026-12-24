@@ -19,6 +19,7 @@
 #include <fcntl.h>
 #include <jni.h>
 #include <pthread.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -33,7 +34,7 @@ typedef struct {
     uint32_t *px; size_t npx;
     aa_ui_watch watch; bool watching;
     int wake_r, wake_w;
-    bool have_window, dirty, kb_shown, scrolling, dark;
+    bool have_window, dirty, kb_shown, scrolling, dark, pinching; double pinch_d; /* pinch_d: finger distance at the last pinch step */
     double tx, ty;
 } app;
 static app g;
@@ -205,6 +206,14 @@ static int32_t on_input(struct android_app *a, AInputEvent *ev) {
             return 1;
         }
         double x = ((double)AMotionEvent_getX(ev, 0) - g.app->contentRect.left) / g.scale, y = ((double)AMotionEvent_getY(ev, 0) - g.app->contentRect.top) / g.scale;
+        if (AMotionEvent_getPointerCount(ev) == 2 && (act == AMOTION_EVENT_ACTION_POINTER_DOWN || act == AMOTION_EVENT_ACTION_MOVE)) { /* F012 pinch; a second finger never taps */
+            double x1 = ((double)AMotionEvent_getX(ev, 1) - g.app->contentRect.left) / g.scale, y1 = ((double)AMotionEvent_getY(ev, 1) - g.app->contentRect.top) / g.scale;
+            double dx = x1 - x, dy = y1 - y, d = sqrt(dx * dx + dy * dy);
+            if (act == AMOTION_EVENT_ACTION_POINTER_DOWN || !g.pinching) { g.pinching = true; g.scrolling = true; g.pinch_d = d; aa_ui_pointer(g.ui, AA_PTR_LEAVE, 0, 0); }
+            else if (g.pinch_d > 1 && d > 1) { aa_ui_pinch(g.ui, d / g.pinch_d, (x + x1) / 2, (y + y1) / 2); g.pinch_d = d; }
+            g.dirty = true; return 1;
+        }
+        if (g.pinching) { if (act == AMOTION_EVENT_ACTION_UP || act == AMOTION_EVENT_ACTION_CANCEL) { g.pinching = false; g.scrolling = false; aa_ui_pointer(g.ui, AA_PTR_LEAVE, 0, 0); g.dirty = true; } return 1; } /* until every finger lifts */
         if (act == AMOTION_EVENT_ACTION_DOWN) {
             g.tx = x; g.ty = y; g.scrolling = false;
             aa_ui_pointer(g.ui, AA_PTR_MOVE, x, y); /* pressed state shows like hover */

@@ -1832,11 +1832,18 @@ static void canvas_fetch(aa_ui *u) {
     }
     aj_free(r);
 }
-static void canvas_zoom(aa_ui *u, double f) { /* about the viewport centre */
-    double top = 36, cx = u->cvx + (u->W / 2) / u->cvz, cy = u->cvy + ((u->H - top) / 2) / u->cvz;
+/* zooms by f keeping the canvas point under (px, py) on the screen in place */
+static void canvas_zoom_at(aa_ui *u, double f, double px, double py) {
+    double top = 36; if (u->cvz <= 0) u->cvz = 1;
+    double wx = u->cvx + px / u->cvz, wy = u->cvy + (py - top) / u->cvz;
     u->cvz *= f; if (u->cvz < 0.05) u->cvz = 0.05; if (u->cvz > 4) u->cvz = 4;
-    u->cvx = cx - (u->W / 2) / u->cvz; u->cvy = cy - ((u->H - top) / 2) / u->cvz;
+    u->cvx = wx - px / u->cvz; u->cvy = wy - (py - top) / u->cvz; u->cv_fit = false;
     canvas_fetch(u);
+}
+static void canvas_zoom(aa_ui *u, double f) { canvas_zoom_at(u, f, u->W / 2, 36 + (u->H - 36) / 2); } /* about the viewport centre */
+bool aa_ui_pinch(aa_ui *u, double scale, double x, double y) {
+    if (u->view != V_CANVAS || u->pal || !(scale > 0.2 && scale < 5)) return false;
+    canvas_zoom_at(u, scale, x, y); return true;
 }
 static void canvas_view(aa_ui *u, aa_canvas *cv, double x, double y, double w, double h) {
     cv->fill(cv->ctx, x, y, w, h, 0, u->th.bg);
@@ -2186,6 +2193,7 @@ bool aa_ui_scroll(aa_ui *u, double x, double y, double dy) {
     double lw = u->compact ? u->W : (u->W < 720 ? 220 : 260);
     bool in_list = u->view == V_WORK && (u->compact ? !u->detail : x < lw);
     (void)y;
+    if (u->view == V_CANVAS && (u->pmods & (AA_MOD_CTRL | AA_MOD_CMD))) { double f = 1 + dy * 0.004; canvas_zoom_at(u, f < 0.5 ? 0.5 : f > 2 ? 2 : f, x, y); return true; } /* Ctrl/Cmd + wheel zooms about the pointer (desktops without a pinch) */
     if (u->view == V_CANVAS) { u->cvy -= dy / (u->cvz > 0 ? u->cvz : 1); canvas_fetch(u); return true; } /* pans; the host sends the tiles now in view */
     if (in_list) { u->list_scroll -= dy; if (u->list_scroll < 0) u->list_scroll = 0; }
     else { u->tr_scroll += dy; if (u->tr_scroll < 0) u->tr_scroll = 0; }

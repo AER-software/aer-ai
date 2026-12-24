@@ -29,7 +29,7 @@ static id g_view;
 static double g_kb;          /* on-screen keyboard height over the view */
 static aa_ui_watch g_watch;
 static bool g_watching, g_dark;
-static double g_touch_y, g_touch_x; static bool g_scrolling;
+static double g_touch_y, g_touch_x, g_pinch_d; static bool g_scrolling, g_pinching; /* g_pinch_d: finger distance at the last pinch step */
 
 /* ---- keychain: one generic-password item holding "url\ntoken" ---- */
 static CFMutableDictionaryRef kc_query(void) {
@@ -98,31 +98,51 @@ static CGPoint touch_pt(id self, id touches) {
     insets in = safe(); p.x -= in.left; p.y -= in.top;
     return p;
 }
+/* F012 two fingers: their middle and distance; false unless exactly two touch the view */
+static bool two_pts(id self, id ev, double *mx, double *my, double *d) {
+    id all = MSG(id (*)(id, SEL), ev, S("allTouches")); if (!all || MSG(unsigned long (*)(id, SEL), all, S("count")) != 2) return false;
+    id arr = MSG(id (*)(id, SEL), all, S("allObjects"));
+    CGPoint a = MSG(CGPoint (*)(id, SEL, id), MSG(id (*)(id, SEL, unsigned long), arr, S("objectAtIndex:"), 0ul), S("locationInView:"), self);
+    CGPoint b = MSG(CGPoint (*)(id, SEL, id), MSG(id (*)(id, SEL, unsigned long), arr, S("objectAtIndex:"), 1ul), S("locationInView:"), self);
+    insets in = safe(); *mx = (a.x + b.x) / 2 - in.left; *my = (a.y + b.y) / 2 - in.top;
+    double dx = a.x - b.x, dy = a.y - b.y; *d = dx * dx + dy * dy; *d = *d > 0 ? __builtin_sqrt(*d) : 0;
+    return true;
+}
 static void keyboard_for_focus(id self) {
     if (aa_ui_input_focused(g_ui)) MSG(BOOL (*)(id, SEL), self, S("becomeFirstResponder"));
     else MSG(BOOL (*)(id, SEL), self, S("resignFirstResponder"));
 }
 static void t_began(id self, SEL _c, id touches, id ev) {
-    (void)_c; (void)ev; CGPoint p = touch_pt(self, touches);
+    (void)_c; double mx, my, d;
+    if (two_pts(self, ev, &mx, &my, &d)) { g_pinching = true; g_pinch_d = d; g_scrolling = true; aa_ui_pointer(g_ui, AA_PTR_LEAVE, 0, 0); redraw(); return; } /* a second finger: no tap */
+    if (g_pinching) return;
+    CGPoint p = touch_pt(self, touches);
     g_touch_x = p.x; g_touch_y = p.y; g_scrolling = false;
     aa_ui_pointer(g_ui, AA_PTR_MOVE, p.x, p.y); /* pressed state shows like hover */
     aa_ui_pointer(g_ui, AA_PTR_DOWN, p.x, p.y);
     redraw();
 }
 static void t_moved(id self, SEL _c, id touches, id ev) {
-    (void)_c; (void)ev; CGPoint p = touch_pt(self, touches);
+    (void)_c; double mx, my, d;
+    if (g_pinching) { if (two_pts(self, ev, &mx, &my, &d) && g_pinch_d > 1 && d > 1) { if (aa_ui_pinch(g_ui, d / g_pinch_d, mx, my)) redraw(); g_pinch_d = d; } return; }
+    CGPoint p = touch_pt(self, touches);
     double dy = p.y - g_touch_y;
     if (!g_scrolling && (dy > 8 || dy < -8)) { g_scrolling = true; aa_ui_pointer(g_ui, AA_PTR_LEAVE, 0, 0); }
     if (g_scrolling) { aa_ui_scroll(g_ui, g_touch_x, p.y, dy); g_touch_y = p.y; redraw(); }
 }
 static void t_ended(id self, SEL _c, id touches, id ev) {
-    (void)_c; (void)ev; CGPoint p = touch_pt(self, touches);
+    (void)_c;
+    if (g_pinching) { /* over when the last finger lifts */
+        if (MSG(unsigned long (*)(id, SEL), touches, S("count")) >= MSG(unsigned long (*)(id, SEL), MSG(id (*)(id, SEL), ev, S("allTouches")), S("count"))) { g_pinching = false; g_scrolling = false; }
+        return;
+    }
+    CGPoint p = touch_pt(self, touches);
     if (!g_scrolling) { aa_ui_pointer(g_ui, AA_PTR_UP, p.x, p.y); keyboard_for_focus(self); }
     aa_ui_pointer(g_ui, AA_PTR_LEAVE, 0, 0);
     g_scrolling = false;
     redraw();
 }
-static void t_cancelled(id self, SEL _c, id touches, id ev) { (void)self; (void)_c; (void)touches; (void)ev; g_scrolling = false; aa_ui_pointer(g_ui, AA_PTR_LEAVE, 0, 0); redraw(); }
+static void t_cancelled(id self, SEL _c, id touches, id ev) { (void)self; (void)_c; (void)touches; (void)ev; g_scrolling = false; g_pinching = false; aa_ui_pointer(g_ui, AA_PTR_LEAVE, 0, 0); redraw(); }
 /* UIKeyInput */
 static BOOL has_text(id self, SEL _c) { (void)self; (void)_c; return YES; }
 static void insert_text(id self, SEL _c, id text) {
@@ -193,7 +213,7 @@ static id load_view(id self, SEL _c) {
     Class vc = (Class)objc_getClass("AAView");
     CGRect fr = { { 0, 0 }, { 390, 844 } };
     g_view = MSG(id (*)(id, SEL, CGRect), MSG(id (*)(id, SEL), (id)vc, S("alloc")), S("initWithFrame:"), fr);
-    MSG(void (*)(id, SEL, BOOL), g_view, S("setMultipleTouchEnabled:"), NO);
+    MSG(void (*)(id, SEL, BOOL), g_view, S("setMultipleTouchEnabled:"), YES); /* F012 pinch; a second finger never taps */
     MSG(void (*)(id, SEL, id), self, S("setView:"), g_view);
     id nc = MSG(id (*)(id, SEL), C("NSNotificationCenter"), S("defaultCenter"));
     MSG(void (*)(id, SEL, id, SEL, id, id), nc, S("addObserver:selector:name:object:"), g_view, S("aaKeyboard:"), str("UIKeyboardWillChangeFrameNotification"), nil);
