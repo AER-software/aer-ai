@@ -28,7 +28,7 @@ static double lum(aa_rgba c) { return 0.2126 * lin(c.r) + 0.7152 * lin(c.g) + 0.
 double aa_contrast(aa_rgba a, aa_rgba b) { double x = lum(a), y = lum(b); if (x < y) { double t = x; x = y; y = t; } return (x + 0.05) / (y + 0.05); }
 
 /* ---------- model ---------- */
-typedef struct { char id[48], title[128], agent[32], state[24], cwd[512], branch[96], mode[8], kind[16], surface[12]; bool needs; } sess_t;
+typedef struct { char id[48], title[128], agent[32], state[24], cwd[512], branch[96], mode[8], kind[16], surface[12], host[48]; bool needs; } sess_t;
 typedef struct {
     char id[48], session[48], kind[16], op[1024], detail[4096], cwd[1024], host[64], by[64], title[128], text[2048];
     char choices[6][64]; int nchoices, rev; bool destructive, cut; int64_t expires, seen_ms;
@@ -207,7 +207,7 @@ void aa_ui_refresh(aa_ui *u) {
         for (aj *s = aj_get(v, "sessions") ? aj_get(v, "sessions")->child : NULL; s && u->nss < MAXS; s = s->next) {
             sess_t *x = &u->ss[u->nss++];
             cpy(x->id, sizeof x->id, aj_str(s, "id", "")); cpy(x->title, sizeof x->title, aj_str(s, "title", "")); cpy(x->agent, sizeof x->agent, aj_str(s, "agent", ""));
-            cpy(x->state, sizeof x->state, aj_str(s, "state", "")); cpy(x->cwd, sizeof x->cwd, aj_str(s, "cwd", "")); cpy(x->branch, sizeof x->branch, aj_str(s, "branch", ""));
+            cpy(x->state, sizeof x->state, aj_str(s, "state", "")); cpy(x->cwd, sizeof x->cwd, aj_str(s, "cwd", "")); cpy(x->branch, sizeof x->branch, aj_str(s, "branch", "")); cpy(x->host, sizeof x->host, aj_str(s, "host", "local"));
             cpy(x->mode, sizeof x->mode, aj_str(s, "mode", "")); x->needs = aj_bool(s, "needs_you", false); cpy(x->kind, sizeof x->kind, aj_str(s, "kind", "")); cpy(x->surface, sizeof x->surface, aj_str(s, "surface", ""));
         }
         aj_free(v);
@@ -217,7 +217,7 @@ void aa_ui_refresh(aa_ui *u) {
             for (aj *s = aj_get(av, "sessions") ? aj_get(av, "sessions")->child : NULL; s; s = s->next) if (!strcmp(aj_str(s, "id", ""), u->sel)) {
                 sess_t *x = &u->ss[u->nss++];
                 cpy(x->id, sizeof x->id, u->sel); cpy(x->title, sizeof x->title, aj_str(s, "title", "")); cpy(x->agent, sizeof x->agent, aj_str(s, "agent", ""));
-                cpy(x->state, sizeof x->state, aj_str(s, "state", "")); cpy(x->cwd, sizeof x->cwd, aj_str(s, "cwd", "")); cpy(x->branch, sizeof x->branch, aj_str(s, "branch", ""));
+                cpy(x->state, sizeof x->state, aj_str(s, "state", "")); cpy(x->cwd, sizeof x->cwd, aj_str(s, "cwd", "")); cpy(x->branch, sizeof x->branch, aj_str(s, "branch", "")); cpy(x->host, sizeof x->host, aj_str(s, "host", "local"));
                 cpy(x->mode, sizeof x->mode, aj_str(s, "mode", "")); x->needs = false; cpy(x->kind, sizeof x->kind, aj_str(s, "kind", "")); cpy(x->surface, sizeof x->surface, aj_str(s, "surface", ""));
                 break;
             }
@@ -1516,7 +1516,7 @@ static void palette_draw(aa_ui *u, aa_canvas *cv, double w, double h) {
     for (int i = 0; i < u->npr && yy < py + ph; i++, yy += rh) {
         bool cur = i == u->psel;
         if (cur) { cv->fill(cv->ctx, px + 6, yy, pw - 12, rh - 2, 6, u->th.raised); cv->fill(cv->ctx, px + 6, yy + 6, 3, rh - 14, 1.5, u->th.accent); }
-        static const char *const kinds[] = { "Action", "Session", "Found", "Terminal", "Project" }; /* indexed by PK_* */
+        static const char *const kinds[] = { "Action", "Session", "Found", "Terminal", "Project", "Host" }; /* indexed by PK_* */
         double kw = ms(cv, "Session", AA_FONT_UI) + 16;
         tx(cv, px + 16, yy + (rh - cv->line) / 2 + cv->ascent, kinds[u->pr[i].kind], AA_FONT_UI, u->th.muted);
         char row[340]; snprintf(row, sizeof row, "%s%s%s", u->pr[i].label, u->pr[i].sub[0] ? "  ·  " : "", u->pr[i].sub);
@@ -1608,7 +1608,7 @@ static void submit(aa_ui *u) {
 }
 static size_t prev_cp(const char *s, size_t i);
 /* ---------- F008 palette and shortcuts ---------- */
-enum { PK_ACTION, PK_SESSION, PK_HIT, PK_TERM, PK_PROJECT };
+enum { PK_ACTION, PK_SESSION, PK_HIT, PK_TERM, PK_PROJECT, PK_HOST };
 enum { A_NEW, A_INBOX, A_SESSIONS, A_CHANGES, A_BACK, A_STOP, A_RETRY, A_FORK, A_SETTINGS, A_MERGE, A_REBASE, A_AUTO, A_DISC, A_SURFACE, A__N };
 static const char *const ACTIONS[A__N] = { "New session", "Inbox", "Sessions", "Show changes / transcript", "Back to the previous session", "Stop this session", "Retry the last message", "Fork this session with the composer text", "Settings", "Merge the branch named in the composer into this session", "Rebase this session onto the branch named in the composer", "Automations", "Claude Code and Codex sessions on this computer", "Show this conversation as terminal / chat" };
 static const char *const BIND_ACTIONS[] = { "palette", "new", "inbox", "changes", NULL };
@@ -1651,6 +1651,11 @@ static size_t pal_terms(const char *q, size_t ql, char *out, size_t on, int64_t 
 }
 static void pal_update(aa_ui *u) {
     u->npr = 0; u->psel = 0;
+    if (u->pql > 5 && !strncmp(u->pq, "host:", 5)) { /* one machine's sessions */
+        const char *hid = u->pq + 5;
+        for (int i = 0; i < u->nss && u->npr < 24; i++) if (!strcmp(*u->ss[i].host ? u->ss[i].host : "local", hid)) pal_add(u, PK_SESSION, i, u->ss[i].title[0] ? u->ss[i].title : u->ss[i].id, u->ss[i].agent, u->ss[i].id, -1);
+        return;
+    }
     for (int i = 0; i < A__N; i++) if (ci_has(ACTIONS[i], u->pq, u->pql)) pal_add(u, PK_ACTION, i, ACTIONS[i], NULL, NULL, -1);
     int ns = 0;
     for (int i = 0; i < u->nss && ns < 8; i++) { /* sessions by title; worktrees by branch; terminals by the word */
@@ -1674,6 +1679,18 @@ static void pal_update(aa_ui *u) {
             snprintf(lb, sizeof lb, "New terminal in %s", b); pal_add(u, PK_PROJECT, 1, lb, path, path, -1); np++;
         }
         aj_free(pj);
+    }
+    if (u->pql) { /* machines: this computer and the added hosts; choosing one lists its sessions */
+        aj *hl = call(u, "hosts.list", "{}", false); int nh = 0;
+        for (aj *x = hl && aj_get(hl, "hosts") ? aj_get(hl, "hosts")->child : NULL; x && nh < 4; x = x->next) {
+            const char *nm = aj_str(x, "name", ""), *id = aj_str(x, "id", "");
+            if (!*id || strlen(id) > 40 || !(ci_has(nm, u->pq, u->pql) || ci_has(aj_str(x, "address", ""), u->pq, u->pql) || ci_has("host", u->pq, u->pql))) continue;
+            char lb[160], sub[120]; snprintf(lb, sizeof lb, "Host %s", nm);
+            int nc = 0; for (int i = 0; i < u->nss; i++) nc += !strcmp(*u->ss[i].host ? u->ss[i].host : "local", id);
+            snprintf(sub, sizeof sub, "%d session%s%s%s", nc, nc == 1 ? "" : "s", strcmp(id, "local") ? " · " : " · this computer", strcmp(id, "local") ? aj_str(x, "status", aj_bool(x, "trusted", false) ? "trusted" : "not verified") : "");
+            pal_add(u, PK_HOST, 0, lb, sub, id, -1); nh++;
+        }
+        aj_free(hl);
     }
     char hq[sizeof u->pq]; int64_t from, to; size_t hql = pal_terms(u->pq, u->pql, hq, sizeof hq, &from, &to);
     if (hql >= 3) { /* history, archived included: a phrase from any turn, optionally within since:/before: */
@@ -1803,6 +1820,7 @@ static void pal_activate(aa_ui *u, int i) {
     if (i < 0 || i >= u->npr) return;
     char ref[48]; cpy(ref, sizeof ref, u->pr[i].ref);
     int kind = u->pr[i].kind, idx = u->pr[i].idx; long long seq = u->pr[i].seq;
+    if (kind == PK_HOST) { snprintf(u->pq, sizeof u->pq, "host:%s", ref); u->pql = strlen(u->pq); pal_update(u); return; } /* stays open on that machine's sessions */
     pal_close(u, false);
     if (kind == PK_ACTION) { run_action(u, idx); return; }
     if (kind == PK_PROJECT && idx == 1) { /* the person's shell in that folder */

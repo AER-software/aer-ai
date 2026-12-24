@@ -400,6 +400,13 @@ int main(void) {
             CHECK(aa_ui_shortcut(u, "k", AA_MOD_CMD)); aa_ui_text(u, "terminal"); draw(u, 1100, 720);
             { bool tl = false; for (int i = 0; i < nR; i++) if (strstr(R[i].s, "Terminal · ")) tl = true; CHECK(tl); }
             aa_ui_key(u, AA_KEY_ESCAPE, 0); draw(u, 1100, 720);
+            /* hosts: this computer is listed; choosing it lists the sessions on it */
+            CHECK(aa_ui_shortcut(u, "k", AA_MOD_CMD)); aa_ui_text(u, "host"); draw(u, 1100, 720);
+            const rec *hr = NULL; for (int i = 0; i < nR && !hr; i++) if (!strncmp(R[i].s, "Host ", 5) && strstr(R[i].s, "this computer")) hr = &R[i];
+            CHECK(hr != NULL);
+            if (hr) { char hl[128]; snprintf(hl, sizeof hl, "%s", hr->s); CHECK(click(u, hl)); draw(u, 1100, 720);
+                      int nsr = 0; for (int i = 0; i < nR; i++) nsr += !strcmp(R[i].s, "Session"); CHECK(nsr >= 2 && find("Host ") == NULL); }
+            aa_ui_key(u, AA_KEY_ESCAPE, 0); draw(u, 1100, 720);
             CHECK(click(u, "1  Sessions") || click(u, "Sessions")); draw(u, 1100, 720);
         }
     }
