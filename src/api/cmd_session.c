@@ -87,6 +87,8 @@ void cmd_write_session(aa_jw *w, aa_host *h, const char *sid, const aj *s) {
     static const char *const b_fields[] = { "archived", "pinned", "unread", "settled", "git", "result_ok", "read_only", "sign_in_needed", "limit_reset_known", NULL };
     for (int i = 0; b_fields[i]; i++) { aj *v = aj_get(s, b_fields[i]); if (v && (v->t == AJ_TRUE || v->t == AJ_FALSE)) jw_kbool(w, b_fields[i], v->t == AJ_TRUE); }
     if (aj_get(s, "usage")) { jw_key(w, "usage"); jw_value(w, aj_get(s, "usage")); }
+    if (aj_get(s, "moved_to")) jw_kstr(w, "moved_to_host", aj_str(aj_get(s, "moved_to"), "host", "")); /* F096: it runs there; it can be brought back */
+    if (*aj_str(s, "migrating", "")) jw_kbool(w, "migrating", true);
     aj *q = aj_get(s, "queue"); jw_kint(w, "queued", q ? (long long)q->len : 0);
     const char *st = aj_str(s, "state", "");
     jw_kbool(w, "needs_you", !strncmp(st, "waiting_", 8) || !strcmp(st, "uncertain") || !strcmp(st, "interrupted"));

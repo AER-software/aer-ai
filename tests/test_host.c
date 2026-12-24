@@ -1638,6 +1638,9 @@ char q2[600];
           unlink(fp);
           snprintf(c3, sizeof c3, "{\"session_id\":\"%s\"}", MS); r = call(&CLI, "session.migrate_status", c3); CHECK(ok(r)); CHECK_STR(aj_str(r, "state", ""), "moved"); aj_free(r);
           const aj *mv = aj_get(obj_get_s(H, MS), "moved_to"); CHECK(mv && !strcmp(aj_str(mv, "host", ""), "hst_w47b") && *aj_str(mv, "remote_session", ""));
+          { r = call(&CLI, "session.list", "{}"); bool lm = false; /* the apps learn it moved, and where */
+            for (const aj *x = aj_get(r, "sessions") ? aj_get(r, "sessions")->child : NULL; x; x = x->next) if (!strcmp(aj_str(x, "id", ""), MS)) lm = !strcmp(aj_str(x, "moved_to_host", ""), "hst_w47b");
+            CHECK(lm); aj_free(r); }
           { char rwt[900]; snprintf(rwt, sizeof rwt, "%s", aj_str(mv, "cwd", ""));
             snprintf(c3, sizeof c3, "cd '%s' && [ \"$(git rev-parse HEAD)\" = \"$(git -C '%s/lrepo' rev-parse HEAD)\" ] && git diff --cached --name-only | grep -qx a && git diff --name-only | grep -qx b && grep -q todo 'notes dir/to do.txt' && [ ! -e private.txt ]", rwt, wd);
             CHECK(system(c3) == 0); }
@@ -1661,6 +1664,9 @@ char q2[600];
             snprintf(c3, sizeof c3, "cd '%s' && [ \"$(git rev-parse HEAD)\" = \"$(git -C '%s' rev-parse HEAD)\" ] && git diff --cached --name-only | grep -qx a && git diff --name-only | grep -qx b && grep -q un2 b && grep -q n2 'notes dir/back.txt' && [ -f c ]", lwt, rwt);
             CHECK(system(c3) == 0);
             CHECK(aj_get(obj_get_s(H, MS), "moved_to") == NULL && !strcmp(aj_str(obj_get_s(H, MS), "cwd", ""), lwt));
+            { r = call(&CLI, "session.list", "{}"); bool lm = true;
+              for (const aj *x = aj_get(r, "sessions") ? aj_get(r, "sessions")->child : NULL; x; x = x->next) if (!strcmp(aj_str(x, "id", ""), MS)) lm = aj_get(x, "moved_to_host") != NULL;
+              CHECK(!lm); aj_free(r); }
             snprintf(c3, sizeof c3, "{\"session_id\":\"%s\",\"prompt\":\"continue here\"}", MS); r = call(&CLI, "session.send", c3); CHECK(ok(r)); aj_free(r);
             CHECK(pump_until(MS, "succeeded"));
             r = call(&CLI, "session.migrate_back", qb); CHECK_STR(errcode(r), "conflict"); aj_free(r); /* nothing left there to bring back */

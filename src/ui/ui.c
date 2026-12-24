@@ -28,7 +28,7 @@ static double lum(aa_rgba c) { return 0.2126 * lin(c.r) + 0.7152 * lin(c.g) + 0.
 double aa_contrast(aa_rgba a, aa_rgba b) { double x = lum(a), y = lum(b); if (x < y) { double t = x; x = y; y = t; } return (x + 0.05) / (y + 0.05); }
 
 /* ---------- model ---------- */
-typedef struct { char id[48], title[128], agent[32], state[24], cwd[512], branch[96], mode[8], kind[16], surface[12], host[48]; bool needs; } sess_t;
+typedef struct { char id[48], title[128], agent[32], state[24], cwd[512], branch[96], mode[8], kind[16], surface[12], host[48], moved[48]; bool needs, migrating; } sess_t;
 typedef struct {
     char id[48], session[48], kind[16], op[1024], detail[4096], cwd[1024], host[64], by[64], title[128], text[2048];
     char choices[6][64]; int nchoices, rev; bool destructive, cut; int64_t expires, seen_ms;
@@ -38,7 +38,7 @@ typedef struct {
 typedef struct { char key[48], value[96], source[16], choices[160], desc[200]; bool locked, user_ok, boolean; } set_t; /* one setting as the settings view shows it */
 
 enum { V_WORK, V_INBOX, V_NEW, V_PAIR, V_CANVAS, V_SETTINGS, V_AUTO, V_DISC };
-enum { H_WM = 100, H_TAB = 1, H_SESSION, H_ALLOW, H_DENY, H_CHOICE, H_NEW, H_SEND, H_PROJECT, H_AGENT, H_MODE, H_BACK, H_STOP, H_INPUT, H_CHANGES, H_FSTAGE, H_FUNSTAGE, H_REVIEW, H_COMMIT, H_PALBG, H_PALBOX, H_PALROW, H_TILE, H_PANE, H_BULK, H_FOPEN, H_HSTAGE, H_MODEL, H_EFFORT, H_MENTION, H_STEPS, H_STPAGE, H_STFAIL, H_STEP, H_HUNSTAGE, H_HDISCARD, H_GROUP, H_SETCHOICE, H_SETRESET, H_SETEDIT, H_HTOGGLE, H_GHEAD, H_RESOLVE, H_GCONT, H_OPENEXT, H_TERM, H_ROOT, H_PALDATE, H_SCHRUN, H_SCHPAUSE, H_ROUTEON, H_DISCON, H_DISCIMP, H_SURFACE, H_DSPLIT, H_HCOLLAPSE, H_SCOPE, H_LINK };
+enum { H_WM = 100, H_TAB = 1, H_SESSION, H_ALLOW, H_DENY, H_CHOICE, H_NEW, H_SEND, H_PROJECT, H_AGENT, H_MODE, H_BACK, H_STOP, H_INPUT, H_CHANGES, H_FSTAGE, H_FUNSTAGE, H_REVIEW, H_COMMIT, H_PALBG, H_PALBOX, H_PALROW, H_TILE, H_PANE, H_BULK, H_FOPEN, H_HSTAGE, H_MODEL, H_EFFORT, H_MENTION, H_STEPS, H_STPAGE, H_STFAIL, H_STEP, H_HUNSTAGE, H_HDISCARD, H_GROUP, H_SETCHOICE, H_SETRESET, H_SETEDIT, H_HTOGGLE, H_GHEAD, H_RESOLVE, H_GCONT, H_OPENEXT, H_TERM, H_ROOT, H_PALDATE, H_SCHRUN, H_SCHPAUSE, H_ROUTEON, H_DISCON, H_DISCIMP, H_SURFACE, H_DSPLIT, H_HCOLLAPSE, H_SCOPE, H_LINK, H_MOVEBACK };
 typedef struct { double x, y, w, h; int kind, idx; char ref[96]; int rev; } hit_t;
 typedef struct { char agent[8], id[96], title[120], cwd[200], imported[48]; int64_t updated; bool busy; } disc_t; /* ref/rev: the object drawn */
 
@@ -209,7 +209,7 @@ void aa_ui_refresh(aa_ui *u) {
         for (aj *s = aj_get(v, "sessions") ? aj_get(v, "sessions")->child : NULL; s && u->nss < MAXS; s = s->next) {
             sess_t *x = &u->ss[u->nss++];
             cpy(x->id, sizeof x->id, aj_str(s, "id", "")); cpy(x->title, sizeof x->title, aj_str(s, "title", "")); cpy(x->agent, sizeof x->agent, aj_str(s, "agent", ""));
-            cpy(x->state, sizeof x->state, aj_str(s, "state", "")); cpy(x->cwd, sizeof x->cwd, aj_str(s, "cwd", "")); cpy(x->branch, sizeof x->branch, aj_str(s, "branch", "")); cpy(x->host, sizeof x->host, aj_str(s, "host", "local"));
+            cpy(x->state, sizeof x->state, aj_str(s, "state", "")); cpy(x->cwd, sizeof x->cwd, aj_str(s, "cwd", "")); cpy(x->branch, sizeof x->branch, aj_str(s, "branch", "")); cpy(x->host, sizeof x->host, aj_str(s, "host", "local")); cpy(x->moved, sizeof x->moved, aj_str(s, "moved_to_host", "")); x->migrating = aj_bool(s, "migrating", false);
             cpy(x->mode, sizeof x->mode, aj_str(s, "mode", "")); x->needs = aj_bool(s, "needs_you", false); cpy(x->kind, sizeof x->kind, aj_str(s, "kind", "")); cpy(x->surface, sizeof x->surface, aj_str(s, "surface", ""));
         }
         aj_free(v);
@@ -219,7 +219,7 @@ void aa_ui_refresh(aa_ui *u) {
             for (aj *s = aj_get(av, "sessions") ? aj_get(av, "sessions")->child : NULL; s; s = s->next) if (!strcmp(aj_str(s, "id", ""), u->sel)) {
                 sess_t *x = &u->ss[u->nss++];
                 cpy(x->id, sizeof x->id, u->sel); cpy(x->title, sizeof x->title, aj_str(s, "title", "")); cpy(x->agent, sizeof x->agent, aj_str(s, "agent", ""));
-                cpy(x->state, sizeof x->state, aj_str(s, "state", "")); cpy(x->cwd, sizeof x->cwd, aj_str(s, "cwd", "")); cpy(x->branch, sizeof x->branch, aj_str(s, "branch", "")); cpy(x->host, sizeof x->host, aj_str(s, "host", "local"));
+                cpy(x->state, sizeof x->state, aj_str(s, "state", "")); cpy(x->cwd, sizeof x->cwd, aj_str(s, "cwd", "")); cpy(x->branch, sizeof x->branch, aj_str(s, "branch", "")); cpy(x->host, sizeof x->host, aj_str(s, "host", "local")); cpy(x->moved, sizeof x->moved, aj_str(s, "moved_to_host", "")); x->migrating = aj_bool(s, "migrating", false);
                 cpy(x->mode, sizeof x->mode, aj_str(s, "mode", "")); x->needs = false; cpy(x->kind, sizeof x->kind, aj_str(s, "kind", "")); cpy(x->surface, sizeof x->surface, aj_str(s, "surface", ""));
                 break;
             }
@@ -1098,6 +1098,12 @@ static void workspace_main(aa_ui *u, aa_canvas *cv, double x, double y, double w
     char sub[700]; snprintf(sub, sizeof sub, "%s · %s · %s%s%s", s->agent, s->mode, state_label(s->state), s->cwd[0] ? " · " : "", s->cwd);
     tx_fit(cv, x + pad, yy + cv->ascent, u->touch ? bl - x - pad - 12 : w - 2 * pad, sub, AA_FONT_UI, u->th.muted); /* touch buttons are tall enough to reach this line */
     yy += cv->line + 12;
+    if (s->moved[0] || s->migrating) { /* F096: it runs on another machine now (restart-based); this one is read-only */
+        char mm[200]; snprintf(mm, sizeof mm, s->migrating ? "Moving between machines…" : "Running on %s since a move; here it is read-only.", s->moved);
+        tx_fit(cv, x + pad, yy + cv->ascent, w - 2 * pad - 180, mm, AA_FONT_UI, u->th.text);
+        if (!s->migrating) button_ref(u, cv, x + w - pad - 170, yy - 6, "Bring it back here", false, H_MOVEBACK, 0, s->id, 0);
+        yy += (u->touch ? 44 : 28) + 8;
+    }
     cv->seg(cv->ctx, x, yy, x + w, yy, 1, u->th.border);
     double ch = cv->line * 2 + 24;
     double bottom = y + h - 16 - ch;
@@ -2019,6 +2025,13 @@ static bool activate(aa_ui *u, const hit_t *t) {
         aj *r = call(u, rt ? "routes.update" : t->kind == H_SCHRUN ? "schedule.run" : t->rev ? "schedule.resume" : "schedule.pause", a.p, true); aa_buf_free(&a);
         if (r && aj_bool(r, "ok", false) && t->kind == H_SCHRUN) snprintf(u->status, sizeof u->status, "Started a run of %.80s.", u->sch[t->idx].name);
         aj_free(r); auto_load(u); return true; }
+    case H_MOVEBACK: { /* F096, bound to the session drawn */
+        if (strcmp(t->ref, u->sel)) return true;
+        aa_buf a = {0}; aa_buf_puts(&a, "{\"session_id\":"); jesc(&a, t->ref); aa_buf_putc(&a, '}');
+        snprintf(u->status, sizeof u->status, "Bringing the work back…");
+        aj *r = call(u, "session.migrate_back", a.p, true); aa_buf_free(&a);
+        if (r && aj_bool(r, "ok", false)) snprintf(u->status, sizeof u->status, "Back here in %.300s; the next message starts the agent here.", aj_str(r, "cwd", ""));
+        aj_free(r); aa_ui_refresh(u); return true; }
     case H_SURFACE: { /* F017, bound to the session drawn; rev: it was a terminal */
         if (strcmp(t->ref, u->sel)) return true;
         aa_buf a = {0}; aa_buf_puts(&a, "{\"session_id\":"); jesc(&a, t->ref); aa_buf_puts(&a, t->rev ? ",\"surface\":\"chat\"}" : ",\"surface\":\"terminal\"}");
