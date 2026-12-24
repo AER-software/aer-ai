@@ -169,12 +169,18 @@ static bool needs_host(aa_host *h) {
     return src->n > 0;
 }
 
-int aa_host_serve(aa_host *h, const char *dir, int idle_exit_ms, int tcp) {
+int aa_host_lock(const char *dir) {
     char lockp[PATH_MAX]; snprintf(lockp, sizeof lockp, "%s/host.lock", dir);
+    if (mkdir(dir, 0700) && errno != EEXIST) return -errno;
     int lk = open(lockp, O_RDWR | O_CREAT | O_CLOEXEC, 0600);
     int got = -1;
     for (int i = 0; lk >= 0 && i < 300 && (got = flock(lk, LOCK_EX | LOCK_NB)) != 0; i++) usleep(10000); /* a predecessor may be finishing its idle exit */
     if (lk < 0 || got) { if (lk >= 0) close(lk); return -EEXIST; } /* another host owns this state */
+    return lk;
+}
+
+int aa_host_serve(aa_host *h, const char *dir, int idle_exit_ms, int tcp, int lk) {
+    if (lk < 0) return -EEXIST;
     char sp[PATH_MAX];
     if (aa_sock_path(dir, sp, sizeof sp)) { close(lk); return -ENAMETOOLONG; }
     unlink(sp); /* safe: we hold the lock, so any socket file is stale */

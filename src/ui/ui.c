@@ -38,7 +38,7 @@ typedef struct {
 typedef struct { char key[48], value[96], source[16], choices[160], desc[200]; bool locked, user_ok, boolean; } set_t; /* one setting as the settings view shows it */
 
 enum { V_WORK, V_INBOX, V_NEW, V_PAIR, V_CANVAS, V_SETTINGS, V_AUTO, V_DISC };
-enum { H_WM = 100, H_TAB = 1, H_SESSION, H_ALLOW, H_DENY, H_CHOICE, H_NEW, H_SEND, H_PROJECT, H_AGENT, H_MODE, H_BACK, H_STOP, H_INPUT, H_CHANGES, H_FSTAGE, H_FUNSTAGE, H_REVIEW, H_COMMIT, H_PALBG, H_PALBOX, H_PALROW, H_TILE, H_PANE, H_BULK, H_FOPEN, H_HSTAGE, H_MODEL, H_EFFORT, H_MENTION, H_STEPS, H_STPAGE, H_STFAIL, H_STEP, H_HUNSTAGE, H_HDISCARD, H_GROUP, H_SETCHOICE, H_SETRESET, H_SETEDIT, H_HTOGGLE, H_GHEAD, H_RESOLVE, H_GCONT, H_OPENEXT, H_TERM, H_ROOT, H_PALDATE, H_SCHRUN, H_SCHPAUSE, H_ROUTEON, H_DISCON, H_DISCIMP, H_SURFACE, H_DSPLIT, H_HCOLLAPSE };
+enum { H_WM = 100, H_TAB = 1, H_SESSION, H_ALLOW, H_DENY, H_CHOICE, H_NEW, H_SEND, H_PROJECT, H_AGENT, H_MODE, H_BACK, H_STOP, H_INPUT, H_CHANGES, H_FSTAGE, H_FUNSTAGE, H_REVIEW, H_COMMIT, H_PALBG, H_PALBOX, H_PALROW, H_TILE, H_PANE, H_BULK, H_FOPEN, H_HSTAGE, H_MODEL, H_EFFORT, H_MENTION, H_STEPS, H_STPAGE, H_STFAIL, H_STEP, H_HUNSTAGE, H_HDISCARD, H_GROUP, H_SETCHOICE, H_SETRESET, H_SETEDIT, H_HTOGGLE, H_GHEAD, H_RESOLVE, H_GCONT, H_OPENEXT, H_TERM, H_ROOT, H_PALDATE, H_SCHRUN, H_SCHPAUSE, H_ROUTEON, H_DISCON, H_DISCIMP, H_SURFACE, H_DSPLIT, H_HCOLLAPSE, H_SCOPE };
 typedef struct { double x, y, w, h; int kind, idx; char ref[96]; int rev; } hit_t;
 typedef struct { char agent[8], id[96], title[120], cwd[200], imported[48]; int64_t updated; bool busy; } disc_t; /* ref/rev: the object drawn */
 
@@ -72,6 +72,7 @@ struct aa_ui {
     char rest_sel[48]; int rest_view; bool rest_detail; /* where Escape returns to */
     long long focus_seq, focus_hl; /* jump target in the transcript; highlighted turn */
     struct { char action[16], key[8]; } binds[8]; int nbinds;
+    int scope_ask; /* F003: paths outside the chosen project found at Start; the person keeps or removes them */
     char dscope[48]; /* F003: whose draft the composer holds ("" none, "new", or a session id) */ /* commit preview: exactly what Commit will contain */
     /* F012 canvas: world top-left, zoom, and the tiles the host sent for this viewport */
     double cvx, cvy, cvz; bool cv_fit; int ntl, cv_total; struct { char id[48], title[128], state[24]; double x, y; bool match; } tl[256];
@@ -185,6 +186,7 @@ static void sync_draft(aa_ui *u) {
     aj_free(r);
 }
 static void hunks_clear(aa_ui *u);
+static int out_paths(const aa_ui *u, const char *proj, size_t *at, size_t *len);
 static bool hunk_armed(const aa_ui *u, int k);
 static void term_load(aa_ui *u);
 static void term_panel(aa_ui *u, aa_canvas *cv, double x, double y, double w, double h);
@@ -1401,6 +1403,16 @@ static void new_view(aa_ui *u, aa_canvas *cv, double x, double y, double w, doub
     for (int i = 0; i < 4; i++) { double pw = ms(cv, modes[i], AA_FONT_UI) + 32; pill(u, cv, bx, yy, pw, u->touch ? 36 : 24, modes[i], i == u->mode_sel, hovered(u, H_MODE, i), H_MODE, i); bx += pw + 3; }
     yy += (u->touch ? 36 : 24) + 16;
     double ch = cv->line * 2 + 24;
+    if (u->scope_ask) {
+        size_t pa = 0, pn = 0; int n = u->nproj ? out_paths(u, u->projects[u->proj_sel], &pa, &pn) : 0;
+        if (!n) u->scope_ask = 0;
+        else {
+            char m[400]; snprintf(m, sizeof m, "%d path%s in the task %s outside this project (%.*s). Give %s to the agent?", n, n == 1 ? "" : "s", n == 1 ? "is" : "are", (int)(pn > 120 ? 120 : pn), u->input + pa, n == 1 ? "it" : "them");
+            tx_fit(cv, x + pad, yy + cv->ascent, w - 2 * pad, m, AA_FONT_UI, u->th.text); yy += cv->line + 8;
+            double bx2 = x + pad; bx2 += button(u, cv, bx2, yy, "Keep and start", true, H_SCOPE, 0) + 6; button(u, cv, bx2, yy, "Remove them", false, H_SCOPE, 1);
+            yy += (u->touch ? 44 : 28) + 10;
+        }
+    }
     composer(u, cv, x + pad, yy, w - 2 * pad, ch, "Describe the task… (Return starts the session)");
 }
 
@@ -1567,6 +1579,22 @@ static void answer(aa_ui *u, dec_t *d, const char *text) {
     aa_buf_free(&a);
     aa_ui_refresh(u);
 }
+/* F003: absolute paths in the draft (word start, optional '@') that are not inside proj; the first one's span */
+static int out_paths(const aa_ui *u, const char *proj, size_t *at, size_t *len) {
+    size_t pl = strlen(proj); while (pl > 1 && proj[pl - 1] == '/') pl--;
+    int n = 0;
+    for (size_t i = 0; i < u->in_len; i++) {
+        if (i && !isspace((unsigned char)u->input[i - 1])) continue;
+        size_t b = i + (u->input[i] == '@'); if (b >= u->in_len || u->input[b] != '/') continue;
+        size_t e = b; while (e < u->in_len && !isspace((unsigned char)u->input[e])) e++;
+        if (e - b < 2) { i = e; continue; }
+        bool in = e - b >= pl && !strncmp(u->input + b, proj, pl) && (e - b == pl || u->input[b + pl] == '/');
+        for (size_t k = b; in && k + 2 < e; k++) if (!memcmp(u->input + k, "/..", 3)) in = false;
+        if (!in) { if (!n) { *at = i; *len = e - i; } n++; }
+        i = e;
+    }
+    return n;
+}
 static void submit(aa_ui *u) {
     if (!u->in_len) return;
     if (u->view == V_PAIR) { do_pair(u); return; }
@@ -1574,6 +1602,8 @@ static void submit(aa_ui *u) {
     aa_buf a = {0};
     if (u->view == V_NEW) {
         if (!u->nproj || !u->nag) { snprintf(u->status, sizeof u->status, "Pick a project and an agent first."); return; }
+        size_t pa, pn; if (!u->scope_ask && out_paths(u, u->projects[u->proj_sel], &pa, &pn)) { u->scope_ask = 1; return; } /* asked before they go to the agent */
+        u->scope_ask = 0;
         static const char *const modes[] = { "plan", "ask", "auto", "full" };
         aa_buf_puts(&a, "{\"cwd\":"); jesc(&a, u->projects[u->proj_sel]); aa_buf_puts(&a, ",\"agent\":"); jesc(&a, u->agents[u->ag_sel]);
         aa_buf_printf(&a, ",\"mode\":\"%s\"", modes[u->mode_sel]);
@@ -1919,7 +1949,15 @@ static bool activate(aa_ui *u, const hit_t *t) {
         return true; }
     case H_DENY: { dec_t *d = dec_checked(u, t->ref, t->rev); if (d) resolve(u, d, false); return true; }
     case H_CHOICE: { dec_t *d = dec_checked(u, t->ref, t->rev); if (d && t->idx < d->nchoices) answer(u, d, d->choices[t->idx]); return true; }
-    case H_PROJECT: u->proj_sel = t->idx; return true;
+    case H_PROJECT: u->proj_sel = t->idx; u->scope_ask = 0; return true;
+    case H_SCOPE:
+        if (t->idx == 0) { submit(u); return true; } /* scope_ask is set, so Start goes ahead */
+        for (size_t pa, pn; u->nproj && out_paths(u, u->projects[u->proj_sel], &pa, &pn);) {
+            size_t e = pa + pn; while (e < u->in_len && u->input[e] == ' ') e++;
+            memmove(u->input + pa, u->input + e, u->in_len - e + 1); u->in_len -= e - pa;
+        }
+        while (u->in_len && u->input[u->in_len - 1] == ' ') u->input[--u->in_len] = 0;
+        u->caret = u->in_len; u->scope_ask = 0; return true;
     case H_AGENT: u->ag_sel = t->idx; return true;
     case H_MODEL: u->model_sel = t->idx; return true;
     case H_MENTION: mention_take(u, t->idx); u->input_focus = true; return true;

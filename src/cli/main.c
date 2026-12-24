@@ -203,17 +203,20 @@ static int host_cmd(int argc, char **argv) {
         const char *cap = getenv("AER_AI_CAPACITY"); if (cap) o.capacity = (unsigned)atoi(cap);
         char self[PATH_MAX]; self_path(self, sizeof self); o.self_exe = self;
         const char *err;
+        int lk = aa_host_lock(g_state); /* before the state is read: a host or `aer-ai data` holding it may be changing it */
+        if (lk == -17 /* EEXIST */) { fprintf(stderr, "aer-ai host: another host already serves %s\n", g_state); return 5; }
+        if (lk < 0) { fprintf(stderr, "aer-ai host: cannot lock %s\n", g_state); return 1; }
         aa_host *h = aa_host_open(g_state, &o, &err);
-        if (!h) { fprintf(stderr, "aer-ai host: %s\n", err); return 1; }
+        if (!h) { close(lk); fprintf(stderr, "aer-ai host: %s\n", err); return 1; }
         const char *ie = opt(argc, argv, "--idle-exit"), *la = opt(argc, argv, "--listen");
         int tcp = -1;
         if (la) {
             bool lan = false; for (int i = 0; i < argc; i++) if (!strcmp(argv[i], "--allow-lan")) lan = true;
             char why[300];
-            if ((tcp = aa_remote_listen(la, lan, why, sizeof why)) < 0) { fprintf(stderr, "aer-ai host: %s\n", why); aa_host_close(h); return 2; }
+            if ((tcp = aa_remote_listen(la, lan, why, sizeof why)) < 0) { fprintf(stderr, "aer-ai host: %s\n", why); aa_host_close(h); close(lk); return 2; }
             fprintf(stderr, "aer-ai host: devices can connect at http://%s/ (pair with `aer-ai devices pair`)\n", la);
         }
-        int r = aa_host_serve(h, g_state, ie ? atoi(ie) : 30000, tcp);
+        int r = aa_host_serve(h, g_state, ie ? atoi(ie) : 30000, tcp, lk);
         aa_host_close(h);
         if (r == -17 /* EEXIST */) { fprintf(stderr, "aer-ai host: another host already serves %s\n", g_state); return 5; }
         return r ? 1 : 0;

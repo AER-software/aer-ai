@@ -200,3 +200,10 @@ MCP clients; event sources (HMAC-signed webhooks); scheduled and routed runs.
 - A backup is used only when every file named in its MANIFEST hashes to the recorded SHA-256 and no listed path is absolute, has `..`, or leaves `repos/`; anything else refuses with nothing changed. The hash guards against damage, not an attacker who can rewrite both the files and the manifest; a backup folder deserves the same protection as the state folder.
 - The restore preview opens a throwaway copy, never the live state, so reading a bad backup cannot change it. The replaced files are kept beside the state folder before anything is overwritten.
 - `remove` refuses a folder without a journal or checkpoint (and `/` or the home folder), deletes only inside the state folder, does not follow symlinks (nftw FTW_PHYS), and keeps a managed copy that has uncommitted work or that git cannot read.
+- Restore never brings authority back: paired devices, app grants, webhook sources and shared page links are carried over from the current state, so anything revoked after the backup stays revoked (test_cli: a source disconnected after the backup is still gone after restoring it).
+- File lists that would exceed the backup limit abort before anything is written instead of being cut short; a backup without a journal or checkpoint is refused.
+- `remove` asks git about each managed copy again immediately before deleting it, with no fixed-size keep list; anything git cannot read is kept.
+- `host serve` takes the host lock before it reads the state (aa_host_lock), so a host starting during `aer-ai data` cannot serve state read before or during the change.
+
+## F003 paths outside the project
+- Starting a new session whose task names absolute paths (optionally @-prefixed) outside the chosen project, or with `/..`, first asks: keep them, or remove them from the task. Nothing is sent until the person answers.

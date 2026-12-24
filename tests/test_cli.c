@@ -67,13 +67,21 @@ int main(void) {
     /* F015 data: refuses while a host runs; backup, preview, restore with the old files kept; tamper check; removal */
     snprintf(c, sizeof c, "AER_AI_NO_FSYNC=1 AA_FAKE_AGENT='%s' '%s' --state '%s' doctor >/dev/null && '%s' --state '%s' data backup '%s/bk' 2>&1", fa, cli, st, cli, st, root);
     CHECK(run(c) == 1 && strstr(out, "host is running"));
+    snprintf(c, sizeof c, "AER_AI_NO_FSYNC=1 '%s' --state '%s' call sources.connect '{\"kind\":\"folder\",\"path\":\"%s\"}'", cli, st, root);
+    CHECK(run(c) == 0);
+    char src_id[64] = ""; { const char *q = strstr(out, "\"source_id\":\""); if (q) sscanf(q + 13, "%63[^\"]", src_id); } CHECK(src_id[0] != 0);
     snprintf(c, sizeof c, "'%s' --state '%s' host stop >/dev/null; sleep 1; '%s' --state '%s' data backup '%s/bk'", cli, st, cli, st, root);
     CHECK(run(c) == 0 && strstr(out, "Backed up"));
+    /* revoked after the backup: a restore must not bring it back */
+    snprintf(c, sizeof c, "AER_AI_NO_FSYNC=1 '%s' --state '%s' call sources.disconnect '{\"source_id\":\"%s\"}' && '%s' --state '%s' host stop >/dev/null; sleep 1", cli, st, src_id, cli, st);
+    CHECK(run(c) == 0);
     snprintf(c, sizeof c, "%s/bk/MANIFEST", root); CHECK(stat(c, &sb) == 0);
     snprintf(c, sizeof c, "'%s' --state '%s' data restore '%s/bk'", cli, st, root);
     CHECK(run(c) == 0 && strstr(out, "Nothing changed") && strstr(out, "What changes"));
     snprintf(c, sizeof c, "'%s' --state '%s' data restore '%s/bk' --yes", cli, st, root);
-    CHECK(run(c) == 0 && strstr(out, "previous files are in"));
+    CHECK(run(c) == 0 && strstr(out, "previous files are in") && strstr(out, "stay as they are now"));
+    snprintf(c, sizeof c, "AER_AI_NO_FSYNC=1 '%s' --state '%s' call sources.list; '%s' --state '%s' host stop >/dev/null; sleep 1", cli, st, cli, st);
+    CHECK(run(c) == 0 && !strstr(out, src_id));
     snprintf(c, sizeof c, "ls -d '%s'.before-restore-* >/dev/null", st); CHECK(run(c) == 0);
     snprintf(c, sizeof c, "echo x >> '%s/bk/journal.aaj'; '%s' --state '%s' data restore '%s/bk' --yes 2>&1", root, cli, st, root);
     CHECK(run(c) == 1 && strstr(out, "did not check out"));

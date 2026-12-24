@@ -122,6 +122,17 @@ int main(void) {
     CHECK(find("New session") != NULL);
     CHECK(find(proj) != NULL);
     CHECK(click(u, "fixture")); draw(u, 1100, 720);
+    { /* F003: paths outside the project are asked about before Start; removing them keeps the rest */
+        char t[700]; snprintf(t, sizeof t, "read @/etc/hosts and %s/a.c then %s/../x", proj, proj); aa_ui_text(u, t);
+        aa_ui_key(u, AA_KEY_ENTER, 0); draw(u, 1100, 720);
+        CHECK(find("2 paths in the task are outside this project") != NULL);
+        aa_ui_describe(u, desc, sizeof desc); CHECK(strstr(desc, "2 sessions") != NULL); /* nothing started */
+        CHECK(click(u, "Remove them")); draw(u, 1100, 720);
+        char want[600]; snprintf(want, sizeof want, "read and %s/a.c then", proj); CHECK(find(want) != NULL);
+        CHECK(find("outside this project") == NULL);
+        for (int i = 0; i < 700; i++) aa_ui_key(u, AA_KEY_BACKSPACE, 0);
+        draw(u, 1100, 720);
+    }
     aa_ui_text(u, "héllo wörld"); aa_ui_key(u, AA_KEY_BACKSPACE, 0); aa_ui_text(u, "d");
     aa_ui_key(u, AA_KEY_ENTER, 0);
     draw(u, 1100, 720);

@@ -30,25 +30,30 @@ typedef struct { char rel[PATH_MAX]; } fent;
 static bool skip_name(const char *n) {
     return !strcmp(n, "host.lock") || !strncmp(n, "host.log", 8) || strstr(n, ".sock") || strstr(n, ".tmp") || strstr(n, ".corrupt") || !strcmp(n, "MANIFEST");
 }
+/* -1 when there are more than max (never a silent partial list) */
 static int list_files(const char *dir, fent *f, int max) {
-    int n = 0; DIR *d = opendir(dir); struct dirent *e; char p[PATH_MAX * 2]; struct stat st;
-    while (d && (e = readdir(d)) && n < max) {
+    int n = 0; DIR *d = opendir(dir); struct dirent *e; char p[PATH_MAX * 2]; struct stat st; bool over = false;
+    while (d && (e = readdir(d)) && !over) {
         if (e->d_name[0] == '.' || skip_name(e->d_name)) continue;
         snprintf(p, sizeof p, "%s/%s", dir, e->d_name);
         if (lstat(p, &st)) continue;
+        if (n >= max && (S_ISREG(st.st_mode) || S_ISDIR(st.st_mode))) { over = true; break; }
         if (S_ISREG(st.st_mode)) snprintf(f[n++].rel, PATH_MAX, "%s", e->d_name);
         else if (S_ISDIR(st.st_mode) && !strcmp(e->d_name, "repos")) {
             DIR *d2 = opendir(p); struct dirent *e2;
-            while (d2 && (e2 = readdir(d2)) && n < max) {
+            while (d2 && (e2 = readdir(d2)) && !over) {
                 if (e2->d_name[0] == '.') continue;
                 char q[PATH_MAX * 3]; snprintf(q, sizeof q, "%s/%s/settings.local.conf", p, e2->d_name);
-                if (!lstat(q, &st) && S_ISREG(st.st_mode)) snprintf(f[n++].rel, PATH_MAX, "repos/%.64s/settings.local.conf", e2->d_name);
+                if (lstat(q, &st) || !S_ISREG(st.st_mode)) continue;
+                if (n >= max || strlen(e2->d_name) > 64) { over = true; break; }
+                snprintf(f[n++].rel, PATH_MAX, "repos/%s/settings.local.conf", e2->d_name);
             }
             if (d2) closedir(d2);
         }
     }
     if (d) closedir(d);
-    return n;
+    if (over) fprintf(stderr, "aer-ai: %s holds more files than a backup takes (%d); nothing was done\n", dir, max);
+    return over ? -1 : n;
 }
 static int read_all(const char *path, char **buf, size_t *n) {
     int fd = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC); struct stat st;
@@ -105,6 +110,8 @@ static int check_backup(const char *dir, fent *f, int *n, char *ver, size_t vn) 
         snprintf(f[(*n)++].rel, PATH_MAX, "%s", rel);
     }
     free(buf);
+    bool core = false; for (int i = 0; i < *n; i++) core |= !strcmp(f[i].rel, "journal.aaj") || !strcmp(f[i].rel, "checkpoint.aas");
+    if (!bad && !core) { fprintf(stderr, "aer-ai: the backup holds no journal or checkpoint\n"); bad = 1; }
     if (bad) { fprintf(stderr, "aer-ai: the backup did not check out; nothing was changed\n"); return -1; }
     return 0;
 }
@@ -114,18 +121,56 @@ static int rm_tree(const char *p) { /* nftw refuses a plain file on Darwin */
     return S_ISDIR(st.st_mode) ? nftw(p, rm_cb, 16, FTW_DEPTH | FTW_PHYS) : unlink(p);
 }
 
+/* authority is never brought back by a restore: paired devices, app grants, webhook sources and shared
+ * page links stay exactly as they are now, so something revoked after the backup stays revoked */
+static const aa_coll_id AUTH[] = { AC_COLL_DEVICES, AC_COLL_GRANTS, AC_COLL_SOURCES };
+static aj *auth_take(aa_host *h) {
+    aj *o = aj_new(AJ_OBJ);
+    for (size_t k = 0; k < sizeof AUTH / sizeof *AUTH; k++) {
+        aj *m = aj_new(AJ_OBJ); aa_coll *cl = aa_host_coll(h, AUTH[k]);
+        for (size_t i = 0; i < cl->n; i++) aj_set(m, cl->o[i].id, aj_clone(cl->o[i].v));
+        aj_set(o, aa_coll_name(AUTH[k]), m);
+    }
+    aj *ln = aj_new(AJ_OBJ); aa_coll *st = aa_host_coll(h, AC_COLL_SETTINGS);
+    for (size_t i = 0; i < st->n; i++) if (aj_get(st->o[i].v, "link_digest")) aj_set_str(ln, st->o[i].id, aj_str(st->o[i].v, "link_digest", ""));
+    aj_set(o, "links", ln);
+    return o;
+}
+static int auth_put(aa_host *h, const aj *now) {
+    for (size_t k = 0; k < sizeof AUTH / sizeof *AUTH; k++) {
+        aa_coll *cl = aa_host_coll(h, AUTH[k]);
+        while (cl->n) { char id[48]; snprintf(id, sizeof id, "%s", cl->o[cl->n - 1].id); if (aa_host_del(h, AUTH[k], id)) return -1; }
+        const aj *m = aj_get(now, aa_coll_name(AUTH[k]));
+        for (const aj *x = m ? m->child : NULL; x; x = x->next) aa_host_put(h, AUTH[k], x->key, aj_clone(x));
+    }
+    const aj *ln = aj_get(now, "links"); aa_coll *st = aa_host_coll(h, AC_COLL_SETTINGS);
+    for (size_t i = 0; i < st->n; i++) {
+        const char *was = aj_str(ln, st->o[i].id, NULL), *is = aj_str(st->o[i].v, "link_digest", NULL);
+        if ((!was && !is) || (was && is && !strcmp(was, is))) continue;
+        aj *v = aj_clone(st->o[i].v); if (was) aj_set_str(v, "link_digest", was); else aj_del(v, "link_digest");
+        char id[48]; snprintf(id, sizeof id, "%s", st->o[i].id); if (aa_host_put(h, AC_COLL_SETTINGS, id, v)) return -1;
+    }
+    return 0;
+}
+
 /* what a state holds, read with the host's own loader from a throwaway copy (the original is never opened) */
-static int counts(const char *src, const fent *f, int n, long out[AC_COLL__COUNT]) {
+static int counts(const char *src, const fent *f, int n, long out[AC_COLL__COUNT], aj **auth) {
     char tmpl[PATH_MAX]; const char *td = getenv("TMPDIR"); snprintf(tmpl, sizeof tmpl, "%s/aer-ai-preview-XXXXXX", td && *td ? td : "/tmp");
     char *t = mkdtemp(tmpl); if (!t) return -1;
     int r = copy_set(src, t, f, n, false);
     if (!r) {
         const char *err = NULL; aa_host_opts o = { .durable = false }; aa_host *h = aa_host_open(t, &o, &err);
         if (!h) { fprintf(stderr, "aer-ai: could not read %s: %s\n", src, err ? err : "?"); r = -1; }
-        else { for (int c = 0; c < AC_COLL__COUNT; c++) out[c] = (long)aa_host_coll(h, (aa_coll_id)c)->n; aa_host_close(h); }
+        else { for (int c = 0; c < AC_COLL__COUNT; c++) out[c] = (long)aa_host_coll(h, (aa_coll_id)c)->n; if (auth) *auth = auth_take(h); aa_host_close(h); }
     }
     rm_tree(t);
     return r;
+}
+static bool wt_keep(const char *p) { /* true unless git says, now, that the copy has nothing uncommitted */
+    struct stat st; if (lstat(p, &st) || !S_ISDIR(st.st_mode)) return false; /* a stray file or link: nothing of the person's in it */
+    const char *args[] = { "status", "--porcelain", "--untracked-files=all", NULL }; aa_buf o = {0};
+    bool keep = aa_git(p, args, &o, 20000) != 0 || o.n; aa_buf_free(&o);
+    return keep;
 }
 static bool is_state_dir(const char *d) {
     char p[PATH_MAX * 2]; struct stat st; const char *home = getenv("HOME");
@@ -142,53 +187,61 @@ int aa_data_cmd(const char *state, int ac, char **av) {
     char lp[PATH_MAX + 16]; snprintf(lp, sizeof lp, "%s/host.lock", state);
     int lk = open(lp, O_RDWR | O_CREAT | O_CLOEXEC, 0600);
     if (lk < 0 || flock(lk, LOCK_EX | LOCK_NB)) { if (lk >= 0) close(lk); fputs("aer-ai: the host is running; stop it first (aer-ai host stop)\n", stderr); return 1; }
-    fent *f = calloc(MAXF, sizeof *f), *g = calloc(MAXF, sizeof *g); int rc = 1;
+    fent *f = calloc(MAXF, sizeof *f), *g = calloc(MAXF, sizeof *g); int rc = 1; aj *auth = NULL;
     if (!f || !g) goto out;
     if (!strcmp(sub, "backup")) {
         if (ac < 2 || av[1][0] != '/') { fputs("usage: aer-ai data backup /absolute/new/folder\n", stderr); rc = 2; goto out; }
         if (mkdir(av[1], 0700)) { fprintf(stderr, "aer-ai: %s: %s (choose a new folder)\n", av[1], strerror(errno)); goto out; }
         int n = list_files(state, f, MAXF);
-        if (copy_set(state, av[1], f, n, true)) goto out;
+        if (n < 0 || copy_set(state, av[1], f, n, true)) goto out;
         printf("Backed up %d files to %s (managed copies and screenshots are not included)\n", n, av[1]); rc = 0;
     } else if (!strcmp(sub, "restore")) {
         if (ac < 2 || av[1][0] != '/') { fputs("usage: aer-ai data restore /absolute/backup/folder [--yes]\n", stderr); rc = 2; goto out; }
         int nb = 0; char ver[32] = "?"; if (check_backup(av[1], f, &nb, ver, sizeof ver)) goto out;
-        int nc = list_files(state, g, MAXF);
+        int nc = list_files(state, g, MAXF); if (nc < 0) goto out;
         long cb[AC_COLL__COUNT] = {0}, cc[AC_COLL__COUNT] = {0};
-        if (counts(av[1], f, nb, cb) || counts(state, g, nc, cc)) goto out;
+        if (counts(av[1], f, nb, cb, NULL) || counts(state, g, nc, cc, &auth)) goto out;
+        for (size_t k = 0; k < sizeof AUTH / sizeof *AUTH; k++) cb[AUTH[k]] = cc[AUTH[k]];
         printf("Backup from aer-ai %s (this is %s). What changes:\n", ver, AA_VERSION);
         for (int c = 0; c < AC_COLL__COUNT; c++) if (cb[c] || cc[c]) printf("  %-10s now %ld, after restore %ld\n", aa_coll_name((aa_coll_id)c), cc[c], cb[c]);
+        puts("Paired devices, app grants, webhook sources and shared page links stay as they are now.");
         if (!yes) { puts("Nothing changed. Run again with --yes to restore; the current files are kept beside the state folder."); rc = 0; goto out; }
         char aside[PATH_MAX + 64]; snprintf(aside, sizeof aside, "%s.before-restore-%lld", state, (long long)time(NULL));
         if (mkdir(aside, 0700) || copy_set(state, aside, g, nc, true)) { fprintf(stderr, "aer-ai: could not keep the current files in %s; nothing was changed\n", aside); goto out; }
         for (int i = 0; i < nc; i++) { char p[PATH_MAX * 2]; snprintf(p, sizeof p, "%s/%s", state, g[i].rel); unlink(p); }
         if (copy_set(av[1], state, f, nb, false)) { fprintf(stderr, "aer-ai: restore failed part way; the previous files are in %s (aer-ai data restore %s --yes puts them back)\n", aside, aside); goto out; }
+        const char *err = NULL; aa_host_opts o = { .durable = true }; aa_host *h = aa_host_open(state, &o, &err); /* we hold the lock */
+        if (!h) { fprintf(stderr, "aer-ai: the restored state did not open (%s); the previous files are in %s\n", err ? err : "?", aside); goto out; }
+        int ar = auth_put(h, auth); aa_host_close(h);
+        if (ar) { fprintf(stderr, "aer-ai: could not carry over the current devices and grants; the previous files are in %s (aer-ai data restore %s --yes puts them back)\n", aside, aside); goto out; }
         printf("Restored. The previous files are in %s; restoring that folder undoes this.\n", aside); rc = 0;
     } else {
         char wt[PATH_MAX + 16]; snprintf(wt, sizeof wt, "%s/worktrees", state);
-        char keep[64][PATH_MAX]; int nk = 0; long nwt = 0;
+        long nk = 0, nwt = 0;
         DIR *d = opendir(wt); struct dirent *e;
         while (d && (e = readdir(d))) { /* a managed copy with uncommitted work is kept */
             if (e->d_name[0] == '.') continue;
             nwt++;
             char p[PATH_MAX * 2]; snprintf(p, sizeof p, "%s/%s", wt, e->d_name);
-            const char *args[] = { "status", "--porcelain", NULL }; aa_buf o = {0};
-            if ((aa_git(p, args, &o, 20000) || o.n) && nk < 64) snprintf(keep[nk++], PATH_MAX, "%s", p);
-            aa_buf_free(&o);
+            if (wt_keep(p)) { nk++; printf("  kept (uncommitted work or unreadable): %s\n", p); }
         }
         if (d) closedir(d);
         printf("Removes aer ai's data in %s: sessions, transcripts, settings, schedules, paired devices, logs, screenshots, and %ld managed cop%s.\n", state, nwt - nk, nwt - nk == 1 ? "y" : "ies");
-        for (int i = 0; i < nk; i++) printf("  kept (uncommitted work or unreadable): %s\n", keep[i]);
         puts("Kept: your project folders and their branches, and agent sign-ins (Claude, Codex and others keep theirs outside this folder).");
         if (!yes) { puts("Nothing changed. Run again with --yes to remove."); rc = 0; goto out; }
         d = opendir(state); rc = d ? 0 : 1;
         while (d && (e = readdir(d))) {
             if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..") || !strcmp(e->d_name, "host.lock")) continue;
             char p[PATH_MAX * 2]; snprintf(p, sizeof p, "%s/%s", state, e->d_name);
-            if (!strcmp(e->d_name, "worktrees") && nk) { /* only the clean copies go */
-                DIR *w = opendir(p); struct dirent *x;
-                while (w && (x = readdir(w))) { if (x->d_name[0] == '.') continue; char q[PATH_MAX * 3]; snprintf(q, sizeof q, "%s/%s", p, x->d_name); bool k = false; for (int i = 0; i < nk; i++) k |= !strcmp(keep[i], q); if (!k) rm_tree(q); }
+            if (!strcmp(e->d_name, "worktrees")) { /* each copy is checked again right before it goes; a kept one keeps the folder */
+                DIR *w = opendir(p); struct dirent *x; long kept = 0;
+                while (w && (x = readdir(w))) {
+                    if (!strcmp(x->d_name, ".") || !strcmp(x->d_name, "..")) continue;
+                    char q[PATH_MAX * 3]; snprintf(q, sizeof q, "%s/%s", p, x->d_name);
+                    if (wt_keep(q)) kept++; else if (rm_tree(q)) { fprintf(stderr, "aer-ai: could not remove %s\n", q); rc = 1; }
+                }
                 if (w) closedir(w);
+                nk = kept; if (!kept) rmdir(p);
                 continue;
             }
             if (rm_tree(p)) { fprintf(stderr, "aer-ai: could not remove %s: %s\n", p, strerror(errno)); rc = 1; }
@@ -200,6 +253,6 @@ int aa_data_cmd(const char *state, int ac, char **av) {
         puts(nk ? "Removed; the kept copies are still in the worktrees folder." : "Removed.");
     }
 out:
-    free(f); free(g); close(lk);
+    free(f); free(g); aj_free(auth); close(lk);
     return rc;
 }
