@@ -371,6 +371,10 @@ static void t_toml(void) {
     CHECK(tp("x = [1, [2, 3]\n", err) == NULL && strstr(err, "array"));
     CHECK(tp("a = \"ctl\x01\"\n", err) == NULL && strstr(err, "control"));
     v = tp("", err); CHECK(v && v->t == AJ_OBJ && v->len == 0); aj_free(v);
+    { char big[200]; memset(big, '1', 62); big[62] = 0; char doc[260]; snprintf(doc, sizeof doc, "n = %se+1\n", big);
+      CHECK(tp(doc, err) == NULL && strstr(err, "too long")); /* no write past the number buffer (ASan) */
+      char keys[400] = "a"; for (int i = 0; i < 40; i++) strcat(keys, ".b"); snprintf(doc, sizeof doc, "%s = 1\n", keys);
+      CHECK(tp(doc, err) == NULL && strstr(err, "32 parts")); }
 }
 static aj *yp(const char *s, char *err) { return aa_yaml_parse(s, strlen(s), err, 200); }
 static void t_yaml(void) {

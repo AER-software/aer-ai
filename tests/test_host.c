@@ -1339,6 +1339,18 @@ char q2[600];
             char BS[48]; snprintf(BS, sizeof BS, "%s", aj_str(last, "session", "")); CHECK(!strcmp(aj_str(last, "outcome", ""), "started") && BS[0]); aj_free(r);
             CHECK(pump_until(BS, "succeeded") && transcript_has(BS, "Sort new issues."));
             { aa_coll *cs = aa_host_coll(H, AC_COLL_SESSIONS); const aj *bsess = NULL; for (size_t i = 0; i < cs->n; i++) if (!strcmp(cs->o[i].id, BS)) bsess = cs->o[i].v; CHECK(bsess && !strcmp(aj_str(bsess, "bot", ""), BT)); }
+            { /* a schedule that reuses its session: narrowing the schedule's mode applies on the next run */
+            char sq2[1200], projr[PATH_MAX]; if (!realpath(proj, projr)) snprintf(projr, sizeof projr, "%s", proj); /* reuse compares the stored, resolved folder */
+            snprintf(sq2, sizeof sq2, "{\"prompt\":\"hi\",\"when\":\"every day at 9:00\",\"cwd\":\"%s\",\"agent\":\"fixture\",\"fixture_scenario\":\"echo\",\"mode\":\"auto\"}", projr);
+            aj *rs = call(&CLI, "schedule.create", sq2); CHECK(ok(rs)); char RI[48]; snprintf(RI, sizeof RI, "%s", aj_str(aj_get(rs, "schedule"), "id", "")); aj_free(rs);
+            snprintf(sq2, sizeof sq2, "{\"schedule_id\":\"%s\"}", RI); rs = call(&CLI, "schedule.run", sq2); CHECK(ok(rs)); char R1[48]; snprintf(R1, sizeof R1, "%s", aj_str(aj_get(rs, "schedule"), "session", "")); aj_free(rs);
+            CHECK(R1[0] && pump_until(R1, "succeeded"));
+            snprintf(sq2, sizeof sq2, "{\"schedule_id\":\"%s\",\"mode\":\"plan\"}", RI); rs = call(&CLI, "schedule.update", sq2); CHECK(ok(rs)); aj_free(rs);
+            snprintf(sq2, sizeof sq2, "{\"schedule_id\":\"%s\"}", RI); rs = call(&CLI, "schedule.run", sq2); CHECK(ok(rs) && !strcmp(aj_str(aj_get(rs, "schedule"), "session", ""), R1)); aj_free(rs); /* the same session, reused */
+            aa_coll *cs3 = aa_host_coll(H, AC_COLL_SESSIONS); const aj *m1 = NULL; for (size_t i = 0; i < cs3->n; i++) if (!strcmp(cs3->o[i].id, R1)) m1 = cs3->o[i].v;
+            CHECK(m1 && !strcmp(aj_str(m1, "mode", ""), "plan")); CHECK(pump_until(R1, "succeeded"));
+            rs = call(&CLI, "schedule.delete", sq2); aj_free(rs);
+        }
             { /* the schedule's mode holds even when the default mode is wider (fail closed) */
                 r = call(&CLI, "settings.set", "{\"layer\":\"user\",\"key\":\"session.mode\",\"value\":\"full\"}"); CHECK(ok(r)); aj_free(r);
                 snprintf(qq, sizeof qq, "{\"schedule_id\":\"%s\",\"mode\":\"plan\"}", SC); r = call(&CLI, "schedule.update", qq); CHECK(ok(r)); aj_free(r);
@@ -2827,6 +2839,43 @@ char q2[600];
         CHECK(strstr(aj_str(aj_get(r, "config"), "setup", ""), "setup-ran") && aj_get(r, "unsupported")->len == 1 && !strcmp(aj_at(aj_get(r, "unsupported"), 0)->s, "runScriptMode"));
         CHECK(aj_get(r, "found")->len == 3); aj_free(r);
         r = call(&CLI, "project.import", "{\"project_id\":\"nope\"}"); CHECK_STR(errcode(r), "not_found"); aj_free(r);
+        { /* a new worktree runs the trusted setup by itself; wait_for_setup holds the first prompt (and queues later ones) until it succeeds */
+          char pw[700], cw[2000]; snprintf(pw, sizeof pw, "%s/proj52w", root);
+          snprintf(cw, sizeof cw, "mkdir -p '%s/.paradev' && cd '%s' && git init -q -b main && git -c user.email=t@t -c user.name=t commit -q --allow-empty -m init && "
+                   "printf '%%s\\n' 'setup = \"sleep 1; echo ready > ready.txt\"' 'wait_for_setup = true' > .paradev/config.toml", pw, pw);
+          CHECK(system(cw) == 0);
+          snprintf(qq, sizeof qq, "{\"path\":\"%s\"}", pw); r = call(&CLI, "project.open", qq); char wid[48]; snprintf(wid, sizeof wid, "%s", aj_str(r, "project_id", "")); aj_free(r);
+          snprintf(qq, sizeof qq, "{\"project_id\":\"%s\",\"dry_run\":false}", wid); r = call(&CLI, "project.import", qq); CHECK(ok(r)); char wh[72]; snprintf(wh, sizeof wh, "%s", aj_str(r, "config_hash", "")); aj_free(r);
+          snprintf(qq, sizeof qq, "{\"cwd\":\"%s\",\"agent\":\"fixture\",\"fixture_scenario\":\"echo\",\"worktree\":true,\"prompt\":\"after setup\"}", pw);
+          r = call(&CLI, "session.open", qq); CHECK(ok(r)); char u0[48]; snprintf(u0, sizeof u0, "%s", aj_str(aj_get(r, "session"), "id", "")); aj_free(r);
+          { aa_coll *cs = aa_host_coll(H, AC_COLL_SESSIONS); const aj *x = NULL; for (size_t i = 0; i < cs->n; i++) if (!strcmp(cs->o[i].id, u0)) x = cs->o[i].v;
+            CHECK(x && !aj_get(x, "setup_job")); } /* not trusted yet: nothing runs on its own */
+          snprintf(qq, sizeof qq, "{\"project_id\":\"%s\",\"config_hash\":\"%s\"}", wid, wh); r = call(&CLI, "project.trust", qq); CHECK(ok(r)); aj_free(r);
+          snprintf(qq, sizeof qq, "{\"cwd\":\"%s\",\"agent\":\"fixture\",\"fixture_scenario\":\"echo\",\"worktree\":true,\"prompt\":\"after setup\"}", pw);
+          r = call(&CLI, "session.open", qq); CHECK(ok(r)); char u1[48]; snprintf(u1, sizeof u1, "%s", aj_str(aj_get(r, "session"), "id", "")); aj_free(r);
+          aa_coll *cs = aa_host_coll(H, AC_COLL_SESSIONS); const aj *x = NULL;
+#define SX(want_) do { x = NULL; for (size_t i_ = 0; i_ < cs->n; i_++) if (!strcmp(cs->o[i_].id, want_)) x = cs->o[i_].v; } while (0)
+          SX(u1); CHECK(x && aj_bool(x, "setup_wait", false) && *aj_str(x, "setup_job", "") && !transcript_has(u1, "You asked: after setup")); /* held */
+          char wt[700]; snprintf(wt, sizeof wt, "%s", aj_str(x, "worktree", ""));
+          snprintf(qq, sizeof qq, "{\"session_id\":\"%s\",\"prompt\":\"and then this\"}", u1); r = call(&CLI, "session.send", qq); CHECK(ok(r) && !strcmp(aj_str(r, "delivery", ""), "queued")); aj_free(r);
+          { int64_t e = aa_mono_ms() + 15000; for (;;) { aa_host_step(H, 20); cs = aa_host_coll(H, AC_COLL_SESSIONS); SX(u1); if (!x || strcmp(aj_str(x, "setup_state", ""), "running") || aa_mono_ms() > e) break; } }
+          SX(u1); CHECK(x && !strcmp(aj_str(x, "setup_state", ""), "succeeded"));
+          { int64_t e = aa_mono_ms() + 15000; while (!transcript_has(u1, "You asked: and then this") && aa_mono_ms() < e) aa_host_step(H, 20); }
+          CHECK(transcript_has(u1, "You asked: after setup") && transcript_has(u1, "You asked: and then this")); /* the held prompt went first, then the queued one */
+          { char rp[800]; snprintf(rp, sizeof rp, "%s/ready.txt", wt); struct stat st2; CHECK(stat(rp, &st2) == 0); } /* setup ran in the worktree, before the agent */
+          /* a failing setup sends nothing: the task is kept in the paused queue and the session says so */
+          snprintf(cw, sizeof cw, "printf '%%s\\n' 'setup = \"exit 3\"' 'wait_for_setup = true' > '%s/.paradev/config.toml'", pw); CHECK(system(cw) == 0);
+          snprintf(qq, sizeof qq, "{\"project_id\":\"%s\",\"dry_run\":false}", wid); r = call(&CLI, "project.import", qq); CHECK(ok(r)); snprintf(wh, sizeof wh, "%s", aj_str(r, "config_hash", "")); aj_free(r);
+          snprintf(qq, sizeof qq, "{\"project_id\":\"%s\",\"config_hash\":\"%s\"}", wid, wh); r = call(&CLI, "project.trust", qq); CHECK(ok(r)); aj_free(r);
+          snprintf(qq, sizeof qq, "{\"cwd\":\"%s\",\"agent\":\"fixture\",\"fixture_scenario\":\"echo\",\"worktree\":true,\"prompt\":\"must not run\"}", pw);
+          r = call(&CLI, "session.open", qq); CHECK(ok(r)); char u2[48]; snprintf(u2, sizeof u2, "%s", aj_str(aj_get(r, "session"), "id", "")); aj_free(r);
+          { int64_t e = aa_mono_ms() + 15000; for (;;) { aa_host_step(H, 20); cs = aa_host_coll(H, AC_COLL_SESSIONS); SX(u2); if (!x || strcmp(aj_str(x, "setup_state", ""), "running") || aa_mono_ms() > e) break; } }
+          for (int k = 0; k < 20; k++) aa_host_step(H, 20);
+          cs = aa_host_coll(H, AC_COLL_SESSIONS); SX(u2);
+          CHECK(x && !strcmp(aj_str(x, "setup_state", ""), "failed") && aj_bool(x, "queue_paused", false) && aj_get(x, "queue") && aj_get(x, "queue")->len == 1);
+          CHECK(transcript_has(u2, "Project setup failed (exit 3)") && !transcript_has(u2, "You asked: must not run"));
+#undef SX
+        }
         { /* .paradev/config.toml: the same keys as config.json; anything outside the TOML subset is refused with its line */
           char pt[700], ct[1600]; snprintf(pt, sizeof pt, "%s/proj52t", root);
           snprintf(ct, sizeof ct, "mkdir -p '%s/.paradev' && cd '%s' && git init -q -b main && printf '%%s\\n' '# setup for this repo' 'setup = [\"npm ci\", \"npm run build\"]' 'teardown = \"rm -rf dist\"' 'cwd = \"web\"' '[ports]' 'dev = 3000' > .paradev/config.toml", pt, pt);

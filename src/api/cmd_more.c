@@ -741,6 +741,8 @@ static void run_schedule(aa_host *h, const char *id, int64_t now, bool manual) {
             aj *ex = aj_new(AJ_OBJ); set_deny_arr(ex, aj_str(s, "deny_tools", ""));
             if (aj_get(s, "mode")) aj_set_str(ex, "mode", aj_str(s, "mode", ""));
             if (aj_get(s, "host")) aj_set_str(ex, "host", aj_str(s, "host", ""));
+            { char bk[96]; snprintf(bk, sizeof bk, "bot:%s", aj_str(s, "bot", "")); const aj *bo = obj_get(h, AC_COLL_SETTINGS, bk); /* the default comes from the folder the bot runs in now */
+              aj_set_str(ex, "cwd", *aj_str(bo, "project", "") ? aj_str(bo, "project", "") : aa_host_dir(h)); }
             clamp_mode(h, s, ex);
             if (aj_get(s, "fixture_scenario")) aj_set_str(ex, "fixture_scenario", aj_str(s, "fixture_scenario", ""));
             aa_buf gone = {0}, kept = {0};
@@ -749,7 +751,9 @@ static void run_schedule(aa_host *h, const char *id, int64_t now, bool manual) {
             if (!r) aj_set_str(s, "session", sid);
         } else if (reuse) {
             snprintf(sid, sizeof sid, "%s", prev);
-            aj *s2 = aj_clone(ps); aj_set_bool(s2, "resume_native", aj_get(s2, "native_id") != NULL); clamp_mode(h, s, s2); aa_host_put(h, AC_COLL_SESSIONS, sid, s2);
+            aj *s2 = aj_clone(ps); aj_set_bool(s2, "resume_native", aj_get(s2, "native_id") != NULL);
+            if (aj_get(s, "mode")) aj_set_str(s2, "mode", aj_str(s, "mode", "")); /* the schedule's mode now, not the one the session had last time */
+            clamp_mode(h, s, s2); aa_host_put(h, AC_COLL_SESSIONS, sid, s2);
             r = aa_host_start_run(h, sid, aj_str(s, "prompt", ""), &e2);
         } else {
             aj *oa = aj_new(AJ_OBJ);

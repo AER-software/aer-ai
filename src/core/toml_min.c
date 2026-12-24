@@ -84,7 +84,8 @@ static bool key_path(tp *t, aa_buf *parts, int *np) {
     *np = 0;
     for (;;) {
         aa_buf k = {0}; if (!key_part(t, &k)) { aa_buf_free(&k); return false; }
-        aa_buf_put(parts, k.p ? k.p : "", k.n); aa_buf_putc(parts, 0); aa_buf_free(&k); (*np)++;
+        aa_buf_put(parts, k.p ? k.p : "", k.n); aa_buf_putc(parts, 0); aa_buf_free(&k);
+        if (++*np > 32) return fail(t, "key or table name has more than 32 parts");
         ws(t);
         if (t->p < t->e && *t->p == '.') { t->p++; continue; }
         return true;
@@ -129,7 +130,8 @@ static aj *value(tp *t, int depth) {
     /* a number: digits with single underscores between them, optional sign, fraction and exponent */
     char num[64]; size_t k = 0; const char *s = t->p; bool dig = false, prev_us = false, frac = false;
     if (t->p < t->e && (*t->p == '+' || *t->p == '-')) num[k++] = *t->p++;
-    while (t->p < t->e && k < sizeof num - 1) {
+    while (t->p < t->e) {
+        if (k + 3 > sizeof num) { fail(t, "number too long"); return NULL; } /* room for a digit, an exponent sign and the NUL */
         char d = *t->p;
         if (d >= '0' && d <= '9') { num[k++] = d; dig = true; prev_us = false; }
         else if (d == '_' && dig && !prev_us) prev_us = true;

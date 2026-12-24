@@ -311,7 +311,8 @@ int cmd_open_session(aa_host *h, const aa_caller *c, const aj *a, char sid[48], 
         aa_host_put(h, AC_COLL_SESSIONS, sid, s2);
     }
     const char *prompt = sarg(a, "prompt");
-    if (prompt && !terminal) {
+    bool held = !terminal && aj_bool(obj_get(h, AC_COLL_SESSIONS, sid), "worktree_managed", false) && cmd_auto_setup(h, sid, prompt); /* F052 */
+    if (prompt && !terminal && !held) {
         if (aa_host_start_run(h, sid, prompt, err)) return E_UNAVAILABLE;
     }
     return 0;
@@ -539,7 +540,8 @@ static int send_core(ARGS) {
         char m3[160]; snprintf(m3, sizeof m3, "%s", aj_str(s, "model", "")); aj_free(s);
         FAIL(E_CONFLICT, "this session's model %s was removed; send again with model_id set to a replacement", m3);
     }
-    if (r) {
+    if (r || aj_bool(s0, "setup_wait", false)) { /* F052: while the setup script runs, messages queue like during a turn */
+        if (!r && aj_bool(a, "steer", false)) { aj_free(s); FAIL(E_CONFLICT, "the project's setup script is still running; queue the message instead"); }
         if (aj_bool(a, "steer", false)) {
             const aa_profile *p = r->prof; /* the running form: a terminal run (F017) cannot be steered as chat */
             if (!p || !(p->caps & AC_STEER) || aa_host_send_input(h, sid, "user", NULL, false, prompt)) { aj_free(s); FAIL(E_UNAVAILABLE, "this agent cannot be steered mid-turn; queue the message instead"); }

@@ -104,7 +104,8 @@ static int import_one(const char *root, const char *file, aj *cfg, aj *un, aj *m
             if (body) { aj *q = aj_new_str(body); put_script(cfg, to, q, sh, map); aj_free(q); free(body); }
         }
         if (sarg(v, "cwd")) aj_set_str(cfg, "cwd", sarg(v, "cwd"));
-        static const char *const kt[] = { "setup", "run", "teardown", "cwd", NULL };
+        if (aj_bool(v, "wait_for_setup", false)) aj_set_bool(cfg, "wait_for_setup", true); /* hold the first prompt until setup succeeds */
+        static const char *const kt[] = { "setup", "run", "teardown", "cwd", "wait_for_setup", NULL };
         unsupported(un, "", v, kt);
     }
     aj_free(v);
@@ -189,6 +190,7 @@ static void job_drain(job_t *j) {
     while (j->proc.out >= 0 && (k = read(j->proc.out, b, sizeof b)) > 0)
         if (j->fd >= 0 && j->logged < LOG_MAX) { size_t m = (size_t)k; if (j->logged + m > LOG_MAX) m = LOG_MAX - j->logged; if (write(j->fd, b, m) > 0) j->logged += m; }
 }
+static void setup_done(job_t *j);
 static void job_reap(job_t *j) {
     job_drain(j);
     if (!aa_proc_poll_exit(&j->proc)) return;
@@ -196,6 +198,48 @@ static void job_reap(job_t *j) {
     if (j->fd >= 0) { close(j->fd); j->fd = -1; }
     j->running = false; j->code = aa_proc_exit_code(&j->proc); j->end = aa_mono_ms();
     char ow[40]; snprintf(ow, sizeof ow, "job:%s", j->id); cmd_port_release(ow); j->port = 0;
+    setup_done(j);
+}
+/* F052 wait_for_setup: the held first prompt goes when setup succeeds; on failure nothing is sent and the session says why */
+static void setup_done(job_t *j) {
+    aa_host *h = g_jh; aj *s = h && *j->sid ? obj_get(h, AC_COLL_SESSIONS, j->sid) : NULL;
+    if (!s || strcmp(aj_str(s, "setup_job", ""), j->id)) return;
+    aj *s2 = aj_clone(s); bool wait = aj_bool(s2, "setup_wait", false);
+    bool ok = j->code == 0 && !j->cancelled;
+    aj_set_str(s2, "setup_state", ok ? "succeeded" : j->cancelled ? "cancelled" : "failed");
+    aj_del(s2, "setup_wait");
+    char prompt[16384]; snprintf(prompt, sizeof prompt, "%s", aj_str(s2, "setup_prompt", "")); aj_del(s2, "setup_prompt");
+    aj *q = aj_get(s2, "queue");
+    if (ok && wait && !*prompt && q && q->len) { aj *first = aj_detach_at(q, 0); snprintf(prompt, sizeof prompt, "%s", first->s ? first->s : ""); aj_free(first); }
+    if (!ok && wait) { if (*prompt) { aj *nq = aj_clone(q); if (!nq) nq = aj_new(AJ_ARR); aj *one = aj_new_str(prompt); aj *rest = nq; aj *all = aj_new(AJ_ARR); aj_push(all, one); while (rest->len) aj_push(all, aj_detach_at(rest, 0)); aj_free(rest); aj_set(s2, "queue", all); }
+                       aj_set_bool(s2, "queue_paused", true); prompt[0] = 0; } /* kept, not sent: retry setup or resume the queue */
+    char sid[48]; snprintf(sid, sizeof sid, "%s", j->sid);
+    aa_host_put(h, AC_COLL_SESSIONS, sid, s2);
+    aj *ev = aj_new(AJ_OBJ); aj_set_str(ev, "k", ok ? "status" : "error");
+    char t[200]; snprintf(t, sizeof t, ok ? "Project setup finished." : "Project setup %s (exit %d); the task was kept, not sent. See the job log, then retry setup or resume the queue.", j->cancelled ? "was cancelled" : "failed", j->code);
+    aj_set_str(ev, "t", t); aj_set_str(ev, "job", j->id); aa_host_event(h, sid, ev);
+    if (ok && wait && *prompt) { aa_buf e = {0}; if (aa_host_start_run(h, sid, prompt, &e)) { aj *ev2 = aj_new(AJ_OBJ); aj_set_str(ev2, "k", "error"); aj_set_str(ev2, "t", aa_buf_cstr(&e)); aa_host_event(h, sid, ev2); } aa_buf_free(&e); }
+}
+bool cmd_auto_setup(aa_host *h, const char *sid, const char *prompt) {
+    aj *s = obj_get(h, AC_COLL_SESSIONS, sid); if (!s) return false;
+    aa_coll *ps = aa_host_coll(h, AC_COLL_PROJECTS); const char *rr = aj_str(s, "repo_root", ""); const aj *p = NULL; char pid[48] = "";
+    for (size_t i = 0; i < ps->n && *rr; i++) if (!strcmp(aj_str(ps->o[i].v, "path", ""), rr)) { p = ps->o[i].v; snprintf(pid, sizeof pid, "%s", ps->o[i].id); }
+    const char *hs = aj_str(p, "config_hash", "");
+    if (!p || !*hs || strcmp(aj_str(p, "trusted_hash", ""), hs) || !*aj_str(aj_get(p, "config"), "setup", "")) return false; /* only reviewed, trusted scripts run on their own */
+    bool wait = aj_bool(aj_get(p, "config"), "wait_for_setup", false);
+    aj *a = aj_new(AJ_OBJ); aj_set_str(a, "action", "start"); aj_set_str(a, "script", "setup"); aj_set_str(a, "session_id", sid); aj_set_str(a, "project_id", pid);
+    aa_buf o = {0}, e = {0}; aa_jw w; jw_init(&w, &o); jw_obj(&w);
+    aa_caller sys = { .kind = "setup", .client_id = "auto-setup", .principal = "host", .org = aj_str(s, "org", "") };
+    int r = c_project_script(h, &sys, a, &w, &e); aj_free(a);
+    aj *s2 = obj_copy(h, AC_COLL_SESSIONS, sid);
+    if (r) { aj_set_str(s2, "setup_state", "failed"); aj_set_str(s2, "setup_warning", aa_buf_cstr(&e)); wait = false; }
+    else {
+        jw_end_obj(&w); aj *jo = aj_parse(aa_buf_cstr(&o), o.n, NULL);
+        aj_set_str(s2, "setup_job", aj_str(aj_get(jo, "job"), "job_id", "")); aj_set_str(s2, "setup_state", "running"); aj_free(jo);
+        if (wait) { aj_set_bool(s2, "setup_wait", true); if (prompt) aj_set_str(s2, "setup_prompt", prompt); }
+    }
+    aa_host_put(h, AC_COLL_SESSIONS, sid, s2); aa_buf_free(&o); aa_buf_free(&e);
+    return wait;
 }
 void cmd_jobs_tick(aa_host *h) {
     if (g_jh != h) { for (int i = 0; i < MAX_JOBS; i++) if (g_j[i].used && g_j[i].running) { aa_proc_stop(&g_j[i].proc, 100, 100); aa_proc_close_fds(&g_j[i].proc); if (g_j[i].fd >= 0) close(g_j[i].fd); } memset(g_j, 0, sizeof g_j); g_jh = h; }
