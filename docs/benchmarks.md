@@ -129,3 +129,13 @@ Notes, so the rows are not misread:
 - **Risk.** Low. The parameter is opt-in and the default output is unchanged (test_host checks both).
 - **Decision.** Keep.
 - **Note.** An earlier "after" run used a stale host binary because the build had stopped at a test compile error. That run was discarded; always rebuild cleanly before measuring.
+
+## B15 · Android software canvas frame time (emulator, not a device)
+Android 15 arm64 emulator on an Apple M2 Pro (swiftshader GPU, unused by the software canvas), aer ai companion
+built -O2 (packaging/android/build.sh), one paired host. Temporary log around `draw()` in app_android.c (removed after),
+tab switches by tap, 8 frames:
+- 2560×1488 content (tablet, 320 dpi, scale 2): UI drawing 30.8–51.5 ms (median ≈ 37 ms), copy to the window 4.8–5.4 ms.
+So a full redraw on a tablet-size screen is about 25 frames per second. Not yet measured on a phone-size screen or on
+real hardware; the obvious next step if it matters is redrawing only damaged rows (the copy already reuses one buffer).
+One unexplained event: the first typed pairing code on the tablet lost its last two characters; two fresh repeats
+received every character.
