@@ -121,9 +121,13 @@ static int rm_tree(const char *p) { /* nftw refuses a plain file on Darwin */
     return S_ISDIR(st.st_mode) ? nftw(p, rm_cb, 16, FTW_DEPTH | FTW_PHYS) : unlink(p);
 }
 
-/* authority is never brought back by a restore: paired devices, app grants, webhook sources and shared
- * page links stay exactly as they are now, so something revoked after the backup stays revoked */
-static const aa_coll_id AUTH[] = { AC_COLL_DEVICES, AC_COLL_GRANTS, AC_COLL_SOURCES };
+/* authority is never brought back by a restore: whatever grants trust or access stays exactly as it is now,
+ * so something revoked after the backup stays revoked. The one list of it (new kinds of authority go here):
+ * whole collections, trust fields of projects, settings entries by id prefix, and a page's link digest. */
+static const aa_coll_id AUTH[] = { AC_COLL_DEVICES, AC_COLL_GRANTS, AC_COLL_SOURCES, AC_COLL_HOSTS, AC_COLL_ORG };
+static const char *const PROJ_TRUST[] = { "trusted_hash", "agent_config_trusted", "agent_config_hash", "project_config_trusted" };
+static const char *const SET_AUTH[] = { "abrowser:allow:", "desktop", "org_policy" };
+static bool set_auth(const char *id) { for (size_t k = 0; k < sizeof SET_AUTH / sizeof *SET_AUTH; k++) if (!strncmp(id, SET_AUTH[k], strlen(SET_AUTH[k]))) return true; return false; }
 static aj *auth_take(aa_host *h) {
     aj *o = aj_new(AJ_OBJ);
     for (size_t k = 0; k < sizeof AUTH / sizeof *AUTH; k++) {
@@ -131,9 +135,19 @@ static aj *auth_take(aa_host *h) {
         for (size_t i = 0; i < cl->n; i++) aj_set(m, cl->o[i].id, aj_clone(cl->o[i].v));
         aj_set(o, aa_coll_name(AUTH[k]), m);
     }
-    aj *ln = aj_new(AJ_OBJ); aa_coll *st = aa_host_coll(h, AC_COLL_SETTINGS);
-    for (size_t i = 0; i < st->n; i++) if (aj_get(st->o[i].v, "link_digest")) aj_set_str(ln, st->o[i].id, aj_str(st->o[i].v, "link_digest", ""));
-    aj_set(o, "links", ln);
+    aj *pt = aj_new(AJ_OBJ); aa_coll *pc = aa_host_coll(h, AC_COLL_PROJECTS);
+    for (size_t i = 0; i < pc->n; i++) {
+        aj *t = aj_new(AJ_OBJ);
+        for (size_t k = 0; k < sizeof PROJ_TRUST / sizeof *PROJ_TRUST; k++) { const aj *v = aj_get(pc->o[i].v, PROJ_TRUST[k]); if (v) aj_set(t, PROJ_TRUST[k], aj_clone(v)); }
+        aj_set(pt, pc->o[i].id, t);
+    }
+    aj_set(o, "project_trust", pt);
+    aj *se = aj_new(AJ_OBJ), *ln = aj_new(AJ_OBJ); aa_coll *st = aa_host_coll(h, AC_COLL_SETTINGS);
+    for (size_t i = 0; i < st->n; i++) {
+        if (set_auth(st->o[i].id)) aj_set(se, st->o[i].id, aj_clone(st->o[i].v));
+        if (aj_get(st->o[i].v, "link_digest")) aj_set_str(ln, st->o[i].id, aj_str(st->o[i].v, "link_digest", ""));
+    }
+    aj_set(o, "settings", se); aj_set(o, "links", ln);
     return o;
 }
 static int auth_put(aa_host *h, const aj *now) {
@@ -141,15 +155,29 @@ static int auth_put(aa_host *h, const aj *now) {
         aa_coll *cl = aa_host_coll(h, AUTH[k]);
         while (cl->n) { char id[48]; snprintf(id, sizeof id, "%s", cl->o[cl->n - 1].id); if (aa_host_del(h, AUTH[k], id)) return -1; }
         const aj *m = aj_get(now, aa_coll_name(AUTH[k]));
-        for (const aj *x = m ? m->child : NULL; x; x = x->next) aa_host_put(h, AUTH[k], x->key, aj_clone(x));
+        for (const aj *x = m ? m->child : NULL; x; x = x->next) if (aa_host_put(h, AUTH[k], x->key, aj_clone(x))) return -1;
     }
-    const aj *ln = aj_get(now, "links"); aa_coll *st = aa_host_coll(h, AC_COLL_SETTINGS);
-    for (size_t i = 0; i < st->n; i++) {
-        const char *was = aj_str(ln, st->o[i].id, NULL), *is = aj_str(st->o[i].v, "link_digest", NULL);
+    const aj *pt = aj_get(now, "project_trust"); aa_coll *pc = aa_host_coll(h, AC_COLL_PROJECTS);
+    for (size_t i = 0; i < pc->n; i++) { /* trust as it is now; a project not here now is trusted by nothing */
+        const aj *t = aj_get(pt, pc->o[i].id); aj *v = aj_clone(pc->o[i].v); bool ch = false;
+        for (size_t k = 0; k < sizeof PROJ_TRUST / sizeof *PROJ_TRUST; k++) {
+            const aj *want = t ? aj_get(t, PROJ_TRUST[k]) : NULL, *have = aj_get(v, PROJ_TRUST[k]);
+            if (!want && have) { aj_del(v, PROJ_TRUST[k]); ch = true; }
+            else if (want) { aj_set(v, PROJ_TRUST[k], aj_clone(want)); ch = true; }
+        }
+        char id[48]; snprintf(id, sizeof id, "%s", pc->o[i].id);
+        if (!ch) aj_free(v); else if (aa_host_put(h, AC_COLL_PROJECTS, id, v)) return -1;
+    }
+    const aj *se = aj_get(now, "settings"), *ln = aj_get(now, "links"); aa_coll *st = aa_host_coll(h, AC_COLL_SETTINGS);
+    for (size_t i = st->n; i-- > 0;) { /* backward: deleting moves later entries */
+        char id[48]; snprintf(id, sizeof id, "%s", st->o[i].id);
+        if (set_auth(id)) { if (!aj_get(se, id) && aa_host_del(h, AC_COLL_SETTINGS, id)) return -1; continue; }
+        const char *was = aj_str(ln, id, NULL), *is = aj_str(st->o[i].v, "link_digest", NULL);
         if ((!was && !is) || (was && is && !strcmp(was, is))) continue;
         aj *v = aj_clone(st->o[i].v); if (was) aj_set_str(v, "link_digest", was); else aj_del(v, "link_digest");
-        char id[48]; snprintf(id, sizeof id, "%s", st->o[i].id); if (aa_host_put(h, AC_COLL_SETTINGS, id, v)) return -1;
+        if (aa_host_put(h, AC_COLL_SETTINGS, id, v)) return -1;
     }
+    for (const aj *x = se ? se->child : NULL; x; x = x->next) if (aa_host_put(h, AC_COLL_SETTINGS, x->key, aj_clone(x))) return -1;
     return 0;
 }
 
@@ -204,16 +232,24 @@ int aa_data_cmd(const char *state, int ac, char **av) {
         for (size_t k = 0; k < sizeof AUTH / sizeof *AUTH; k++) cb[AUTH[k]] = cc[AUTH[k]];
         printf("Backup from aer-ai %s (this is %s). What changes:\n", ver, AA_VERSION);
         for (int c = 0; c < AC_COLL__COUNT; c++) if (cb[c] || cc[c]) printf("  %-10s now %ld, after restore %ld\n", aa_coll_name((aa_coll_id)c), cc[c], cb[c]);
-        puts("Paired devices, app grants, webhook sources and shared page links stay as they are now.");
+        puts("Trust and access stay as they are now: paired devices, app grants, webhook sources, added hosts, organization, project trust, app approvals and shared page links.");
         if (!yes) { puts("Nothing changed. Run again with --yes to restore; the current files are kept beside the state folder."); rc = 0; goto out; }
-        char aside[PATH_MAX + 64]; snprintf(aside, sizeof aside, "%s.before-restore-%lld", state, (long long)time(NULL));
-        if (mkdir(aside, 0700) || copy_set(state, aside, g, nc, true)) { fprintf(stderr, "aer-ai: could not keep the current files in %s; nothing was changed\n", aside); goto out; }
+        /* built complete in a staging folder beside the state (same file system); the live state changes only once it opened and took the current authority */
+        long long now = (long long)time(NULL);
+        char stg[PATH_MAX + 64]; snprintf(stg, sizeof stg, "%s.restoring-%lld", state, now);
+        if (mkdir(stg, 0700) || copy_set(av[1], stg, f, nb, false)) { fprintf(stderr, "aer-ai: could not stage the backup in %s; nothing was changed\n", stg); rm_tree(stg); goto out; }
+        const char *err = NULL; aa_host_opts o = { .durable = true }; aa_host *h = aa_host_open(stg, &o, &err);
+        int ar = h ? auth_put(h, auth) : -1; aa_host_close(h);
+        int ns = ar ? -1 : list_files(stg, f, MAXF);
+        if (ns < 0) { fprintf(stderr, "aer-ai: the backup did not open with the current trust carried over (%s); nothing was changed\n", err ? err : "could not write it"); rm_tree(stg); goto out; }
+        char aside[PATH_MAX + 64]; snprintf(aside, sizeof aside, "%s.before-restore-%lld", state, now);
+        if (mkdir(aside, 0700) || copy_set(state, aside, g, nc, true)) { fprintf(stderr, "aer-ai: could not keep the current files in %s; nothing was changed\n", aside); rm_tree(stg); goto out; }
         for (int i = 0; i < nc; i++) { char p[PATH_MAX * 2]; snprintf(p, sizeof p, "%s/%s", state, g[i].rel); unlink(p); }
-        if (copy_set(av[1], state, f, nb, false)) { fprintf(stderr, "aer-ai: restore failed part way; the previous files are in %s (aer-ai data restore %s --yes puts them back)\n", aside, aside); goto out; }
-        const char *err = NULL; aa_host_opts o = { .durable = true }; aa_host *h = aa_host_open(state, &o, &err); /* we hold the lock */
-        if (!h) { fprintf(stderr, "aer-ai: the restored state did not open (%s); the previous files are in %s\n", err ? err : "?", aside); goto out; }
-        int ar = auth_put(h, auth); aa_host_close(h);
-        if (ar) { fprintf(stderr, "aer-ai: could not carry over the current devices and grants; the previous files are in %s (aer-ai data restore %s --yes puts them back)\n", aside, aside); goto out; }
+        for (int i = 0; i < ns; i++) {
+            char a1[PATH_MAX * 2], b1[PATH_MAX * 2]; snprintf(a1, sizeof a1, "%s/%s", stg, f[i].rel); snprintf(b1, sizeof b1, "%s/%s", state, f[i].rel);
+            if (mkdirs_for(state, f[i].rel) || rename(a1, b1)) { fprintf(stderr, "aer-ai: restore failed part way; the previous files are in %s (aer-ai data restore %s --yes puts them back)\n", aside, aside); goto out; }
+        }
+        rm_tree(stg);
         printf("Restored. The previous files are in %s; restoring that folder undoes this.\n", aside); rc = 0;
     } else {
         char wt[PATH_MAX + 16]; snprintf(wt, sizeof wt, "%s/worktrees", state);

@@ -4,6 +4,7 @@
 #include "t.h"
 #include "ui/ui.h"
 #include "aer_ai/aer_ai.h"
+#include <sys/stat.h>
 #include <limits.h>
 #include <stdlib.h>
 #include <time.h>
@@ -398,6 +399,22 @@ int main(void) {
         aa_ui_bind_reset(u); CHECK(!aa_ui_shortcut(u, "y", AA_MOD_CMD) && aa_ui_shortcut(u, "i", AA_MOD_CTRL));
         { aa_ui *u2 = aa_ui_new(st, true, false, false); if (u2) { draw(u2, 1100, 720); CHECK(!aa_ui_shortcut(u2, "y", AA_MOD_CMD) && aa_ui_shortcut(u2, "n", AA_MOD_CMD)); aa_ui_free(u2); } }
         draw(u, 1100, 720);
+        { /* F050 linked folders from the new-session form: another project toggled on goes to the agent */
+            char p2[400]; snprintf(p2, sizeof p2, "%s/linkedproj", root); mkdir(p2, 0700);
+            char a2[600], *po = NULL; snprintf(a2, sizeof a2, "{\"path\":\"%s\"}", p2);
+            CHECK(aer_ai_call(cl, "project.open", a2, 10, &po) == AER_AI_OK); aer_ai_free(po);
+            snprintf(a2, sizeof a2, "{\"path\":\"%s\"}", proj); CHECK(aer_ai_call(cl, "project.open", a2, 10, &po) == AER_AI_OK); aer_ai_free(po);
+            CHECK(aa_ui_shortcut(u, "n", AA_MOD_CMD)); draw(u, 1100, 720);
+            CHECK(find("Also give the agent access to") != NULL);
+            const rec *pr = NULL; for (int i = 0; i < nR; i++) if (!strcmp(R[i].s, proj)) pr = &R[i];
+            CHECK(pr != NULL); if (pr) { char pl[400]; snprintf(pl, sizeof pl, "%s", pr->s); CHECK(click(u, pl)); draw(u, 1100, 720); }
+            CHECK(click(u, "linkedproj")); draw(u, 1100, 720);
+            CHECK(click(u, "fixture")); draw(u, 1100, 720);
+            aa_ui_text(u, "use the linked folder"); aa_ui_key(u, AA_KEY_ENTER, 0);
+            char want[500]; snprintf(want, sizeof want, "(linked: %s)", p2); bool seen = false;
+            for (int i = 0; i < 200 && !seen; i++) { usleep(20000); aa_ui_refresh(u); draw(u, 1100, 720); for (int k = 0; k < nR && !seen; k++) seen = strstr(R[k].s, want) != NULL; }
+            CHECK(seen);
+        }
         { /* F008 projects in the palette: typing part of a folder offers a new session there */
             const char *pb = strrchr(proj, '/'); pb = pb ? pb + 1 : proj;
             CHECK(aa_ui_shortcut(u, "k", AA_MOD_CMD)); aa_ui_text(u, pb); draw(u, 1100, 720);

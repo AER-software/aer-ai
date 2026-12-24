@@ -38,7 +38,7 @@ typedef struct {
 typedef struct { char key[48], value[96], source[16], choices[160], desc[200]; bool locked, user_ok, boolean; } set_t; /* one setting as the settings view shows it */
 
 enum { V_WORK, V_INBOX, V_NEW, V_PAIR, V_CANVAS, V_SETTINGS, V_AUTO, V_DISC };
-enum { H_WM = 100, H_TAB = 1, H_SESSION, H_ALLOW, H_DENY, H_CHOICE, H_NEW, H_SEND, H_PROJECT, H_AGENT, H_MODE, H_BACK, H_STOP, H_INPUT, H_CHANGES, H_FSTAGE, H_FUNSTAGE, H_REVIEW, H_COMMIT, H_PALBG, H_PALBOX, H_PALROW, H_TILE, H_PANE, H_BULK, H_FOPEN, H_HSTAGE, H_MODEL, H_EFFORT, H_MENTION, H_STEPS, H_STPAGE, H_STFAIL, H_STEP, H_HUNSTAGE, H_HDISCARD, H_GROUP, H_SETCHOICE, H_SETRESET, H_SETEDIT, H_HTOGGLE, H_GHEAD, H_RESOLVE, H_GCONT, H_OPENEXT, H_TERM, H_ROOT, H_PALDATE, H_SCHRUN, H_SCHPAUSE, H_ROUTEON, H_DISCON, H_DISCIMP, H_SURFACE, H_DSPLIT, H_HCOLLAPSE, H_SCOPE };
+enum { H_WM = 100, H_TAB = 1, H_SESSION, H_ALLOW, H_DENY, H_CHOICE, H_NEW, H_SEND, H_PROJECT, H_AGENT, H_MODE, H_BACK, H_STOP, H_INPUT, H_CHANGES, H_FSTAGE, H_FUNSTAGE, H_REVIEW, H_COMMIT, H_PALBG, H_PALBOX, H_PALROW, H_TILE, H_PANE, H_BULK, H_FOPEN, H_HSTAGE, H_MODEL, H_EFFORT, H_MENTION, H_STEPS, H_STPAGE, H_STFAIL, H_STEP, H_HUNSTAGE, H_HDISCARD, H_GROUP, H_SETCHOICE, H_SETRESET, H_SETEDIT, H_HTOGGLE, H_GHEAD, H_RESOLVE, H_GCONT, H_OPENEXT, H_TERM, H_ROOT, H_PALDATE, H_SCHRUN, H_SCHPAUSE, H_ROUTEON, H_DISCON, H_DISCIMP, H_SURFACE, H_DSPLIT, H_HCOLLAPSE, H_SCOPE, H_LINK };
 typedef struct { double x, y, w, h; int kind, idx; char ref[96]; int rev; } hit_t;
 typedef struct { char agent[8], id[96], title[120], cwd[200], imported[48]; int64_t updated; bool busy; } disc_t; /* ref/rev: the object drawn */
 
@@ -54,7 +54,7 @@ struct aa_ui {
     aj *events; bool truncated;
     int view; bool detail;
     char input[4096]; size_t in_len, caret;
-    char projects[32][512]; int nproj, proj_sel;
+    char projects[32][512]; int nproj, proj_sel; unsigned link_mask; /* F050: other projects the new session may also use */
     char agents[24][32]; int nag, ag_sel; int mode_sel;
     double list_scroll, tr_scroll;
     bool stale, shown_drawn, input_focus, wm; int wm_action;                     /* model changed since the last frame: no approval actions */
@@ -297,6 +297,7 @@ void aa_ui_refresh(aa_ui *u) {
     bool as_term = false; for (int i = 0; i < u->nss; i++) if (!strcmp(u->ss[i].id, u->sel)) as_term = !strcmp(u->ss[i].surface, "terminal");
     if ((u->term_on || as_term) && u->sel[0]) term_load(u);
     if (u->view == V_NEW && !u->nproj) {
+        u->link_mask = 0; /* indices change with the list */
         aj *p = call(u, "projects.list", "{}", false);
         for (aj *x = p && aj_get(p, "projects") ? aj_get(p, "projects")->child : NULL; x && u->nproj < 32; x = x->next) cpy(u->projects[u->nproj++], 512, aj_str(x, "path", ""));
         aj_free(p);
@@ -1370,6 +1371,18 @@ static void new_view(aa_ui *u, aa_canvas *cv, double x, double y, double w, doub
         hit(u, x + pad, yy, w - 2 * pad, rh, H_PROJECT, i);
     }
     yy += 12;
+    if (u->nproj > 1) { /* F050 linked folders: other projects this session may also read and change */
+        tx(cv, x + pad, yy + cv->ascent, "Also give the agent access to", AA_FONT_UI, u->th.muted); yy += cv->line + 6;
+        double lx = x + pad;
+        for (int i = 0; i < u->nproj && i < 8; i++) {
+            if (i == u->proj_sel) continue;
+            const char *b = strrchr(u->projects[i], '/'); b = b && b[1] ? b + 1 : u->projects[i];
+            double pw = ms(cv, b, AA_FONT_UI) + 32; if (pw < 72) pw = 72;
+            if (lx + pw > x + w - pad) { lx = x + pad; yy += 30; }
+            pill(u, cv, lx, yy, pw, u->touch ? 36 : 24, b, (u->link_mask >> i) & 1, hovered(u, H_LINK, i), H_LINK, i); lx += pw + 3;
+        }
+        yy += (u->touch ? 36 : 24) + 16;
+    }
     tx(cv, x + pad, yy + cv->ascent, "Agent", AA_FONT_UI, u->th.muted); yy += cv->line + 6;
     double bx = x + pad;
     if (!u->nag) { tx(cv, bx, yy + cv->ascent, "No agent is ready: `aer-ai doctor` shows how to fix that.", AA_FONT_UI, u->th.muted); }
@@ -1609,9 +1622,12 @@ static void submit(aa_ui *u) {
         aa_buf_printf(&a, ",\"mode\":\"%s\"", modes[u->mode_sel]);
         if (u->model_sel > 0 && u->model_sel <= u->nmod) { aa_buf_puts(&a, ",\"model_id\":"); jesc(&a, u->models[u->model_sel - 1]); }
         if (u->effort_sel > 0) { static const char *const ef[] = { "", "low", "medium", "high" }; aa_buf_printf(&a, ",\"effort\":\"%s\"", ef[u->effort_sel]); }
+        bool lf = false;
+        for (int i = 0; i < u->nproj && i < 8; i++) if (i != u->proj_sel && (u->link_mask >> i) & 1) { aa_buf_puts(&a, lf ? "," : ",\"linked_folders\":["); jesc(&a, u->projects[i]); lf = true; }
+        if (lf) aa_buf_putc(&a, ']');
         aa_buf_puts(&a, ",\"prompt\":"); jesc(&a, u->input); aa_buf_putc(&a, '}');
         aj *r = call(u, "session.open", a.p, true);
-        if (r && aj_bool(r, "ok", false)) { cpy(u->sel, sizeof u->sel, aj_str(aj_get(r, "session"), "id", "")); u->in_len = u->caret = 0; draft_save(u); u->view = V_WORK; u->detail = true; }
+        if (r && aj_bool(r, "ok", false)) { cpy(u->sel, sizeof u->sel, aj_str(aj_get(r, "session"), "id", "")); u->in_len = u->caret = 0; u->link_mask = 0; draft_save(u); u->view = V_WORK; u->detail = true; }
         aj_free(r);
     } else {
         sess_t *s = sel_sess(u); if (!s) { aa_buf_free(&a); return; }
@@ -1950,6 +1966,7 @@ static bool activate(aa_ui *u, const hit_t *t) {
     case H_DENY: { dec_t *d = dec_checked(u, t->ref, t->rev); if (d) resolve(u, d, false); return true; }
     case H_CHOICE: { dec_t *d = dec_checked(u, t->ref, t->rev); if (d && t->idx < d->nchoices) answer(u, d, d->choices[t->idx]); return true; }
     case H_PROJECT: u->proj_sel = t->idx; u->scope_ask = 0; return true;
+    case H_LINK: if (t->idx >= 0 && t->idx < 32) u->link_mask ^= 1u << t->idx; return true;
     case H_SCOPE:
         if (t->idx == 0) { submit(u); return true; } /* scope_ask is set, so Start goes ahead */
         for (size_t pa, pn; u->nproj && out_paths(u, u->projects[u->proj_sel], &pa, &pn);) {
