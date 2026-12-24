@@ -1653,7 +1653,13 @@ static void pal_update(aa_ui *u) {
     u->npr = 0; u->psel = 0;
     for (int i = 0; i < A__N; i++) if (ci_has(ACTIONS[i], u->pq, u->pql)) pal_add(u, PK_ACTION, i, ACTIONS[i], NULL, NULL, -1);
     int ns = 0;
-    for (int i = 0; i < u->nss && ns < 8; i++) if (u->pql && ci_has(u->ss[i].title, u->pq, u->pql)) { pal_add(u, PK_SESSION, i, u->ss[i].title, u->ss[i].agent, u->ss[i].id, -1); ns++; }
+    for (int i = 0; i < u->nss && ns < 8; i++) { /* sessions by title; worktrees by branch; terminals by the word */
+        const sess_t *x = &u->ss[i]; bool term = !strcmp(x->kind, "terminal");
+        if (!u->pql || !(ci_has(x->title, u->pq, u->pql) || (x->branch[0] && ci_has(x->branch, u->pq, u->pql)) || (term && ci_has("terminal", u->pq, u->pql)))) continue;
+        char sub[160]; const char *fb = strrchr(x->cwd, '/'); fb = fb && fb[1] ? fb + 1 : x->cwd;
+        if (term) snprintf(sub, sizeof sub, "Terminal · %s", fb); else if (x->branch[0]) snprintf(sub, sizeof sub, "%s · worktree %s", x->agent, x->branch); else snprintf(sub, sizeof sub, "%s", x->agent);
+        pal_add(u, PK_SESSION, i, x->title[0] ? x->title : x->id, sub, x->id, -1); ns++;
+    }
     if (u->pql) { /* projects (folders aer knows): choosing one starts a new session there */
         aj *pj = call(u, "projects.list", "{}", false); int np = 0; char seen[5][256];
         const aj *x = pj && aj_get(pj, "projects") ? aj_get(pj, "projects")->child : NULL;
@@ -1664,7 +1670,8 @@ static void pal_update(aa_ui *u) {
             if (!*path || strlen(path) >= sizeof u->pr[0].ref || !ci_has(path, u->pq, u->pql)) continue;
             bool dup = false; for (int k = 0; k < np; k++) dup |= !strcmp(seen[k], path); if (dup) continue;
             cpy(seen[np], sizeof seen[0], path);
-            char lb[160]; snprintf(lb, sizeof lb, "New session in %s", b); pal_add(u, PK_PROJECT, 0, lb, path, path, -1); np++;
+            char lb[160]; snprintf(lb, sizeof lb, "New session in %s", b); pal_add(u, PK_PROJECT, 0, lb, path, path, -1);
+            snprintf(lb, sizeof lb, "New terminal in %s", b); pal_add(u, PK_PROJECT, 1, lb, path, path, -1); np++;
         }
         aj_free(pj);
     }
@@ -1798,7 +1805,18 @@ static void pal_activate(aa_ui *u, int i) {
     int kind = u->pr[i].kind, idx = u->pr[i].idx; long long seq = u->pr[i].seq;
     pal_close(u, false);
     if (kind == PK_ACTION) { run_action(u, idx); return; }
-    if (kind == PK_PROJECT) { u->view = V_NEW; u->nproj = 0; aa_ui_refresh(u); for (int k = 0; k < u->nproj; k++) if (!strcmp(u->projects[k], ref)) u->proj_sel = k; return; }
+    if (kind == PK_PROJECT && idx == 1) { /* the person's shell in that folder */
+        aa_buf b = {0}; aa_buf_puts(&b, "{\"kind\":\"terminal\",\"title\":\"Terminal\",\"cwd\":"); jesc(&b, ref); aa_buf_putc(&b, '}');
+        aj *r = call(u, "session.open", b.p, true); aa_buf_free(&b);
+        if (r && aj_bool(r, "ok", false)) { aa_ui_refresh(u); go_session(u, aj_str(aj_get(r, "session"), "id", "")); }
+        aj_free(r); return;
+    }
+    if (kind == PK_PROJECT) { /* the chosen folder is the one New uses: added to the list if the refresh does not have it */
+        u->view = V_NEW; u->nproj = 0; aa_ui_refresh(u);
+        int at = -1; for (int k = 0; k < u->nproj; k++) if (!strcmp(u->projects[k], ref)) at = k;
+        if (at < 0) { at = u->nproj < 32 ? u->nproj++ : 31; cpy(u->projects[at], sizeof u->projects[0], ref); }
+        u->proj_sel = at; return;
+    }
     go_session(u, ref); /* remembers the current session for "Back" */
     if (kind == PK_HIT) { u->focus_seq = seq; u->focus_hl = seq; }
 }

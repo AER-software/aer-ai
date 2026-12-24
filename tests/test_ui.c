@@ -393,6 +393,13 @@ int main(void) {
             char want[200]; snprintf(want, sizeof want, "New session in %s", pb); CHECK(find(want) != NULL);
             CHECK(click(u, want)); draw(u, 1100, 720);
             CHECK(find("Pick a project and an agent") != NULL);
+            /* a terminal in that folder from the palette; then found again by the word "terminal" */
+            CHECK(aa_ui_shortcut(u, "k", AA_MOD_CMD)); aa_ui_text(u, pb); draw(u, 1100, 720);
+            snprintf(want, sizeof want, "New terminal in %s", pb); CHECK(click(u, want)); draw(u, 1100, 720);
+            { char d9[2048]; aa_ui_describe(u, d9, sizeof d9); CHECK(strstr(d9, "Selected: Terminal, shell") != NULL); }
+            CHECK(aa_ui_shortcut(u, "k", AA_MOD_CMD)); aa_ui_text(u, "terminal"); draw(u, 1100, 720);
+            { bool tl = false; for (int i = 0; i < nR; i++) if (strstr(R[i].s, "Terminal · ")) tl = true; CHECK(tl); }
+            aa_ui_key(u, AA_KEY_ESCAPE, 0); draw(u, 1100, 720);
             CHECK(click(u, "1  Sessions") || click(u, "Sessions")); draw(u, 1100, 720);
         }
     }
