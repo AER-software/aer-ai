@@ -132,6 +132,22 @@ int main(void) {
     CHECK(find("New session") != NULL);
     CHECK(find(proj) != NULL);
     CHECK(click(u, "fixture")); draw(u, 1100, 720);
+    { /* F050: a folder that is not a project yet, typed as a path on the host; the task typed so far comes back */
+        char other[400]; snprintf(other, sizeof other, "%s/other", root); CHECK(mkdir(other, 0700) == 0);
+        aa_ui_text(u, "keep this task"); draw(u, 1100, 720);
+        CHECK(click_exact(u, "Add folder…")); draw(u, 1100, 720);
+        CHECK(strstr(aa_ui_status(u), "full path of a folder") != NULL && !find("keep this task"));
+        aa_ui_text(u, "/no/such/folder"); aa_ui_key(u, AA_KEY_ENTER, 0); draw(u, 1100, 720);
+        CHECK(strstr(aa_ui_status(u), "folder not found") != NULL); /* refused, still asking */
+        for (int k = 0; k < 15; k++) aa_ui_key(u, AA_KEY_BACKSPACE, 0);
+        aa_ui_text(u, other); aa_ui_key(u, AA_KEY_ENTER, 0); draw(u, 1100, 720);
+        CHECK(strstr(aa_ui_status(u), "Added ") != NULL && find("keep this task") != NULL && find(other) != NULL);
+        CHECK(click_exact(u, "Add folder…")); aa_ui_text(u, "x"); aa_ui_key(u, AA_KEY_ESCAPE, 0); draw(u, 1100, 720);
+        CHECK(find("keep this task") != NULL && exact("Add folder…") != NULL); /* Esc gives the task back */
+        for (int k = 0; k < 14; k++) aa_ui_key(u, AA_KEY_BACKSPACE, 0);
+        draw(u, 1100, 720); const rec *pr = NULL; for (int i = 0; i < nR && !pr; i++) if (!strcmp(R[i].s, proj)) pr = &R[i]; /* the Project row, not the "also give access" one below */
+        CHECK(pr != NULL); if (pr) { aa_ui_pointer(u, AA_PTR_DOWN, pr->x + 3, pr->y - 4); aa_ui_pointer(u, AA_PTR_UP, pr->x + 3, pr->y - 4); } draw(u, 1100, 720); /* back to the first project for what follows */
+    }
     { /* F003: paths outside the project are asked about before Start; removing them keeps the rest */
         char t[700]; snprintf(t, sizeof t, "read @/etc/hosts and %s/a.c then %s/../x", proj, proj); aa_ui_text(u, t);
         aa_ui_key(u, AA_KEY_ENTER, 0); draw(u, 1100, 720);

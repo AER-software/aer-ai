@@ -38,7 +38,7 @@ typedef struct {
 typedef struct { char key[48], value[96], source[16], choices[160], desc[200]; bool locked, user_ok, boolean; } set_t; /* one setting as the settings view shows it */
 
 enum { V_WORK, V_INBOX, V_NEW, V_PAIR, V_CANVAS, V_SETTINGS, V_AUTO, V_DISC };
-enum { H_WM = 100, H_TAB = 1, H_SESSION, H_ALLOW, H_DENY, H_CHOICE, H_NEW, H_SEND, H_PROJECT, H_AGENT, H_MODE, H_BACK, H_STOP, H_INPUT, H_CHANGES, H_FSTAGE, H_FUNSTAGE, H_REVIEW, H_COMMIT, H_PALBG, H_PALBOX, H_PALROW, H_TILE, H_PANE, H_PTAB, H_TURN, H_TEDIT, H_TFORK, H_TQUOTE, H_BULK, H_FOPEN, H_HSTAGE, H_MODEL, H_EFFORT, H_MENTION, H_STEPS, H_STPAGE, H_STFAIL, H_STEP, H_HUNSTAGE, H_HDISCARD, H_GROUP, H_SETCHOICE, H_SETRESET, H_SETEDIT, H_HTOGGLE, H_GHEAD, H_RESOLVE, H_GCONT, H_OPENEXT, H_TERM, H_ROOT, H_PALDATE, H_SCHRUN, H_SCHPAUSE, H_ROUTEON, H_DISCON, H_DISCIMP, H_SURFACE, H_DSPLIT, H_HCOLLAPSE, H_SCOPE, H_LINK, H_MOVEBACK };
+enum { H_WM = 100, H_TAB = 1, H_SESSION, H_ALLOW, H_DENY, H_CHOICE, H_NEW, H_SEND, H_PROJECT, H_AGENT, H_MODE, H_BACK, H_STOP, H_INPUT, H_CHANGES, H_FSTAGE, H_FUNSTAGE, H_REVIEW, H_COMMIT, H_PALBG, H_PALBOX, H_PALROW, H_TILE, H_PANE, H_PTAB, H_ADDDIR, H_TURN, H_TEDIT, H_TFORK, H_TQUOTE, H_BULK, H_FOPEN, H_HSTAGE, H_MODEL, H_EFFORT, H_MENTION, H_STEPS, H_STPAGE, H_STFAIL, H_STEP, H_HUNSTAGE, H_HDISCARD, H_GROUP, H_SETCHOICE, H_SETRESET, H_SETEDIT, H_HTOGGLE, H_GHEAD, H_RESOLVE, H_GCONT, H_OPENEXT, H_TERM, H_ROOT, H_PALDATE, H_SCHRUN, H_SCHPAUSE, H_ROUTEON, H_DISCON, H_DISCIMP, H_SURFACE, H_DSPLIT, H_HCOLLAPSE, H_SCOPE, H_LINK, H_MOVEBACK };
 typedef struct { double x, y, w, h; int kind, idx; char ref[96]; int rev; } hit_t;
 typedef struct { char agent[8], id[96], title[120], cwd[200], imported[48]; int64_t updated; bool busy; } disc_t; /* ref/rev: the object drawn */
 
@@ -80,6 +80,7 @@ struct aa_ui {
     int npn, lfocus; struct { int id, x, y, w, h, nit, act; char kind[16], ref[200], ik[6][16], ir[6][200], body[1600]; } pn[16]; /* body: what a non-chat pane shows */ /* ik/ir: the stack's items (tabs) */
     long long redo_seq; int redo_kind; char redo_sid[48]; /* F027 composer sends an edit (1) or a fork (2) of the message at redo_seq */
     bool pdrag; double pa_x, pa_y, pa_w, pa_h;
+    bool path_mode; char stash[4096]; /* F050: the composer takes a folder path; the task typed so far waits in stash */
     int ttab, tdrop; bool ttab_moved; /* F011: a tab held (pane*8+item), the pane it would land in */ /* F011 a divider held between panes; where the panes area was drawn */
     /* F005 multi-select and F004 drag reorder in the session list */
     char mids[64][48]; int nm; int pmods; int drag_from, drag_to; double down_y, drag_y; bool dragging; int64_t down_ms;
@@ -340,7 +341,7 @@ void aa_ui_refresh(aa_ui *u) {
         aj *p = call(u, "projects.list", "{}", false);
         for (aj *x = p && aj_get(p, "projects") ? aj_get(p, "projects")->child : NULL; x && u->nproj < 32; x = x->next) cpy(u->projects[u->nproj++], 512, aj_str(x, "path", ""));
         aj_free(p);
-        if (!u->nproj) for (int i = 0; i < u->nss && u->nproj < 32; i++) {
+        for (int i = 0; i < u->nss && u->nproj < 32; i++) { /* folders sessions ran in, after the registered ones */
             bool dup = false; for (int k = 0; k < u->nproj; k++) dup |= !strcmp(u->projects[k], u->ss[i].cwd);
             if (!dup && u->ss[i].cwd[0]) cpy(u->projects[u->nproj++], 512, u->ss[i].cwd);
         }
@@ -1460,6 +1461,7 @@ static void new_view(aa_ui *u, aa_canvas *cv, double x, double y, double w, doub
         tx_fit(cv, x + pad + 12, yy + (rh - cv->line) / 2 + cv->ascent, w - 2 * pad - 24, u->projects[i], AA_FONT_MONO, u->th.text);
         hit(u, x + pad, yy, w - 2 * pad, rh, H_PROJECT, i);
     }
+    yy += button(u, cv, x + pad, yy, u->path_mode ? "Type the folder's path below…" : "Add folder…", u->path_mode, H_ADDDIR, 0) > 0 ? cv->line + 20 : 0; /* F050: a folder on the host that is not a project yet */
     yy += 12;
     if (u->nproj > 1) { /* F050 linked folders: other projects this session may also read and change */
         tx(cv, x + pad, yy + cv->ascent, "Also give the agent access to", AA_FONT_UI, u->th.muted); yy += cv->line + 6;
@@ -1516,7 +1518,7 @@ static void new_view(aa_ui *u, aa_canvas *cv, double x, double y, double w, doub
             yy += (u->touch ? 44 : 28) + 10;
         }
     }
-    composer(u, cv, x + pad, yy, w - 2 * pad, ch, "Describe the task… (Return starts the session)");
+    composer(u, cv, x + pad, yy, w - 2 * pad, ch, u->path_mode ? "Folder on the host, e.g. /home/me/src/app (Return adds it, Esc cancels)" : "Describe the task… (Return starts the session)");
 }
 
 static void pair_view(aa_ui *u, aa_canvas *cv, double x, double y, double w, double h) {
@@ -1728,6 +1730,20 @@ static void submit(aa_ui *u) {
     if (!u->in_len) return;
     if (u->view == V_PAIR) { do_pair(u); return; }
     u->input[u->in_len] = 0;
+    if (u->view == V_NEW && u->path_mode) { /* F050: register the typed folder, select it, give the task back */
+        aa_buf q = {0}; aa_buf_puts(&q, "{\"path\":"); jesc(&q, u->input); aa_buf_putc(&q, '}');
+        aj *r = call(u, "project.open", aa_buf_cstr(&q), true); aa_buf_free(&q); /* the host checks the folder exists */
+        if (r && aj_bool(r, "ok", false)) {
+            char path[512]; cpy(path, sizeof path, aj_str(r, "path", ""));
+            u->path_mode = false; cpy(u->input, sizeof u->input, u->stash); u->in_len = u->caret = strlen(u->input);
+            u->nproj = 0; aa_ui_refresh(u);
+            int at = -1; for (int i = 0; i < u->nproj; i++) if (!strcmp(u->projects[i], path)) at = i;
+            if (at < 0) { at = u->nproj < 32 ? u->nproj++ : 31; cpy(u->projects[at], sizeof u->projects[0], path); }
+            u->proj_sel = at; u->scope_ask = 0; u->link_mask = 0;
+            snprintf(u->status, sizeof u->status, "Added %s.", path);
+        }
+        aj_free(r); return;
+    }
     aa_buf a = {0};
     if (u->view == V_NEW) {
         if (!u->nproj || !u->nag) { snprintf(u->status, sizeof u->status, "Pick a project and an agent first."); return; }
@@ -1961,7 +1977,8 @@ static void go_session(aa_ui *u, const char *sid0) {
 static bool activate(aa_ui *u, const hit_t *t);
 static void run_action(aa_ui *u, int a) {
     switch (a) {
-    case A_NEW: u->view = V_NEW; u->nproj = 0; aa_ui_refresh(u); break;
+    case A_NEW: if (u->path_mode) { u->path_mode = false; cpy(u->input, sizeof u->input, u->stash); u->in_len = u->caret = strlen(u->input); } /* left while asking for a folder: the task comes back */
+        u->view = V_NEW; u->nproj = 0; aa_ui_refresh(u); break;
     case A_INBOX: u->view = V_INBOX; u->detail = false; aa_ui_refresh(u); break;
     case A_SESSIONS: u->view = V_WORK; aa_ui_refresh(u); break;
     case A_CHANGES: if (sel_sess(u) && sel_sess(u)->branch[0]) { u->view = V_WORK; u->detail = true; u->changes = !u->changes; review(u, false); aa_ui_refresh(u); } break;
@@ -2133,6 +2150,10 @@ static bool activate(aa_ui *u, const hit_t *t) {
     case H_DENY: { dec_t *d = dec_checked(u, t->ref, t->rev); if (d) resolve(u, d, false); return true; }
     case H_CHOICE: { dec_t *d = dec_checked(u, t->ref, t->rev); if (d && t->idx < d->nchoices) answer(u, d, d->choices[t->idx]); return true; }
     case H_PROJECT: u->proj_sel = t->idx; u->scope_ask = 0; return true;
+    case H_ADDDIR:
+        if (u->path_mode) return true;
+        u->path_mode = true; cpy(u->stash, sizeof u->stash, u->input); u->input[0] = 0; u->in_len = u->caret = 0; u->input_focus = true;
+        snprintf(u->status, sizeof u->status, "Type the full path of a folder on the host, then Return. Esc cancels."); return true;
     case H_LINK: if (t->idx >= 0 && t->idx < 32) u->link_mask ^= 1u << t->idx; return true;
     case H_SCOPE:
         if (t->idx == 0) { submit(u); return true; } /* scope_ask is set, so Start goes ahead */
@@ -2449,6 +2470,7 @@ bool aa_ui_key(aa_ui *u, aa_key k, int mods) {
     case AA_KEY_PAGEDOWN: u->tr_scroll -= u->H * 0.8; if (u->tr_scroll < 0) u->tr_scroll = 0; return true;
     case AA_KEY_TAB: if (u->view == V_PAIR) return false; u->view = (u->view + 1) % 3; if (u->view == V_NEW) u->nproj = 0; aa_ui_refresh(u); return true;
     case AA_KEY_ESCAPE: /* false when there is nothing left to close, so a phone's Back can leave the app */
+        if (u->path_mode) { u->path_mode = false; cpy(u->input, sizeof u->input, u->stash); u->in_len = u->caret = strlen(u->input); u->status[0] = 0; return true; } /* F050 */
         if (u->redo_kind) { u->redo_kind = 0; u->in_len = u->caret = 0; u->input[0] = 0; snprintf(u->status, sizeof u->status, "Cancelled; nothing was changed."); return true; } /* F027 */
         if (u->view == V_PAIR || (u->view == V_WORK && !u->detail)) return false;
         if (u->view != V_WORK) u->view = V_WORK; else u->detail = false;
