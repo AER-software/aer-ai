@@ -75,7 +75,7 @@ struct aa_ui {
     int scope_ask; /* F003: paths outside the chosen project found at Start; the person keeps or removes them */
     char dscope[48]; /* F003: whose draft the composer holds ("" none, "new", or a session id) */ /* commit preview: exactly what Commit will contain */
     /* F012 canvas: world top-left, zoom, and the tiles the host sent for this viewport */
-    double cvx, cvy, cvz; bool cv_fit; int ntl, cv_total; struct { char id[48], title[128], state[24]; double x, y; bool match; } tl[256];
+    double cvx, cvy, cvz; bool cv_fit; int ntl, cv_total; struct { char id[48], title[128], state[24], preview[164]; double x, y; bool match; } tl[256];
     /* F011 the workspace layout "main" (aer-terminal's layout engine on the host): rects in thousandths of the area */
     int npn, lfocus; struct { int id, x, y, w, h; char kind[16], ref[200]; } pn[16];
     /* F005 multi-select and F004 drag reorder in the session list */
@@ -193,6 +193,7 @@ static bool hunk_armed(const aa_ui *u, int k);
 static void term_load(aa_ui *u);
 static void term_panel(aa_ui *u, aa_canvas *cv, double x, double y, double w, double h);
 static void hunks_load(aa_ui *u);
+static void canvas_fetch(aa_ui *u);
 void aa_ui_refresh(aa_ui *u) {
     u->stale = true;
     if (u->view == V_PAIR) return;
@@ -318,6 +319,7 @@ void aa_ui_refresh(aa_ui *u) {
         aj_free(ag);
     }
     sync_draft(u);
+    if (u->view == V_CANVAS && !u->tdragging) canvas_fetch(u); /* F012 live tiles: the host changed, the visible tiles are fetched again (never mid-drag) */
 }
 
 aa_ui *aa_ui_new_remote(const char *url, const char *token, bool dark, bool compact, bool touch, aa_ui_paired_fn on_paired, void *ctx) {
@@ -1829,6 +1831,7 @@ static void canvas_fetch(aa_ui *u) {
         if (!aj_bool(t, "visible", true)) continue;
         cpy(u->tl[u->ntl].id, sizeof u->tl[0].id, aj_str(t, "session_id", "")); cpy_shown(u->tl[u->ntl].title, sizeof u->tl[0].title, aj_str(t, "title", ""));
         cpy(u->tl[u->ntl].state, sizeof u->tl[0].state, aj_str(t, "state", "")); u->tl[u->ntl].x = aj_num(t, "x", 0); u->tl[u->ntl].y = aj_num(t, "y", 0); u->tl[u->ntl].match = aj_bool(t, "match", false);
+        cpy_shown(u->tl[u->ntl].preview, sizeof u->tl[0].preview, aj_str(t, "preview", ""));
         u->ntl++;
     }
     aj_free(r);
@@ -1859,6 +1862,7 @@ static void canvas_view(aa_ui *u, aa_canvas *cv, double x, double y, double w, d
             glyph(u, cv, sx + 16, sy + 12 + cv->line / 2, u->tl[i].state);
             tx_fit(cv, sx + 30, sy + 12 + cv->ascent, tw - 42, u->tl[i].title[0] ? u->tl[i].title : u->tl[i].id, AA_FONT_UI, u->th.text);
             tx_fit(cv, sx + 30, sy + 12 + cv->line + cv->ascent, tw - 42, state_label(u->tl[i].state), AA_FONT_UI, u->th.muted);
+            if (u->tl[i].preview[0] && th >= cv->line * 3 + 24) tx_fit(cv, sx + 16, sy + 12 + cv->line * 2 + 8 + cv->ascent, tw - 28, u->tl[i].preview, AA_FONT_UI, u->th.text); /* live: the newest message */
         }
         hit_ref(u, sx, sy, tw, th, H_TILE, i, u->tl[i].id, 0);
     }
@@ -1994,7 +1998,7 @@ bool aa_ui_shortcut(aa_ui *u, const char *key, int mods) {
 }
 static bool activate(aa_ui *u, const hit_t *t) {
     switch (t->kind) {
-    case H_TAB: u->view = t->idx; u->detail = false; aa_ui_refresh(u); if (u->view == V_CANVAS) canvas_fetch(u); return true;
+    case H_TAB: u->view = t->idx; u->detail = false; aa_ui_refresh(u); return true; /* refresh fetches the canvas too */
     case H_TILE: go_session(u, t->ref); return true;
     case H_PANE: if (t->idx < u->npn) { char a[96]; snprintf(a, sizeof a, "{\"name\":\"main\",\"op\":\"focus\",\"pane\":%d}", u->pn[t->idx].id); aj_free(call(u, "layout.edit", a, true)); u->tr_scroll = 0; aa_ui_refresh(u); } return true;
     case H_NEW: u->view = V_NEW; u->nproj = 0; aa_ui_refresh(u); return true;

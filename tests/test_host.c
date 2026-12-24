@@ -1751,6 +1751,14 @@ char q2[600];
         snprintf(q12, sizeof q12, "{\"name\":\"c12\",\"session_id\":\"%s\",\"op\":\"select\"}", T5); r = call(&CLI, "canvas.tile", q12); CHECK_STR(aj_str(aj_get(r, "view"), "focus", ""), "composer"); aj_free(r);
         snprintf(q12, sizeof q12, "{\"name\":\"c12\",\"session_id\":\"%s\",\"op\":\"select\"}", T137); r = call(&CLI, "canvas.tile", q12);
         CHECK(aj_num(aj_get(r, "view"), "scroll", 0) == 4200 && aj_num(aj_get(r, "view"), "cursor", 0) == 17); CHECK_STR(aj_str(aj_get(r, "view"), "focus", ""), "terminal"); aj_free(r);
+        { /* a visible tile's live line: one line, cut to 160 bytes on a character boundary */
+            char big[600] = "x\n\ny"; for (int i = 0; i < 200; i++) strcat(big, "\xc3\xa9");
+            aj *ev = aj_new(AJ_OBJ); aj_set_str(ev, "k", "text"); aj_set_str(ev, "t", big); aa_host_event(H, T5, ev);
+            r = CV("\"x\":1700,\"y\":0,\"w\":1600,\"h\":1000,\"zoom\":1%s", ""); const char *pv = NULL;
+            for (const aj *t = aj_get(r, "tiles") ? aj_get(r, "tiles")->child : NULL; t; t = t->next) if (!strcmp(aj_str(t, "session_id", ""), T5)) pv = aj_str(t, "preview", NULL);
+             CHECK(pv && !strncmp(pv, "x y\xc3\xa9", 5) && strlen(pv) <= 160 && strlen(pv) % 2 == 1); /* "x y" then whole two-byte characters */
+            aj_free(r);
+        }
         { aa_caller ag = { "agent", "x", T5, "local-user", "" }; r = call(&ag, "canvas.view", "{}"); CHECK_STR(errcode(r), "permission_denied"); aj_free(r); }
 #undef CV
     }
@@ -1769,6 +1777,12 @@ char q2[600];
         r = call(&ana, "session.members", q3); CHECK(ok(r) && aj_get(r, "members")->len == 3); CHECK_STR(aj_str(r, "you", ""), "observer"); aj_free(r);
         r = call(&ana, "session.read", q3); { char *dd = aj_dump(r); CHECK(ok(r) && !strstr(dd, "sk-ant-api03") && strstr(dd, "hidden from observers")); free(dd); } aj_free(r);
         r = call(&bo, "session.read", q3); { char *dd = aj_dump(r); CHECK(strstr(dd, "sk-ant-api03") != NULL); free(dd); } aj_free(r);
+        { /* F012 a tile's live line: owner and editors see the newest message; observers do not get the tile */
+            const char *all = "{\"name\":\"t103\",\"x\":-50000,\"y\":-50000,\"w\":100000,\"h\":100000,\"zoom\":0.02}";
+            r = call(&CLI, "canvas.view", all); { char *dd = aj_dump(r); CHECK(ok(r) && strstr(dd, "\"preview\":\"the deploy key is") != NULL); free(dd); } aj_free(r);
+            r = call(&ana, "canvas.view", all); { char *dd = aj_dump(r); CHECK(ok(r) && !strstr(dd, TS3) && !strstr(dd, "deploy key")); free(dd); } aj_free(r); /* observers: not on the canvas at all */
+            r = call(&bo, "canvas.view", all); { char *dd = aj_dump(r); CHECK(ok(r) && strstr(dd, TS3) && strstr(dd, "\"preview\":\"the deploy key is")); free(dd); } aj_free(r);
+        }
         snprintf(q3, sizeof q3, "{\"session_id\":\"%s\",\"prompt\":\"hi\"}", TS3); r = call(&ana, "session.send", q3); CHECK_STR(errcode(r), "permission_denied"); aj_free(r);
         snprintf(q3, sizeof q3, "{\"session_id\":\"%s\"}", TS3); r = call(&ana, "session.stop", q3); CHECK_STR(errcode(r), "permission_denied"); aj_free(r);
         snprintf(q3, sizeof q3, "{\"session_id\":\"%s\"}", TS3);

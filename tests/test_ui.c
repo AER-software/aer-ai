@@ -553,6 +553,25 @@ int main(void) {
             }
             draw(u, 1100, 720);
         }
+        { /* live tiles: a visible tile shows its newest message, and a host change is drawn on the next refresh */
+            char *o = NULL; char lid[48] = "";
+            CHECK(aer_ai_call(cl, "session.list", "{\"query\":\"Linked\"}", 10, &o) == AER_AI_OK);
+            const char *ip = o ? strstr(o, "\"id\":\"") : NULL; snprintf(lid, sizeof lid, "%.*s", ip ? (int)strcspn(ip + 6, "\"") : 0, ip ? ip + 6 : ""); aer_ai_free(o); o = NULL;
+            char q[256]; snprintf(q, sizeof q, "{\"session_id\":\"%s\",\"prompt\":\"tile ping 42\"}", lid);
+            aa_ui_text(u, "0"); draw(u, 1100, 720); /* where the tiles are now (the touch test moved one) */
+            const rec *t0 = NULL; for (int i = 0; i < nR && !t0; i++) if (!strcmp(R[i].s, "Linked")) t0 = &R[i];
+            CHECK(t0 != NULL);
+            if (t0) { aa_ui_pinch(u, 2.5, t0->x - 30, t0->y - 12 - CV.ascent); }
+            draw(u, 1100, 720); CHECK(find("Linked") != NULL);
+            char wq[128]; snprintf(wq, sizeof wq, "{\"session_id\":\"%s\",\"timeout_s\":10}", lid);
+            CHECK(aer_ai_call(cl, "session.wait", wq, 15, &o) == AER_AI_OK); aer_ai_free(o); o = NULL; /* its first turn ends first */
+            CHECK(aer_ai_call(cl, "session.send", q, 10, &o) == AER_AI_OK); aer_ai_free(o); o = NULL;
+            snprintf(q, sizeof q, "{\"session_id\":\"%s\",\"timeout_s\":10}", lid);
+            CHECK(aer_ai_call(cl, "session.wait", q, 15, &o) == AER_AI_OK); aer_ai_free(o);
+            draw(u, 1100, 720); CHECK(find("You asked: tile") == NULL); /* not yet: the view is what was fetched */
+            aa_ui_refresh(u); draw(u, 1100, 720); CHECK(find("You asked: tile") != NULL);
+            aa_ui_text(u, "0"); draw(u, 1100, 720);
+        }
         CHECK(click(u, "Linked")); draw(u, 1100, 720);
         CHECK(!aa_ui_pinch(u, 2, 500, 400)); /* only the canvas zooms */
         aa_ui_describe(u, d, sizeof d); CHECK(strstr(d, "Selected: Linked") != NULL && !strstr(d, "Canvas:"));

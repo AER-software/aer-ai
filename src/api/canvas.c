@@ -24,6 +24,32 @@ static size_t tiles(aa_host *h, const aa_caller *c, const aj *cv, const char *pr
     }
     return n;
 }
+/* a visible tile's live line: the newest message in its transcript, one line; observers see the outline only */
+static void one_line(const char *x, char *out, size_t cap) {
+    size_t o = 0; bool sp = false; const char *p = x;
+    for (; *p && o + 2 < cap; p++) { unsigned char ch = (unsigned char)*p; if (ch < 0x20 || ch == 0x7f) { sp = o > 0; continue; } if (sp) { out[o++] = ' '; sp = false; } out[o++] = (char)ch; }
+    if (*p && ((unsigned char)*p & 0xC0) == 0x80) { while (o && ((unsigned char)out[o - 1] & 0xC0) == 0x80) o--; if (o) o--; } /* cut short mid-character: drop its start */
+    out[o] = 0;
+}
+/* a visible tile's live line: the newest message in its transcript, one line; a turn's result only when
+ * no message is near (it repeats the final answer, or is a bare "done"); observers never get the tile */
+static void preview(aa_host *h, const aa_caller *c, const aj *s, const char *sid, char *out, size_t cap) {
+    out[0] = 0;
+    if (!strcmp(cmd_role(h, c, s), "observer")) return;
+    aa_transcript *t = aa_host_transcript(h, sid);
+    static const char *const kinds[] = { "text", "answer", "question", "error", "user", NULL }; /* not status: the tile shows the state */
+    char *res = NULL;
+    for (size_t i = t ? t->n : 0, seen = 0; i-- > 0 && seen < 64 && !out[0]; seen++) { /* bounded: a tile is a glance */
+        const char *err; aj *e = aj_parse(t->e[i].json, strlen(t->e[i].json), &err); if (!e) continue;
+        const char *k = aj_str(e, "k", ""), *x = aj_str(e, "t", "");
+        bool want = false; for (int j = 0; kinds[j]; j++) if (!strcmp(k, kinds[j])) want = true;
+        if (want && *x) one_line(x, out, cap);
+        else if (!res && !strcmp(k, "result") && *x) res = strdup(x);
+        aj_free(e);
+    }
+    if (!out[0] && res) one_line(res, out, cap);
+    free(res);
+}
 static void ckey(const char *name, char k[96]) { snprintf(k, 96, "canvas:%s", name); }
 
 CMD(c_canvas_view) {
@@ -50,6 +76,7 @@ CMD(c_canvas_view) {
         shown++;
         jw_obj(w); jw_kstr(w, "session_id", ids[i]); jw_kstr(w, "title", aj_str(s, "title", "")); jw_kstr(w, "state", aj_str(s, "state", ""));
         jw_kint(w, "x", (long long)xy[i][0]); jw_kint(w, "y", (long long)xy[i][1]); jw_kbool(w, "visible", vis); if (hit) jw_kbool(w, "match", true);
+        if (vis) { char pv[161]; preview(h, c, s, ids[i], pv, sizeof pv); if (*pv) jw_kstr(w, "preview", pv); } /* live line for visible tiles only */
         jw_end_obj(w);
     }
     jw_end_arr(w);
