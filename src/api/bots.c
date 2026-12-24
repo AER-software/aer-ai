@@ -41,9 +41,33 @@ CMD(c_bots_save) {
     if (!id) { if (!sarg(a, "name") || !sarg(a, "agent")) FAIL(E_INVALID, "name and agent are required"); aa_host_new_id(h, "b", bid); } else snprintf(bid, sizeof bid, "%s", id);
     aj *b = b0 ? aj_clone(b0) : aj_new(AJ_OBJ);
     for (int i = 0; FIELDS[i]; i++) if (sarg(a, FIELDS[i])) aj_set_str(b, FIELDS[i], sarg(a, FIELDS[i]));
+    if (aj_get(a, "schedule") && aj_get(a, "schedule")->t == AJ_STR && !*aj_str(a, "schedule", "")) aj_set_str(b, "schedule", ""); /* cleared on purpose */
     if (aj_get(a, "tools")) aj_set(b, "tools", aj_clone(aj_get(a, "tools")));
     if (!b0) { aj_set_str(b, "org", c && c->org ? c->org : ""); aj_set_num(b, "created", (double)aa_now_ms()); }
     aj_set_num(b, "rev", aj_num(b, "rev", 0) + 1);
+    if (aj_get(a, "schedule") && aj_get(a, "schedule")->t == AJ_STR) { /* the schedule text is a real schedule that runs this bot; empty removes it. Checked before the bot is saved */
+        const char *old = aj_str(b, "schedule_id", ""); aa_buf o2 = {0}; aa_jw w2; jw_init(&w2, &o2); jw_obj(&w2);
+        if (*old && !obj_get(h, AC_COLL_SCHEDULES, old)) old = ""; /* deleted by hand since */
+        if (!*aj_str(a, "schedule", "")) {
+            if (*old) { aj *da = aj_new(AJ_OBJ); aj_set_str(da, "schedule_id", old); r = c_schedule_delete(h, c, da, &w2, err); aj_free(da); }
+            aj_del(b, "schedule_id");
+        } else {
+            aj *sa = aj_new(AJ_OBJ); char nm[96]; snprintf(nm, sizeof nm, "Bot: %.80s", aj_str(b, "name", "bot"));
+            aj_set_str(sa, "when", aj_str(a, "schedule", "")); aj_set_str(sa, "name", nm); aj_set_str(sa, "agent", aj_str(b, "agent", "claude"));
+            aj_set_str(sa, "cwd", *aj_str(b, "project", "") ? aj_str(b, "project", "") : aa_host_dir(h));
+            if (*old) aj_set_str(sa, "schedule_id", old); else aj_set_str(sa, "prompt", "Do your scheduled work.");
+            if (aj_get(a, "fixture_scenario")) aj_set(sa, "fixture_scenario", aj_clone(aj_get(a, "fixture_scenario")));
+            if (aj_bool(a, "schedule_paused", false)) aj_set_bool(sa, "paused", true);
+            r = c_schedule_create(h, c, sa, &w2, err); aj_free(sa);
+            if (!r) { /* the id is the one schedule.create just wrote */
+                aa_buf_putc(&o2, '}'); aj *so = aj_parse(aa_buf_cstr(&o2), o2.n, NULL); const char *nid = aj_str(aj_get(so, "schedule"), "id", "");
+                if (*nid) { aj *sc = obj_copy(h, AC_COLL_SCHEDULES, nid); aj_set_str(sc, "bot", bid); aa_host_put(h, AC_COLL_SCHEDULES, nid, sc); aj_set_str(b, "schedule_id", nid); }
+                aj_free(so);
+            }
+        }
+        aa_buf_free(&o2);
+        if (r) { aj_free(b); return r; }
+    }
     char k[96]; snprintf(k, sizeof k, "bot:%s", bid); aa_host_put(h, AC_COLL_SETTINGS, k, b);
     jw_kstr(w, "bot_id", bid); jw_key(w, "bot"); jw_value(w, bot_get(h, c, bid));
     return 0;
@@ -104,32 +128,38 @@ CMD(c_bots_memory_apply) {
     return 0;
 }
 
-CMD(c_bots_run) {
-    const char *bidp = sarg(a, "bot_id"); aj *b = bot_get(h, c, bidp);
+int cmd_bot_start(aa_host *h, const aa_caller *c, const char *bidp, const char *prompt, const aj *extra, char sid[48], aa_buf *gone, aa_buf *kept, aa_buf *err) {
+    aj *b = bot_get(h, c, bidp);
     if (!b) FAIL(E_NOT_FOUND, "bot not found");
     char bid[48]; snprintf(bid, sizeof bid, "%s", bidp);
-    aa_buf p = {0}, gone = {0}, kept = {0};
+    aa_buf p = {0};
     aa_coll *sc = aa_host_coll(h, AC_COLL_SOURCES);
     for (const aj *t = aj_get(b, "tools") ? aj_get(b, "tools")->child : NULL; t; t = t->next) {
         if (t->t != AJ_STR) continue;
         bool there = false; for (size_t i = 0; i < sc->n; i++) if (!strcmp(sc->o[i].id, t->s) || !strcmp(aj_str(sc->o[i].v, "name", ""), t->s)) there = true;
-        aa_buf *dst = there ? &kept : &gone; aa_buf_printf(dst, "%s%s", dst->n ? ", " : "", t->s);
+        aa_buf *dst = there ? kept : gone; aa_buf_printf(dst, "%s%s", dst->n ? ", " : "", t->s);
     }
     aa_buf_printf(&p, "You are the bot \"%s\".\n\n# Instructions\n%s\n", aj_str(b, "name", ""), aj_str(b, "instructions", ""));
     if (*aj_str(b, "memory", "")) aa_buf_printf(&p, "\n# Memory (read-only; propose changes with bots.memory_propose)\n%s\n", aj_str(b, "memory", ""));
-    aa_buf_printf(&p, "\n# Connectors available\n%s\n", kept.n ? aa_buf_cstr(&kept) : "(none)");
-    if (gone.n) aa_buf_printf(&p, "Revoked, not available: %s\n", aa_buf_cstr(&gone));
-    if (sarg(a, "prompt")) aa_buf_printf(&p, "\n# Task\n%s\n", sarg(a, "prompt"));
+    aa_buf_printf(&p, "\n# Connectors available\n%s\n", kept->n ? aa_buf_cstr(kept) : "(none)");
+    if (gone->n) aa_buf_printf(&p, "Revoked, not available: %s\n", aa_buf_cstr(gone));
+    if (prompt) aa_buf_printf(&p, "\n# Task\n%s\n", prompt);
     aj *oa = aj_new(AJ_OBJ);
     aj_set_str(oa, "agent", aj_str(b, "agent", "claude")); aj_set_str(oa, "title", aj_str(b, "name", "bot"));
     if (*aj_str(b, "model_id", "")) aj_set_str(oa, "model_id", aj_str(b, "model_id", ""));
     aj_set_str(oa, "cwd", *aj_str(b, "project", "") ? aj_str(b, "project", "") : aa_host_dir(h));
     aj_set_bool(oa, "worktree", false); aj_set_str(oa, "prompt", aa_buf_cstr(&p));
-    if (aj_get(a, "fixture_scenario")) aj_set(oa, "fixture_scenario", aj_clone(aj_get(a, "fixture_scenario")));
-    char sid[48]; int r = cmd_open_session(h, c, oa, sid, err); aj_free(oa);
-    if (!r) { aj *s = obj_copy(h, AC_COLL_SESSIONS, sid); aj_set_str(s, "bot", bid); aa_host_put(h, AC_COLL_SESSIONS, sid, s); jw_kstr(w, "session_id", sid); }
-    jw_kstr(w, "connectors", aa_buf_cstr(&kept)); if (gone.n) jw_kstr(w, "revoked", aa_buf_cstr(&gone));
-    aa_buf_free(&p); aa_buf_free(&gone); aa_buf_free(&kept);
+    for (const aj *x = extra ? extra->child : NULL; x; x = x->next) if (x->key) aj_set(oa, x->key, aj_clone(x));
+    int r = cmd_open_session(h, c, oa, sid, err); aj_free(oa); aa_buf_free(&p);
+    if (!r) { aj *s = obj_copy(h, AC_COLL_SESSIONS, sid); aj_set_str(s, "bot", bid); aa_host_put(h, AC_COLL_SESSIONS, sid, s); }
+    return r;
+}
+CMD(c_bots_run) {
+    aa_buf gone = {0}, kept = {0}; char sid[48]; aj *ex = aj_new(AJ_OBJ);
+    if (aj_get(a, "fixture_scenario")) aj_set(ex, "fixture_scenario", aj_clone(aj_get(a, "fixture_scenario")));
+    int r = cmd_bot_start(h, c, sarg(a, "bot_id"), sarg(a, "prompt"), ex, sid, &gone, &kept, err); aj_free(ex);
+    if (!r) { jw_kstr(w, "session_id", sid); jw_kstr(w, "connectors", aa_buf_cstr(&kept)); if (gone.n) jw_kstr(w, "revoked", aa_buf_cstr(&gone)); }
+    aa_buf_free(&gone); aa_buf_free(&kept);
     return r;
 }
 
@@ -166,6 +196,7 @@ CMD(c_bots_import) {
     const char *body = end + 5, *ins = strstr(body, "# Instructions\n"), *mem = strstr(body, "\n# Memory\n");
     if (ins) { ins += 15; size_t L = mem && mem > ins ? (size_t)(mem - ins) : strlen(ins); char *x = malloc(L + 1); if (x) { memcpy(x, ins, L); x[L] = 0; aj_set_str(na, "instructions", x); free(x); } }
     if (mem) { mem += 10; size_t L = strlen(mem); while (L && mem[L - 1] == '\n') L--; char *x = malloc(L + 1); if (x) { memcpy(x, mem, L); x[L] = 0; aj_set_str(na, "memory", x); free(x); } }
+    aj_set_bool(na, "schedule_paused", true); /* an imported bot does not start running on its own: a person resumes its schedule */
     int r = c_bots_save(h, c, na, w, err); aj_free(na);
     return r;
 }

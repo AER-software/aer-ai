@@ -732,7 +732,14 @@ static void run_schedule(aa_host *h, const char *id, int64_t now, bool manual) {
         aa_buf e2 = {0}; aa_caller sys = { .kind = "schedule", .client_id = id, .principal = "scheduler", .org = aj_str(s, "org", "") };
         char sid[48];
         int r;
-        if (reuse) {
+        if (*aj_str(s, "bot", "")) { /* F087: a bot's schedule starts the bot, with the schedule's mode cap and tool limits */
+            aj *ex = aj_new(AJ_OBJ); set_deny_arr(ex, aj_str(s, "deny_tools", "")); clamp_mode(s, ex);
+            if (aj_get(s, "fixture_scenario")) aj_set_str(ex, "fixture_scenario", aj_str(s, "fixture_scenario", ""));
+            aa_buf gone = {0}, kept = {0};
+            r = cmd_bot_start(h, &sys, aj_str(s, "bot", ""), aj_str(s, "prompt", ""), ex, sid, &gone, &kept, &e2);
+            aj_free(ex); aa_buf_free(&gone); aa_buf_free(&kept);
+            if (!r) aj_set_str(s, "session", sid);
+        } else if (reuse) {
             snprintf(sid, sizeof sid, "%s", prev);
             aj *s2 = aj_clone(ps); aj_set_bool(s2, "resume_native", aj_get(s2, "native_id") != NULL); clamp_mode(s, s2); aa_host_put(h, AC_COLL_SESSIONS, sid, s2);
             r = aa_host_start_run(h, sid, aj_str(s, "prompt", ""), &e2);

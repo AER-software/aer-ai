@@ -1323,6 +1323,26 @@ char q2[600];
         snprintf(qq, sizeof qq, "{\"name\":\"triage\",\"agent\":\"fixture\",\"project\":\"%s\",\"instructions\":\"Sort new issues.\",\"memory\":\"likes small PRs\\nteam is EU\",\"tools\":[\"%s\"],\"schedule\":\"0 9 * * 1-5\"}", proj, SRC);
         r = call(&CLI, "bots.save", qq); CHECK(ok(r)); snprintf(BT, sizeof BT, "%s", aj_str(r, "bot_id", "")); aj_free(r);
         { aa_caller other = { "cli", "cli", NULL, "local-user", "other-org" }; r = call(&other, "bots.list", "{}"); CHECK(ok(r) && aj_get(r, "bots")->len == 0); aj_free(r); }
+        { /* F087: the bot's schedule is a real schedule that starts the bot; a bad one saves nothing; empty removes it */
+            snprintf(qq, sizeof qq, "{\"bot_id\":\"%s\"}", BT); r = call(&CLI, "bots.export", qq); CHECK(ok(r)); aj_free(r);
+            aa_coll *bst = aa_host_coll(H, AC_COLL_SETTINGS); char bk[64]; snprintf(bk, sizeof bk, "bot:%s", BT);
+            const aj *bo = NULL; for (size_t i = 0; i < bst->n; i++) if (!strcmp(bst->o[i].id, bk)) bo = bst->o[i].v;
+            char SC[48]; snprintf(SC, sizeof SC, "%s", aj_str(bo, "schedule_id", "")); double rev0 = aj_num(bo, "rev", 0);
+            CHECK(SC[0] != 0);
+            snprintf(qq, sizeof qq, "{\"schedule_id\":\"%s\"}", SC); r = call(&CLI, "schedule.retrieve", qq);
+            CHECK(ok(r) && !strcmp(aj_str(aj_get(r, "schedule"), "bot", ""), BT) && !strcmp(aj_str(aj_get(r, "schedule"), "when", ""), "0 9 * * 1-5")); aj_free(r);
+            snprintf(qq, sizeof qq, "{\"bot_id\":\"%s\",\"schedule\":\"whenever you like\"}", BT); r = call(&CLI, "bots.save", qq); CHECK_STR(errcode(r), "invalid_argument"); aj_free(r);
+            bo = NULL; for (size_t i = 0; i < bst->n; i++) if (!strcmp(bst->o[i].id, bk)) bo = bst->o[i].v;
+            CHECK(aj_num(bo, "rev", 0) == rev0 && !strcmp(aj_str(bo, "schedule", ""), "0 9 * * 1-5")); /* refused: the bot is unchanged */
+            snprintf(qq, sizeof qq, "{\"schedule_id\":\"%s\"}", SC); r = call(&CLI, "schedule.run", qq); CHECK(ok(r)); aj_free(r);
+            r = call(&CLI, "schedule.logs", qq); const aj *runs = ok(r) ? aj_get(r, "runs") : NULL; const aj *last = runs && runs->len ? aj_at(runs, runs->len - 1) : NULL;
+            char BS[48]; snprintf(BS, sizeof BS, "%s", aj_str(last, "session", "")); CHECK(!strcmp(aj_str(last, "outcome", ""), "started") && BS[0]); aj_free(r);
+            CHECK(pump_until(BS, "succeeded") && transcript_has(BS, "Sort new issues."));
+            { aa_coll *cs = aa_host_coll(H, AC_COLL_SESSIONS); const aj *bsess = NULL; for (size_t i = 0; i < cs->n; i++) if (!strcmp(cs->o[i].id, BS)) bsess = cs->o[i].v; CHECK(bsess && !strcmp(aj_str(bsess, "bot", ""), BT)); }
+            snprintf(qq, sizeof qq, "{\"bot_id\":\"%s\",\"schedule\":\"\"}", BT); r = call(&CLI, "bots.save", qq); CHECK(ok(r) && !aj_get(aj_get(r, "bot"), "schedule_id") && !*aj_str(aj_get(r, "bot"), "schedule", "x")); aj_free(r);
+            snprintf(qq, sizeof qq, "{\"schedule_id\":\"%s\"}", SC); r = call(&CLI, "schedule.retrieve", qq); CHECK_STR(errcode(r), "not_found"); aj_free(r);
+            snprintf(qq, sizeof qq, "{\"bot_id\":\"%s\",\"schedule\":\"0 9 * * 1-5\"}", BT); r = call(&CLI, "bots.save", qq); CHECK(ok(r)); aj_free(r); /* back for what follows */
+        }
         snprintf(qq, sizeof qq, "{\"bot_id\":\"%s\",\"prompt\":\"look at today\"}", BT);
         r = call(&CLI, "bots.run", qq); CHECK(ok(r) && !strcmp(aj_str(r, "connectors", ""), SRC) && !aj_get(r, "revoked")); char RS[48]; snprintf(RS, sizeof RS, "%s", aj_str(r, "session_id", "")); aj_free(r);
         CHECK(pump_until(RS, "succeeded") && transcript_has(RS, "Sort new issues.") && transcript_has(RS, "likes small PRs"));
@@ -1341,7 +1361,10 @@ char q2[600];
         CHECK(strstr(txt, "name: triage\n") && strstr(txt, "schedule: 0 9 * * 1-5\n") && strstr(txt, "# Memory\nlikes small PRs\nteam is EU and US"));
         { aj *ia = aj_new(AJ_OBJ); aj_set_str(ia, "text", txt); char *iq = aj_dump(ia); aj_free(ia); r = call(&CLI, "bots.import", iq); free(iq); }
         CHECK(ok(r) && strcmp(aj_str(r, "bot_id", ""), BT) && !strcmp(aj_str(aj_get(r, "bot"), "memory", ""), "likes small PRs\nteam is EU and US") && !strcmp(aj_str(aj_get(r, "bot"), "instructions", ""), "Sort new issues.")
-              && aj_get(aj_get(r, "bot"), "tools")->len == 1); aj_free(r); free(txt);
+              && aj_get(aj_get(r, "bot"), "tools")->len == 1 && *aj_str(aj_get(r, "bot"), "schedule_id", ""));
+        { char isq[160]; snprintf(isq, sizeof isq, "{\"schedule_id\":\"%s\"}", aj_str(aj_get(r, "bot"), "schedule_id", "")); aj *ir = call(&CLI, "schedule.retrieve", isq);
+          CHECK(ok(ir) && aj_bool(aj_get(ir, "schedule"), "paused", false)); aj_free(ir); } /* an imported bot's schedule starts paused */
+        aj_free(r); free(txt);
         /* revoke the connector, run again: it is named and left out */
         snprintf(qq, sizeof qq, "{\"source_id\":\"%s\"}", SRC);
         { aa_caller mob = { "mobile", "phone", NULL, "local-user", "" }; r = call(&mob, "sources.disconnect", qq); CHECK_STR(errcode(r), "permission_denied"); aj_free(r); }
