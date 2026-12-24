@@ -1229,10 +1229,10 @@ static void workspace_main(aa_ui *u, aa_canvas *cv, double x, double y, double w
         char lb[96]; cpy_clean(lb, sizeof lb, u->srv[i].label, true);
         tx_fit(cv, x + pad, yy + cv->ascent, w - 2 * pad - 200, lb, AA_FONT_UI, u->th.text);
         double bx = x + w - pad;
-        if (u->srv[i].job[0]) { bx -= 64; button(u, cv, bx, yy - 6, "Stop", false, H_SRVSTOP, i); }
-        else {
-            if (u->srv[i].claim) { bx -= 80; button(u, cv, bx, yy - 6, "Release", false, H_SRVREL, i); bx -= 8; }
-            bx -= 64; button(u, cv, bx, yy - 6, "Open", false, H_SRVOPEN, i);
+        if (u->srv[i].job[0]) { bx -= 64; button_ref(u, cv, bx, yy - 6, "Stop", false, H_SRVSTOP, i, u->srv[i].job, 0); }
+        else { /* bound to the port drawn, not to a row that may have changed by the click */
+            if (u->srv[i].claim) { bx -= 80; button_ref(u, cv, bx, yy - 6, "Release", false, H_SRVREL, i, "", u->srv[i].port); bx -= 8; }
+            bx -= 64; button_ref(u, cv, bx, yy - 6, "Open", false, H_SRVOPEN, i, "", u->srv[i].port);
         }
         yy += (u->touch ? 44 : 28) + 4;
     }
@@ -2311,10 +2311,10 @@ static bool activate(aa_ui *u, const hit_t *t) {
         if (r && aj_bool(r, "ok", false) && t->kind == H_SCHRUN) snprintf(u->status, sizeof u->status, "Started a run of %.80s.", u->sch[t->idx].name);
         aj_free(r); auto_load(u); return true; }
     case H_SRVOPEN: case H_SRVSTOP: case H_SRVREL: {
-        if (t->idx < 0 || t->idx >= u->nsrv) return true;
+        if (t->kind == H_SRVSTOP ? !t->ref[0] : t->rev <= 0) return true;
         char q[160]; aj *r;
-        if (t->kind == H_SRVSTOP) { aa_buf b = {0}; aa_buf_puts(&b, "{\"action\":\"cancel\",\"job_id\":"); jesc(&b, u->srv[t->idx].job); aa_buf_putc(&b, '}'); r = call(u, "project.script", aa_buf_cstr(&b), true); aa_buf_free(&b); }
-        else { snprintf(q, sizeof q, "{\"port\":%d}", u->srv[t->idx].port); r = call(u, t->kind == H_SRVOPEN ? "open.preview" : "ports.release", q, true); }
+        if (t->kind == H_SRVSTOP) { aa_buf b = {0}; aa_buf_puts(&b, "{\"action\":\"cancel\",\"job_id\":"); jesc(&b, t->ref); aa_buf_putc(&b, '}'); r = call(u, "project.script", aa_buf_cstr(&b), true); aa_buf_free(&b); }
+        else { snprintf(q, sizeof q, "{\"port\":%d}", t->rev); r = call(u, t->kind == H_SRVOPEN ? "open.preview" : "ports.release", q, true); }
         if (r && aj_bool(r, "ok", false)) snprintf(u->status, sizeof u->status, "%s", t->kind == H_SRVOPEN ? "Opened in your browser." : t->kind == H_SRVSTOP ? "Stopped." : "Port released.");
         aj_free(r); aa_ui_refresh(u); return true;
     }

@@ -26,7 +26,7 @@ bool cmd_visible(aa_host *h, const aa_caller *c, const aj *s) {
     if (!role) return false; /* F103: a shared session (or one made from it) is seen by its members only */
     if (strcmp(role, "observer")) return true;
     /* observers: deny by default; only these reads reach the session, whatever the lookup path */
-    static const char *const reads[] = { "session.read", "session.members", NULL };
+    static const char *const reads[] = { "session.read", "session.follow", "session.members", NULL };
     for (int i = 0; reads[i]; i++) if (g_aa_cmd_now && !strcmp(g_aa_cmd_now, reads[i])) return true;
     return false;
 }
@@ -493,7 +493,12 @@ CMD(c_session_follow) {
     jw_kstr(w, "state", aj_str(s, "state", ""));
     jw_key(w, "events"); jw_arr(w);
     int64_t last = after;
-    for (size_t i = 0; t && i < t->n && k < lim; i++) if (t->e[i].seq > after) { jw_raw(w, t->e[i].json); last = t->e[i].seq; k++; }
+    bool observer = !strcmp(cmd_role(h, c, s), "observer"); /* F103: observers follow live, with what session.read hides hidden here too */
+    for (size_t i = 0; t && i < t->n && k < lim; i++) if (t->e[i].seq > after) {
+        if (observer && cmd_secretish(t->e[i].json)) { jw_obj(w); jw_kint(w, "seq", t->e[i].seq); jw_kstr(w, "k", "hidden"); jw_kstr(w, "t", "hidden from observers: it looks like a key or token"); jw_end_obj(w); }
+        else jw_raw(w, t->e[i].json);
+        last = t->e[i].seq; k++;
+    }
     jw_end_arr(w);
     jw_kint(w, "cursor", last);
     return 0;

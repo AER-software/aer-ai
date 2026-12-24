@@ -66,11 +66,17 @@ int cmd_port_claim(aa_host *h, const char *owner, const char *name, const char *
 }
 void cmd_port_release(const char *owner) { for (int i = 0; i < MAX_CLAIMS; i++) if (g_c[i].port && !strcmp(g_c[i].owner, owner)) g_c[i].port = 0; }
 
-static bool mine(const aa_caller *c, const claim_t *x) { return !(c && c->session_id) || !strcmp(x->session, c->session_id); }
+/* an agent sees its own session's claims; a person those of sessions they can see (and claims made without a session) */
+static bool mine(aa_host *h, const aa_caller *c, const claim_t *x) {
+    if (c && c->session_id) return !strcmp(x->session, c->session_id);
+    if (!*x->session) return true;
+    aj *s = obj_get(h, AC_COLL_SESSIONS, x->session);
+    return s && cmd_visible(h, c, s);
+}
 CMD(c_ports_list) {
     reset_if_new(h);
     jw_key(w, "ports"); jw_arr(w);
-    for (int i = 0; i < MAX_CLAIMS; i++) if (g_c[i].port && mine(c, &g_c[i])) {
+    for (int i = 0; i < MAX_CLAIMS; i++) if (g_c[i].port && mine(h, c, &g_c[i])) {
         jw_obj(w); jw_kint(w, "port", g_c[i].port); jw_kstr(w, "owner", g_c[i].owner); jw_kstr(w, "name", g_c[i].name);
         if (*g_c[i].session) jw_kstr(w, "session_id", g_c[i].session);
         jw_kbool(w, "listening", in_use(g_c[i].port)); jw_end_obj(w);
@@ -81,10 +87,11 @@ CMD(c_ports_list) {
 /* F055 preview link: open a server aer started in the person's browser. Only a port aer holds and
  * that is listening; the URL is built from the number alone (loopback), so a request names no command or address */
 CMD(c_open_preview) {
-    if (c && c->session_id) FAIL(E_DENIED, "opening apps on the person's screen is for people");
+    if (!local_person(c)) FAIL(E_DENIED, "a person at this computer opens previews");
     reset_if_new(h);
     int port = AJ_INT(int, a, "port", 0);
     claim_t *x = port > 0 ? held(port) : NULL;
+    if (x && !mine(h, c, x)) x = NULL; /* the same answer as no claim at all */
     if (!x) FAIL(E_NOT_FOUND, "no server started through aer holds port %d", port);
     if (!in_use(port)) FAIL(E_UNAVAILABLE, "nothing is listening on port %d yet", port);
     char url[64]; snprintf(url, sizeof url, "http://127.0.0.1:%d/", port);
@@ -94,7 +101,9 @@ CMD(c_open_preview) {
 #if defined(__APPLE__)
     argv[0] = "/usr/bin/open";
 #else
-    if (aa_which("xdg-open", "/", exe, sizeof exe)) FAIL(E_UNAVAILABLE, "xdg-open not found");
+    static const char *const fixed[] = { "/usr/bin/xdg-open", "/usr/local/bin/xdg-open", "/bin/xdg-open", NULL }; /* never searched on PATH */
+    exe[0] = 0; for (int i = 0; fixed[i] && !exe[0]; i++) if (access(fixed[i], X_OK) == 0) snprintf(exe, sizeof exe, "%s", fixed[i]);
+    if (!exe[0]) FAIL(E_UNAVAILABLE, "xdg-open not found in /usr/bin or /usr/local/bin");
     argv[0] = exe;
 #endif
     (void)exe; argv[1] = url; argv[2] = NULL;
@@ -124,7 +133,7 @@ CMD(c_ports_release) {
     reset_if_new(h);
     int port = AJ_INT(int, a, "port", 0);
     claim_t *x = held(port);
-    if (!x || !mine(c, x)) FAIL(E_NOT_FOUND, "no claim on port %d", port);
+    if (!x || !mine(h, c, x)) FAIL(E_NOT_FOUND, "no claim on port %d", port);
     if (strncmp(x->owner, "claim:", 6)) FAIL(E_CONFLICT, "port %d belongs to %s and is released when it ends", port, x->owner);
     char ow[48]; snprintf(ow, sizeof ow, "%s", x->owner); cmd_port_release(ow);
     jw_kbool(w, "released", true);

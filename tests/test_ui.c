@@ -351,6 +351,23 @@ int main(void) {
         CHECK(exact(want) == NULL && strstr(aa_ui_status(u), "released") != NULL);
         if (l >= 0) close(l);
     }
+    { /* F053: a session's running project script shows in it with Stop, which cancels that job */
+        char pj[400], cf[500], sid[48], q[700], *o = NULL, pid[48] = "", hash[72] = "";
+        snprintf(pj, sizeof pj, "%s/jobproj", root); snprintf(cf, sizeof cf, "%s/.paradev", pj);
+        CHECK(mkdir(pj, 0700) == 0 && mkdir(cf, 0700) == 0); snprintf(cf, sizeof cf, "%s/.paradev/config.toml", pj);
+        FILE *f = fopen(cf, "w"); CHECK(f != NULL); if (f) { fputs("run = \"sleep 30\"\n", f); fclose(f); }
+        snprintf(q, sizeof q, "{\"path\":\"%s\"}", pj); CHECK(aer_ai_call(cl, "project.open", q, 10, &o) == AER_AI_OK);
+        { const char *p = o ? strstr(o, "\"project_id\":\"") : NULL; if (p) snprintf(pid, sizeof pid, "%.*s", (int)strcspn(p + 14, "\""), p + 14); } aer_ai_free(o); o = NULL;
+        snprintf(q, sizeof q, "{\"project_id\":\"%s\",\"dry_run\":false}", pid); CHECK(aer_ai_call(cl, "project.import", q, 10, &o) == AER_AI_OK);
+        { const char *p = o ? strstr(o, "\"config_hash\":\"") : NULL; if (p) snprintf(hash, sizeof hash, "%.64s", p + 15); } aer_ai_free(o); o = NULL;
+        snprintf(q, sizeof q, "{\"project_id\":\"%s\",\"config_hash\":\"%s\"}", pid, hash); CHECK(aer_ai_call(cl, "project.trust", q, 10, &o) == AER_AI_OK); aer_ai_free(o); o = NULL;
+        open_sess(pj, "Job", "echo", "", sid); CHECK(wait_state(sid, "succeeded"));
+        snprintf(q, sizeof q, "{\"action\":\"start\",\"script\":\"run\",\"session_id\":\"%s\"}", sid); CHECK(aer_ai_call(cl, "project.script", q, 10, &o) == AER_AI_OK); aer_ai_free(o); o = NULL;
+        char lk[96]; snprintf(lk, sizeof lk, "aerai://session/%s", sid); CHECK(aa_ui_open_link(u, lk)); draw(u, 1100, 720);
+        CHECK(exact("Project script \"run\" is running") != NULL);
+        CHECK(click_exact(u, "Stop")); draw(u, 1100, 720);
+        CHECK(exact("Project script \"run\" is running") == NULL && strstr(aa_ui_status(u), "Stopped") != NULL);
+    }
     { /* F054 root test mode from Changes: the root folder runs the session's commit, then goes back */
         char rd[400], sid[48], q[700], *o = NULL, wtp[600] = "";
         snprintf(rd, sizeof rd, "%s/r54ui", root);

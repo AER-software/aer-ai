@@ -164,7 +164,7 @@ static bool has_scope(const aj *dev, const char *s) {
 }
 /* which commands a device may run: never host or device management; scopes for the rest */
 static const char *remote_denies(const aj *dev, const char *cmd, const aj *args) {
-    static const char *const local_only[] = { "host.stop", "device.pair_code", "device.list", "device.revoke", "grant.create", "grants.revoke", "sessions.discover", "sessions.import", NULL };
+    static const char *const local_only[] = { "host.stop", "device.pair_code", "device.list", "device.revoke", "grant.create", "grants.revoke", "sessions.discover", "sessions.import", "open.preview", NULL };
     for (int i = 0; local_only[i]; i++) if (!strcmp(cmd, local_only[i])) return "that command is available only on the host computer";
     const aa_cmd *c = aa_cmd_find(cmd);
     if (!c) return NULL; /* aa_host_call reports unknown commands */

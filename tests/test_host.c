@@ -1825,6 +1825,19 @@ char q2[600];
         r = call(&dee, "session.read", q3); CHECK_STR(errcode(r), "not_found"); aj_free(r); /* outsiders do not see shared sessions */
         r = call(&ana, "session.members", q3); CHECK(ok(r) && aj_get(r, "members")->len == 3); CHECK_STR(aj_str(r, "you", ""), "observer"); aj_free(r);
         r = call(&ana, "session.read", q3); { char *dd = aj_dump(r); CHECK(ok(r) && !strstr(dd, "sk-ant-api03") && strstr(dd, "hidden from observers")); free(dd); } aj_free(r);
+        { char qf[200]; snprintf(qf, sizeof qf, "{\"session_id\":\"%s\"}", TS3); /* observers follow live, with the same hiding as session.read */
+          r = call(&ana, "session.follow", qf); { char *dd = aj_dump(r); CHECK(ok(r) && !strstr(dd, "sk-ant-api03") && strstr(dd, "hidden from observers")); free(dd); } aj_free(r);
+          r = call(&bo, "session.follow", qf); { char *dd = aj_dump(r); CHECK(ok(r) && strstr(dd, "sk-ant-api03")); free(dd); } aj_free(r);
+          r = call(&dee, "session.follow", qf); CHECK(!ok(r)); aj_free(r);
+          /* a port claimed for this session: hidden from people who cannot see the session; previews only for a person at this computer */
+          snprintf(qf, sizeof qf, "{\"session_id\":\"%s\",\"name\":\"teamweb\"}", TS3); r = call(&CLI, "ports.claim", qf); CHECK(ok(r)); int tp = (int)aj_num(r, "port", 0); aj_free(r);
+          aa_caller deel = { "cli", "dee-cli", NULL, "dee", "" };
+          r = call(&deel, "ports.list", "{}"); { char *dd = aj_dump(r); CHECK(ok(r) && !strstr(dd, "teamweb")); free(dd); } aj_free(r);
+          snprintf(qf, sizeof qf, "{\"port\":%d,\"dry_run\":true}", tp);
+          r = call(&deel, "open.preview", qf); CHECK_STR(errcode(r), "not_found"); aj_free(r); /* the same answer as no claim */
+          r = call(&bo, "open.preview", qf); CHECK_STR(errcode(r), "permission_denied"); aj_free(r); /* a paired device: never pops a browser on the host */
+          snprintf(qf, sizeof qf, "{\"port\":%d}", tp); r = call(&deel, "ports.release", qf); CHECK(!ok(r)); aj_free(r);
+          r = call(&CLI, "ports.release", qf); CHECK(ok(r)); aj_free(r); }
         r = call(&bo, "session.read", q3); { char *dd = aj_dump(r); CHECK(strstr(dd, "sk-ant-api03") != NULL); free(dd); } aj_free(r);
         { /* F012 a tile's live line: owner and editors see the newest message; observers do not get the tile */
             const char *all = "{\"name\":\"t103\",\"x\":-50000,\"y\":-50000,\"w\":100000,\"h\":100000,\"zoom\":0.02}";
