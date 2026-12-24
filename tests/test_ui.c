@@ -380,7 +380,21 @@ int main(void) {
         CHECK(aa_ui_bind(u, "nope", "y") == -1);
         CHECK(aa_ui_bind(u, "new", "") == 0 && !aa_ui_shortcut(u, "n", AA_MOD_CMD)); /* disabled */
         CHECK(aa_ui_bind(u, "new", "y") == 0 && aa_ui_shortcut(u, "y", AA_MOD_CMD)); draw(u, 1100, 720);
+        { /* the rebind is kept: a fresh client (a restart) uses it; a reset is kept too */
+            aa_ui *u2 = aa_ui_new(st, true, false, false); CHECK(u2 != NULL);
+            if (u2) { draw(u2, 1100, 720); CHECK(aa_ui_shortcut(u2, "y", AA_MOD_CMD) && !aa_ui_shortcut(u2, "n", AA_MOD_CMD)); aa_ui_free(u2); }
+        }
         aa_ui_bind_reset(u); CHECK(!aa_ui_shortcut(u, "y", AA_MOD_CMD) && aa_ui_shortcut(u, "i", AA_MOD_CTRL));
+        { aa_ui *u2 = aa_ui_new(st, true, false, false); if (u2) { draw(u2, 1100, 720); CHECK(!aa_ui_shortcut(u2, "y", AA_MOD_CMD) && aa_ui_shortcut(u2, "n", AA_MOD_CMD)); aa_ui_free(u2); } }
+        draw(u, 1100, 720);
+        { /* F008 projects in the palette: typing part of a folder offers a new session there */
+            const char *pb = strrchr(proj, '/'); pb = pb ? pb + 1 : proj;
+            CHECK(aa_ui_shortcut(u, "k", AA_MOD_CMD)); aa_ui_text(u, pb); draw(u, 1100, 720);
+            char want[200]; snprintf(want, sizeof want, "New session in %s", pb); CHECK(find(want) != NULL);
+            CHECK(click(u, want)); draw(u, 1100, 720);
+            CHECK(find("Pick a project and an agent") != NULL);
+            CHECK(click(u, "1  Sessions") || click(u, "Sessions")); draw(u, 1100, 720);
+        }
     }
     { /* F068 direct links navigate only; unknown or unseen targets change nothing */
         char s5[48]; open_sess(proj, "Linked", "echo", "", s5);

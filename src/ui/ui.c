@@ -1516,7 +1516,7 @@ static void palette_draw(aa_ui *u, aa_canvas *cv, double w, double h) {
     for (int i = 0; i < u->npr && yy < py + ph; i++, yy += rh) {
         bool cur = i == u->psel;
         if (cur) { cv->fill(cv->ctx, px + 6, yy, pw - 12, rh - 2, 6, u->th.raised); cv->fill(cv->ctx, px + 6, yy + 6, 3, rh - 14, 1.5, u->th.accent); }
-        static const char *const kinds[] = { "Action", "Session", "Found", "Terminal" }; /* indexed by PK_* */
+        static const char *const kinds[] = { "Action", "Session", "Found", "Terminal", "Project" }; /* indexed by PK_* */
         double kw = ms(cv, "Session", AA_FONT_UI) + 16;
         tx(cv, px + 16, yy + (rh - cv->line) / 2 + cv->ascent, kinds[u->pr[i].kind], AA_FONT_UI, u->th.muted);
         char row[340]; snprintf(row, sizeof row, "%s%s%s", u->pr[i].label, u->pr[i].sub[0] ? "  ·  " : "", u->pr[i].sub);
@@ -1608,7 +1608,7 @@ static void submit(aa_ui *u) {
 }
 static size_t prev_cp(const char *s, size_t i);
 /* ---------- F008 palette and shortcuts ---------- */
-enum { PK_ACTION, PK_SESSION, PK_HIT, PK_TERM };
+enum { PK_ACTION, PK_SESSION, PK_HIT, PK_TERM, PK_PROJECT };
 enum { A_NEW, A_INBOX, A_SESSIONS, A_CHANGES, A_BACK, A_STOP, A_RETRY, A_FORK, A_SETTINGS, A_MERGE, A_REBASE, A_AUTO, A_DISC, A_SURFACE, A__N };
 static const char *const ACTIONS[A__N] = { "New session", "Inbox", "Sessions", "Show changes / transcript", "Back to the previous session", "Stop this session", "Retry the last message", "Fork this session with the composer text", "Settings", "Merge the branch named in the composer into this session", "Rebase this session onto the branch named in the composer", "Automations", "Claude Code and Codex sessions on this computer", "Show this conversation as terminal / chat" };
 static const char *const BIND_ACTIONS[] = { "palette", "new", "inbox", "changes", NULL };
@@ -1654,6 +1654,20 @@ static void pal_update(aa_ui *u) {
     for (int i = 0; i < A__N; i++) if (ci_has(ACTIONS[i], u->pq, u->pql)) pal_add(u, PK_ACTION, i, ACTIONS[i], NULL, NULL, -1);
     int ns = 0;
     for (int i = 0; i < u->nss && ns < 8; i++) if (u->pql && ci_has(u->ss[i].title, u->pq, u->pql)) { pal_add(u, PK_SESSION, i, u->ss[i].title, u->ss[i].agent, u->ss[i].id, -1); ns++; }
+    if (u->pql) { /* projects (folders aer knows): choosing one starts a new session there */
+        aj *pj = call(u, "projects.list", "{}", false); int np = 0; char seen[5][256];
+        const aj *x = pj && aj_get(pj, "projects") ? aj_get(pj, "projects")->child : NULL;
+        for (int i = -1; np < 5; ) { /* registered projects, then the folders sessions use (as the New view does) */
+            const char *path;
+            if (x) { path = aj_str(x, "path", ""); x = x->next; } else if (++i < u->nss) path = u->ss[i].cwd; else break;
+            const char *b = strrchr(path, '/'); b = b && b[1] ? b + 1 : path;
+            if (!*path || strlen(path) >= sizeof u->pr[0].ref || !ci_has(path, u->pq, u->pql)) continue;
+            bool dup = false; for (int k = 0; k < np; k++) dup |= !strcmp(seen[k], path); if (dup) continue;
+            cpy(seen[np], sizeof seen[0], path);
+            char lb[160]; snprintf(lb, sizeof lb, "New session in %s", b); pal_add(u, PK_PROJECT, 0, lb, path, path, -1); np++;
+        }
+        aj_free(pj);
+    }
     char hq[sizeof u->pq]; int64_t from, to; size_t hql = pal_terms(u->pq, u->pql, hq, sizeof hq, &from, &to);
     if (hql >= 3) { /* history, archived included: a phrase from any turn, optionally within since:/before: */
         aa_buf a = {0}; aa_buf_puts(&a, "{\"query\":"); aa_json_escape(&a, hq, hql); aa_buf_puts(&a, ",\"include_archived\":true,\"limit\":10");
@@ -1784,6 +1798,7 @@ static void pal_activate(aa_ui *u, int i) {
     int kind = u->pr[i].kind, idx = u->pr[i].idx; long long seq = u->pr[i].seq;
     pal_close(u, false);
     if (kind == PK_ACTION) { run_action(u, idx); return; }
+    if (kind == PK_PROJECT) { u->view = V_NEW; u->nproj = 0; aa_ui_refresh(u); for (int k = 0; k < u->nproj; k++) if (!strcmp(u->projects[k], ref)) u->proj_sel = k; return; }
     go_session(u, ref); /* remembers the current session for "Back" */
     if (kind == PK_HIT) { u->focus_seq = seq; u->focus_hl = seq; }
 }
@@ -1801,9 +1816,27 @@ static void binds_reset(aa_ui *u) {
     u->nbinds = 0;
     for (int i = 0; BIND_ACTIONS[i]; i++) { cpy(u->binds[i].action, sizeof u->binds[0].action, BIND_ACTIONS[i]); cpy(u->binds[i].key, sizeof u->binds[0].key, BIND_DEFAULT[i]); u->nbinds++; }
 }
-void aa_ui_bind_reset(aa_ui *u) { binds_reset(u); }
-int aa_ui_bind(aa_ui *u, const char *action, const char *key) {
-    if (!u->nbinds) binds_reset(u);
+/* the person's changed shortcuts are kept by the host like a draft ("action=key" lines), so they survive a restart and follow them to other clients */
+static void binds_save(aa_ui *u) {
+    aa_buf b = {0}; for (int i = 0; i < u->nbinds; i++) aa_buf_printf(&b, "%s=%s\n", u->binds[i].action, u->binds[i].key);
+    aa_buf a = {0}; aa_buf_puts(&a, "{\"scope\":\"ui-binds\",\"text\":"); aa_json_escape(&a, b.p ? b.p : "", b.n); aa_buf_putc(&a, '}');
+    aj_free(call(u, "draft.set", a.p, false)); aa_buf_free(&a); aa_buf_free(&b);
+}
+static int bind_one(aa_ui *u, const char *action, const char *key);
+static void binds_ensure(aa_ui *u) {
+    if (u->nbinds) return;
+    binds_reset(u);
+    aj *g = call(u, "draft.get", "{\"scope\":\"ui-binds\"}", false); const char *t = aj_str(g, "text", "");
+    while (*t) { /* each saved line passes the same checks as a live rebind */
+        size_t L = strcspn(t, "\n"); char line[64]; snprintf(line, sizeof line, "%.*s", (int)(L < 63 ? L : 63), t);
+        char *eq = strchr(line, '='); if (eq) { *eq = 0; bind_one(u, line, eq + 1); }
+        t += L + (t[L] == '\n');
+    }
+    aj_free(g);
+}
+void aa_ui_bind_reset(aa_ui *u) { binds_reset(u); binds_save(u); }
+int aa_ui_bind(aa_ui *u, const char *action, const char *key) { binds_ensure(u); int r = bind_one(u, action, key); if (!r) binds_save(u); return r; }
+static int bind_one(aa_ui *u, const char *action, const char *key) {
     int ai = -1; for (int i = 0; i < u->nbinds; i++) if (!strcmp(u->binds[i].action, action)) ai = i;
     if (ai < 0 || !key || strlen(key) >= sizeof u->binds[0].key) return -1;
     if (*key) {
@@ -1816,7 +1849,7 @@ int aa_ui_bind(aa_ui *u, const char *action, const char *key) {
 bool aa_ui_shortcut(aa_ui *u, const char *key, int mods) {
     if (!(mods & (AA_MOD_CMD | AA_MOD_CTRL)) || !key || !*key || u->view == V_PAIR) return false;
     if (u->term_on && u->view == V_WORK && tolower((unsigned char)key[0]) == 'f' && !key[1]) { u->find_on = true; u->fq[0] = 0; u->nfm = 0; u->fm_total = 0; return true; } /* find in the terminal */
-    if (!u->nbinds) binds_reset(u);
+    binds_ensure(u);
     char k1[8]; snprintf(k1, sizeof k1, "%c", tolower((unsigned char)key[0]));
     for (int i = 0; i < u->nbinds; i++) {
         if (!u->binds[i].key[0] || strcmp(u->binds[i].key, k1)) continue;
