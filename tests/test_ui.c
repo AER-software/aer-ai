@@ -9,6 +9,9 @@
 #include "core/json.h"
 #include <math.h>
 #include <sys/stat.h>
+#include <sys/socket.h>
+#include <netinet/in.h>
+#include <arpa/inet.h>
 #include <limits.h>
 #include <stdlib.h>
 #include <time.h>
@@ -334,6 +337,19 @@ int main(void) {
             snprintf(cmd, sizeof cmd, "cd '%s' && test \"$(git rev-parse HEAD)\" = \"$(cat ../head0)\" && test -z \"$(git status --porcelain)\"", proj); CHECK(system(cmd) == 0);
         }
         CHECK(click(u, "Transcript")); draw(u, 1100, 720);
+    }
+    { /* F053/F055: a session's listening servers show in it, with Open (browser) and Release */
+        char sid[48], q[200], *o = NULL; open_sess(proj, "Server", "echo", "", sid); CHECK(wait_state(sid, "succeeded"));
+        snprintf(q, sizeof q, "{\"session_id\":\"%s\",\"name\":\"devsrv\"}", sid); CHECK(aer_ai_call(cl, "ports.claim", q, 10, &o) == AER_AI_OK);
+        const char *pp = o ? strstr(o, "\"port\":") : NULL; int port = pp ? atoi(pp + 7) : 0; aer_ai_free(o); o = NULL; CHECK(port >= 41000);
+        int l = socket(AF_INET, SOCK_STREAM, 0); struct sockaddr_in sa; memset(&sa, 0, sizeof sa); sa.sin_family = AF_INET; sa.sin_addr.s_addr = htonl(INADDR_LOOPBACK); sa.sin_port = htons((uint16_t)port);
+        CHECK(l >= 0 && bind(l, (struct sockaddr *)&sa, sizeof sa) == 0 && listen(l, 1) == 0);
+        char lk[96]; snprintf(lk, sizeof lk, "aerai://session/%s", sid); CHECK(aa_ui_open_link(u, lk)); draw(u, 1100, 720);
+        char want[64]; snprintf(want, sizeof want, "Port %d: devsrv is listening", port);
+        CHECK(exact(want) != NULL && exact("Open") != NULL);
+        CHECK(click_exact(u, "Release")); draw(u, 1100, 720);
+        CHECK(exact(want) == NULL && strstr(aa_ui_status(u), "released") != NULL);
+        if (l >= 0) close(l);
     }
     { /* F054 root test mode from Changes: the root folder runs the session's commit, then goes back */
         char rd[400], sid[48], q[700], *o = NULL, wtp[600] = "";

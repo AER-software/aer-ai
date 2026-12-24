@@ -38,7 +38,7 @@ CMD(c_wt_copy_preview);
 #include "git/wtcopy.h"
 int cmd_wt_plan(const aa_caller *c, const aj *a, const char *root, aa_wt_plan *p, aa_buf *err);
 int cmd_wt_carry(const char *root, const char *dest, aa_buf *err);
- CMD(c_open_editor); CMD(c_draft_set); CMD(c_draft_get);
+ CMD(c_open_editor); CMD(c_open_preview); CMD(c_draft_set); CMD(c_draft_get);
 void cmd_triggers_tick(aa_host *h, int64_t now);
 bool cmd_triggers_active(aa_host *h);
 CMD(c_sessions_discover); CMD(c_sessions_import);

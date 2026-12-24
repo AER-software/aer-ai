@@ -2395,8 +2395,18 @@ char q2[600];
         snprintf(qq, sizeof qq, "{\"name\":\"x\",\"port\":%d}", outside);
         r = call(&CLI, "ports.claim", qq); CHECK(ok(r) && (int)aj_num(r, "port", 0) != outside); int p3 = (int)aj_num(r, "port", 0); aj_free(r);
         { int cfd = socket(AF_INET, SOCK_STREAM, 0); CHECK(cfd >= 0 && connect(cfd, (struct sockaddr *)&sa, sizeof sa) == 0); if (cfd >= 0) close(cfd); } /* untouched */
-        close(ls);
         r = call(&CLI, "ports.list", "{}"); CHECK(aj_get(r, "ports")->len >= 3); aj_free(r);
+        /* preview link: only a held port that is listening, only for people; the URL is loopback and the number alone */
+        snprintf(qq, sizeof qq, "{\"port\":%d,\"dry_run\":true}", p1); r = call(&CLI, "open.preview", qq); CHECK_STR(errcode(r), "unavailable"); aj_free(r);
+        snprintf(qq, sizeof qq, "{\"port\":%d,\"dry_run\":true}", outside); r = call(&CLI, "open.preview", qq); CHECK_STR(errcode(r), "not_found"); aj_free(r);
+        { int l2 = socket(AF_INET, SOCK_STREAM, 0); struct sockaddr_in s2; memset(&s2, 0, sizeof s2); s2.sin_family = AF_INET; s2.sin_addr.s_addr = htonl(INADDR_LOOPBACK); s2.sin_port = htons((uint16_t)p1);
+          CHECK(l2 >= 0 && bind(l2, (struct sockaddr *)&s2, sizeof s2) == 0 && listen(l2, 1) == 0);
+          snprintf(qq, sizeof qq, "{\"port\":%d,\"dry_run\":true}", p1); r = call(&CLI, "open.preview", qq); CHECK(ok(r));
+          { char want[64]; snprintf(want, sizeof want, "http://127.0.0.1:%d/", p1); CHECK_STR(aj_str(r, "url", ""), want); } aj_free(r);
+          { aa_caller ag = { "agent", "agent", "s_x", "local-user", "" }; r = call(&ag, "open.preview", qq); CHECK_STR(errcode(r), "permission_denied"); aj_free(r); }
+          if (l2 >= 0) close(l2); }
+        close(ls);
+
         { aa_caller ag = { "agent", "agent", "s_x", "local-user", "" }; r = call(&ag, "ports.list", "{}"); CHECK(ok(r) && aj_get(r, "ports")->len == 0); aj_free(r); }
         int ps[3] = { p1, p2, p3 };
         for (int i = 0; i < 3; i++) { snprintf(qq, sizeof qq, "{\"port\":%d}", ps[i]); r = call(&CLI, "ports.release", qq); CHECK(ok(r)); aj_free(r); }

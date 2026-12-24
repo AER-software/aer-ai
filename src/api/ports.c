@@ -9,6 +9,8 @@
 #include <unistd.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
+#include "platform/proc.h"
+#include <limits.h>
 
 #define MAX_CLAIMS 256
 #define RANGE_LO 41000
@@ -74,6 +76,33 @@ CMD(c_ports_list) {
         jw_kbool(w, "listening", in_use(g_c[i].port)); jw_end_obj(w);
     }
     jw_end_arr(w); jw_kint(w, "range_low", RANGE_LO); jw_kint(w, "range_high", RANGE_HI);
+    return 0;
+}
+/* F055 preview link: open a server aer started in the person's browser. Only a port aer holds and
+ * that is listening; the URL is built from the number alone (loopback), so a request names no command or address */
+CMD(c_open_preview) {
+    if (c && c->session_id) FAIL(E_DENIED, "opening apps on the person's screen is for people");
+    reset_if_new(h);
+    int port = AJ_INT(int, a, "port", 0);
+    claim_t *x = port > 0 ? held(port) : NULL;
+    if (!x) FAIL(E_NOT_FOUND, "no server started through aer holds port %d", port);
+    if (!in_use(port)) FAIL(E_UNAVAILABLE, "nothing is listening on port %d yet", port);
+    char url[64]; snprintf(url, sizeof url, "http://127.0.0.1:%d/", port);
+    jw_kstr(w, "url", url);
+    if (aj_bool(a, "dry_run", false)) return 0;
+    const char *argv[3]; char exe[PATH_MAX];
+#if defined(__APPLE__)
+    argv[0] = "/usr/bin/open";
+#else
+    if (aa_which("xdg-open", "/", exe, sizeof exe)) FAIL(E_UNAVAILABLE, "xdg-open not found");
+    argv[0] = exe;
+#endif
+    (void)exe; argv[1] = url; argv[2] = NULL;
+    aa_proc p; aa_spawn_opts o = { .argv = argv, .cwd = "/" };
+    if (aa_proc_spawn(&p, &o)) FAIL(E_UNAVAILABLE, "could not start %s", argv[0]);
+    if (p.in >= 0) { close(p.in); p.in = -1; }
+    if (aa_proc_wait(&p, 3000) == 0) aa_proc_close_fds(&p); /* shortcut: as open.editor, a launcher still running after 3 s is left to the OS */
+    jw_kbool(w, "opened", true);
     return 0;
 }
 CMD(c_ports_claim) {
