@@ -224,6 +224,12 @@ int main(void) {
                 int kw = 0, sq = 0, mk = 0; for (int i = 0; i < nR; i++) { kw += !strcmp(R[i].s, "return"); sq += !strcmp(R[i].s, "\"ok\""); mk += !strcmp(R[i].s, "-"); } /* "+" is also the new-tab button */
                 CHECK(kw == 2 && sq == 1 && mk == 1 && find("+    return") == NULL);
                 snprintf(cmd, sizeof cmd, "cd '%s' && git checkout -q syn.c", proj); CHECK(system(cmd) == 0);
+                /* a block comment carries over lines: its inner line is one comment run, not code; code resumes after it */
+                snprintf(cmd, sizeof cmd, "cd '%s' && printf 'int g;\\n' > blk.c && git add blk.c && git -c user.email=t@t -c user.name=t commit -qm blk && printf 'int g;\\n/* opens here\\n   return inside\\n*/ int after;\\n' > blk.c", proj); CHECK(system(cmd) == 0);
+                aa_ui_refresh(u); draw(u, 1100, 720); CHECK(click(u, "blk.c")); draw(u, 1100, 720);
+                { int inner = 0, ret = 0, after = 0; for (int i = 0; i < nR; i++) { inner += !strcmp(R[i].s, "   return inside"); ret += !strcmp(R[i].s, "return"); after += !strcmp(R[i].s, "after"); }
+                  CHECK(inner == 1 && ret == 0 && after == 1); }
+                snprintf(cmd, sizeof cmd, "cd '%s' && git rm -qf blk.c && git -c user.email=t@t -c user.name=t commit -qm rmblk", proj); CHECK(system(cmd) == 0);
                 CHECK(click(u, "h.txt")); aa_ui_refresh(u); draw(u, 1100, 720); CHECK(find("+two") != NULL);
             }
             /* the first "Stage hunk" drawn */

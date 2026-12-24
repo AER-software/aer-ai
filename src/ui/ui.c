@@ -811,9 +811,11 @@ static void steps_panel(aa_ui *u, aa_canvas *cv, double x, double y, double w, d
     }
     cv->unclip(cv->ctx);
 }
-/* F059 syntax colours for diff lines, by file extension. One line at a time.
- * shortcut: no state across lines, so the inside of a multi-line comment or string is not recognised; a real lexer per language would fix it. */
+/* F059 syntax colours for diff lines, by file extension. A line's start state carries a block comment
+ * or a multi-line string over from the line before (old and new sides kept apart).
+ * shortcut: a hunk starts in the normal state, so one that opens inside a comment begun above it is coloured as code until the comment ends; heredocs are not tracked. */
 enum { LG_NONE, LG_C, LG_PY, LG_SH };
+enum { LS_CODE, LS_BLOCK, LS_TRI2, LS_TRI1, LS_TICK }; /* inside: nothing, a block comment, a triple-quoted string (double or single), a `template` */
 static int diff_lang(const char *path) {
     const char *d = strrchr(path, '.'); if (!d || strchr(d, '/')) return LG_NONE; d++;
     static const char *const cl[] = { "c", "h", "cc", "cpp", "hpp", "m", "js", "jsx", "ts", "tsx", "go", "rs", "java", "kt", "swift", "cs", "zig", NULL };
@@ -830,22 +832,49 @@ static bool is_kw(int lg, const char *w, size_t n) {
     for (; *k; k++) if (strlen(*k) == n && !strncmp(*k, w, n)) return true;
     return false;
 }
+/* where a state that started before p ends: the first byte after its closer, or NULL when it runs past the line */
+static const char *ls_close(const char *p, int st) {
+    if (st == LS_TICK) { const char *e = p; while (*e && *e != '`') e += (*e == '\\' && e[1]) ? 2 : 1; return *e ? e + 1 : NULL; }
+    const char *e = st == LS_BLOCK ? strstr(p, "*/") : st == LS_TRI2 ? strstr(p, "\"\"\"") : strstr(p, "'''");
+    return e ? e + (st == LS_BLOCK ? 2 : 3) : NULL;
+}
+/* the comment or string token at p in the normal state: its end (and *open, the state the line continues in when it
+ * does not close here), or NULL when p starts neither */
+static const char *ls_token(const char *p, int lg, int *open) {
+    *open = LS_CODE;
+    if (lg == LG_C && p[0] == '/' && p[1] == '/') return p + strlen(p);
+    if (lg == LG_C && p[0] == '/' && p[1] == '*') { const char *e = ls_close(p + 2, LS_BLOCK); if (!e) { *open = LS_BLOCK; return p + strlen(p); } return e; }
+    if (lg != LG_C && p[0] == '#') return p + strlen(p);
+    if (lg == LG_PY && (p[0] == '"' || p[0] == '\'') && p[1] == p[0] && p[2] == p[0]) { int t = p[0] == '"' ? LS_TRI2 : LS_TRI1; const char *e = ls_close(p + 3, t); if (!e) { *open = t; return p + strlen(p); } return e; }
+    if (lg == LG_C && p[0] == '`') { const char *e = ls_close(p + 1, LS_TICK); if (!e) { *open = LS_TICK; return p + strlen(p); } return e; }
+    if (*p == '"' || *p == '\'' || *p == '`') { char e = *p; const char *q = p + 1; while (*q && *q != e) q += (*q == '\\' && q[1]) ? 2 : 1; return *q ? q + 1 : q; }
+    return NULL;
+}
+/* the state after a line (without its +/- marker) that started in st */
+static int lex_state(const char *s, int lg, int st) {
+    const char *p = s;
+    if (st != LS_CODE) { p = ls_close(p, st); if (!p) return st; }
+    while (*p) { int open; const char *e = ls_token(p, lg, &open); if (!e) { p++; continue; } if (open) return open; p = e; }
+    return LS_CODE;
+}
 static aa_rgba mix(aa_rgba a, aa_rgba b, double t) { return (aa_rgba){ a.r + (b.r - a.r) * t, a.g + (b.g - a.g) * t, a.b + (b.b - a.b) * t, a.a + (b.a - a.a) * t }; }
 /* draws one diff line: + and - rows get a tinted background and a coloured marker; the code is coloured by token */
-static void hl_line(aa_ui *u, aa_canvas *cv, double x, double y, double maxw, const char *s, int lg) {
+static void hl_line(aa_ui *u, aa_canvas *cv, double x, double y, double maxw, const char *s, int lg, int st) {
     char m = s[0]; bool add = m == '+', del = m == '-';
     if (add || del) { aa_rgba t = add ? u->th.green : u->th.red; t.a = 0.14; cv->fill(cv->ctx, x - 4, y, maxw + 4, cv->line, 0, t); }
     double bx = y + cv->ascent, px = x, lim = x + maxw;
     char mk[2] = { m ? m : ' ', 0 }; px += tx(cv, px, bx, mk, AA_FONT_MONO, add ? u->th.green : del ? u->th.red : u->th.muted);
     aa_rgba base = add || del ? u->th.text : u->th.muted, kw = u->th.accent, str = mix(u->th.text, u->th.green, 0.55), num = mix(u->th.text, u->th.accent, 0.5), com = u->th.muted;
     const char *p = m ? s + 1 : s;
+    bool first = st != LS_CODE; /* the rest of a comment or string from the line before */
     while (*p && px < lim) {
-        const char *q = p; aa_rgba c = base;
-        if ((lg == LG_C && p[0] == '/' && (p[1] == '/' || p[1] == '*')) || (lg != LG_C && p[0] == '#')) { q = p + strlen(p); c = com; }
-        else if (*p == '"' || *p == '\'' || *p == '`') { char e = *p; q = p + 1; while (*q && *q != e) q += (*q == '\\' && q[1]) ? 2 : 1; if (*q) q++; c = str; }
+        const char *q = p, *t; aa_rgba c = base; int open;
+        if (first) { first = false; q = ls_close(p, st); if (!q) q = p + strlen(p); c = st == LS_BLOCK ? com : str; }
+        else if ((t = ls_token(p, lg, &open)) != NULL) { q = t; c = (p[0] == '/' || p[0] == '#') ? com : str; }
         else if (isdigit((unsigned char)*p)) { while (isalnum((unsigned char)*q) || *q == '.' || *q == '_') q++; c = num; }
         else if (isalpha((unsigned char)*p) || *p == '_') { while (isalnum((unsigned char)*q) || *q == '_') q++; if (is_kw(lg, p, (size_t)(q - p))) c = kw; }
         else { while (*q && !isalnum((unsigned char)*q) && *q != '_' && *q != '"' && *q != '\'' && *q != '`' && *q != '#' && !(q[0] == '/' && (q[1] == '/' || q[1] == '*'))) q++; if (q == p) q++; }
+        if (q == p) q++;
         size_t n = (size_t)(q - p); double wd = cv->measure(cv->ctx, p, n, AA_FONT_MONO);
         if (px + wd > lim) { char t2[400]; snprintf(t2, sizeof t2, "%.*s", (int)(n < 399 ? n : 399), p); tx_fit(cv, px, bx, lim - px, t2, AA_FONT_MONO, c); break; }
         px += cv->text(cv->ctx, px, bx, p, n, AA_FONT_MONO, c);
@@ -858,7 +887,7 @@ static double split_hunk(aa_ui *u, aa_canvas *cv, double x, double yy, double w,
     enum { MAXL = 400 }; const char *ls[MAXL]; size_t ln[MAXL]; int n = 0;
     for (const char *l = t; *l && n < MAXL;) { const char *e = strchr(l, '\n'); ls[n] = l; ln[n] = e ? (size_t)(e - l) : strlen(l); n++; l += ln[n - 1] + (e ? 1 : 0); }
     double half = (w - 12) / 2, rx = x + half + 12;
-    char a[400], b[400];
+    char a[400], b[400]; int so = LS_CODE, sn = LS_CODE; /* old and new sides carry their own state */
     for (int i = 0; i < n && yy < bottom;) {
         char c = ls[i][0];
         if (c == '-' || c == '+') {
@@ -866,15 +895,15 @@ static double split_hunk(aa_ui *u, aa_canvas *cv, double x, double yy, double w,
             int a0 = i; while (i < n && ls[i][0] == '+') i++;
             int nd = a0 - d0, na = i - a0, rows = nd > na ? nd : na;
             for (int r = 0; r < rows && yy < bottom; r++, yy += cv->line) {
-                if (r < nd) { snprintf(a, sizeof a, "%.*s", (int)(ln[d0 + r] < 399 ? ln[d0 + r] : 399), ls[d0 + r]); if (lg) hl_line(u, cv, x, yy, half, a, lg); else tx_fit(cv, x, yy + cv->ascent, half, a, AA_FONT_MONO, u->th.red); }
-                if (r < na) { snprintf(b, sizeof b, "%.*s", (int)(ln[a0 + r] < 399 ? ln[a0 + r] : 399), ls[a0 + r]); if (lg) hl_line(u, cv, rx, yy, half, b, lg); else tx_fit(cv, rx, yy + cv->ascent, half, b, AA_FONT_MONO, u->th.green); }
+                if (r < nd) { snprintf(a, sizeof a, "%.*s", (int)(ln[d0 + r] < 399 ? ln[d0 + r] : 399), ls[d0 + r]); if (lg) { hl_line(u, cv, x, yy, half, a, lg, so); so = lex_state(a + 1, lg, so); } else tx_fit(cv, x, yy + cv->ascent, half, a, AA_FONT_MONO, u->th.red); }
+                if (r < na) { snprintf(b, sizeof b, "%.*s", (int)(ln[a0 + r] < 399 ? ln[a0 + r] : 399), ls[a0 + r]); if (lg) { hl_line(u, cv, rx, yy, half, b, lg, sn); sn = lex_state(b + 1, lg, sn); } else tx_fit(cv, rx, yy + cv->ascent, half, b, AA_FONT_MONO, u->th.green); }
                 cv->seg(cv->ctx, x + half + 6, yy, x + half + 6, yy + cv->line, 1, u->th.border);
             }
             continue;
         }
         snprintf(a, sizeof a, "%.*s", (int)(ln[i] < 399 ? ln[i] : 399), ls[i]);
         if (c == '@') tx_fit(cv, x, yy + cv->ascent, w, a, AA_FONT_MONO, u->th.accent);
-        else if (lg) { hl_line(u, cv, x, yy, half, a, lg); hl_line(u, cv, rx, yy, half, a, lg);
+        else if (lg) { hl_line(u, cv, x, yy, half, a, lg, so); hl_line(u, cv, rx, yy, half, a, lg, sn); so = lex_state(a[0] ? a + 1 : a, lg, so); sn = lex_state(a[0] ? a + 1 : a, lg, sn);
                cv->seg(cv->ctx, x + half + 6, yy, x + half + 6, yy + cv->line, 1, u->th.border); }
         else { tx_fit(cv, x, yy + cv->ascent, half, a, AA_FONT_MONO, u->th.muted); tx_fit(cv, rx, yy + cv->ascent, half, a, AA_FONT_MONO, u->th.muted);
                cv->seg(cv->ctx, x + half + 6, yy, x + half + 6, yy + cv->line, 1, u->th.border); }
@@ -969,12 +998,18 @@ static void changes_panel(aa_ui *u, aa_canvas *cv, double x, double y, double w,
             }
             const char *body = strchr(u->hk[k].text, '\n'); body = body ? body + 1 : "";
             if (u->dsplit && w >= 640) { yy = split_hunk(u, cv, x + 20, yy, w - 40 - hw, y + h, body, diff_lang(u->hk_path)) + 8; continue; }
+            int so = LS_CODE, sn = LS_CODE; /* old and new sides carry their own state */
             for (const char *l = body; *l && yy < y + h;) {
                 const char *e = strchr(l, '\n'); size_t n = e ? (size_t)(e - l) : strlen(l);
                 char line[400]; snprintf(line, sizeof line, "%.*s", (int)(n < 399 ? n : 399), l);
                 aa_rgba c = line[0] == '+' ? u->th.green : line[0] == '-' ? u->th.red : line[0] == '@' ? u->th.accent : u->th.muted;
                 int lg = diff_lang(u->hk_path);
-                if (lg && line[0] != '@' && line[0] != '\\') hl_line(u, cv, x + 20, yy, w - 40 - hw, line, lg);
+                if (lg && line[0] != '@' && line[0] != '\\') {
+                    hl_line(u, cv, x + 20, yy, w - 40 - hw, line, lg, line[0] == '-' ? so : sn);
+                    const char *code = line[0] ? line + 1 : line;
+                    if (line[0] != '+') so = lex_state(code, lg, so);
+                    if (line[0] != '-') sn = lex_state(code, lg, sn);
+                }
                 else tx_fit(cv, x + 20, yy + cv->ascent, w - 40 - hw, line, AA_FONT_MONO, c);
                 yy += cv->line; l += n + (e ? 1 : 0);
             }
