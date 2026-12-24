@@ -97,9 +97,9 @@ if(UNIX AND NOT APPLE)
       COMMAND ${AA_WLSCANNER} client-header ${xdgxml} ${xdggen}/xdg-shell-client-protocol.h
       COMMAND ${AA_WLSCANNER} private-code ${xdgxml} ${xdggen}/xdg-shell-protocol.c
       DEPENDS ${xdgxml})
-    add_library(aa_sw STATIC src/platform/linux/sw_canvas.c)
+    add_library(aa_sw STATIC src/ui/sw_canvas.c)
     target_link_libraries(aa_sw PUBLIC aa_ui PkgConfig::AA_WL m)
-    add_executable(aer-ai-app src/platform/linux/app_wayland.c ${xdggen}/xdg-shell-protocol.c)
+    add_executable(aer-ai-app apps/1-linux/app_wayland.c ${xdggen}/xdg-shell-protocol.c)
     set_source_files_properties(${xdggen}/xdg-shell-protocol.c PROPERTIES COMPILE_OPTIONS "-Wno-missing-variable-declarations;-Wno-pedantic")
     target_include_directories(aer-ai-app PRIVATE ${xdggen})
     target_link_libraries(aer-ai-app PRIVATE aa_sw Threads::Threads)
@@ -111,10 +111,10 @@ endif()
 if(APPLE AND CMAKE_C_COMPILER_ID MATCHES "Clang")
   # Apple framework headers need clang blocks; gcc builds check the portable core only.
   # macOS app in C: AppKit via the Objective-C runtime, CoreGraphics/CoreText drawing.
-  add_executable(aer-ai-app MACOSX_BUNDLE src/platform/apple/app_mac.c src/platform/apple/cg_canvas.c)
+  add_executable(aer-ai-app MACOSX_BUNDLE apps/2-macos/app_mac.c src/ui/cg_canvas.c)
   target_link_libraries(aer-ai-app PRIVATE aa_ui "-framework AppKit" "-framework CoreText" "-framework CoreGraphics" "-framework ImageIO" objc)
   set_target_properties(aer-ai-app PROPERTIES OUTPUT_NAME "aer-ai-app"
-    MACOSX_BUNDLE_INFO_PLIST ${PROJECT_SOURCE_DIR}/packaging/macos/Info.plist.in
+    MACOSX_BUNDLE_INFO_PLIST ${PROJECT_SOURCE_DIR}/apps/2-macos/Info.plist.in
     MACOSX_BUNDLE_BUNDLE_NAME "aer ai" MACOSX_BUNDLE_GUI_IDENTIFIER "dev.aer.ai" MACOSX_BUNDLE_BUNDLE_VERSION "0.1.0")
   # the bundle ships the host binary next to the app binary (the SDK autostarts it from there)
   add_custom_command(TARGET aer-ai-app POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:aer-ai> $<TARGET_FILE_DIR:aer-ai-app>/aer-ai)

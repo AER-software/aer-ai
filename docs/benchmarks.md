@@ -132,7 +132,7 @@ Notes, so the rows are not misread:
 
 ## B15 · Android software canvas frame time (emulator, not a device)
 Android 15 arm64 emulator on an Apple M2 Pro (swiftshader GPU, unused by the software canvas), aer ai companion
-built -O2 (packaging/android/build.sh), one paired host. Temporary log around `draw()` in app_android.c (removed after),
+built -O2 (apps/4-android/build.sh), one paired host. Temporary log around `draw()` in app_android.c (removed after),
 tab switches by tap, 8 frames:
 - 2560×1488 content (tablet, 320 dpi, scale 2): UI drawing 30.8–51.5 ms (median ≈ 37 ms), copy to the window 4.8–5.4 ms.
 So a full redraw on a tablet-size screen is about 25 frames per second. Not yet measured on a phone-size screen or on

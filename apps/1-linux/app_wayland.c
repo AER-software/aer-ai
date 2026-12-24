@@ -2,7 +2,7 @@
  * wl_shm software rendering (sw_canvas.c), xkbcommon keyboard, wayland-cursor pointer.
  * The UI is the portable core (src/ui). `--snapshot FILE` renders headless (no compositor). */
 /* memfd_create, pipe2: _GNU_SOURCE comes from the build flags */
-#include "sw_canvas.h"
+#include "ui/sw_canvas.h"
 #include "aer_ai/aer_ai.h"
 #include "xdg-shell-client-protocol.h"
 #include <wayland-client.h>

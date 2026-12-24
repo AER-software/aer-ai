@@ -1,6 +1,6 @@
 #!/bin/sh
 # Builds the Android phone/tablet companion (C17, NativeActivity) as a debug-signed APK for arm64.
-# Usage: packaging/android/build.sh [OUT_DIR]   (env ANDROID_SDK_ROOT, NDK_VERSION, FREETYPE_SRC)
+# Usage: apps/4-android/build.sh [OUT_DIR]   (env ANDROID_SDK_ROOT, NDK_VERSION, FREETYPE_SRC)
 # The APK is signed with a local debug key made in OUT_DIR; a store release needs the user's own key.
 set -eu
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
@@ -20,7 +20,7 @@ if [ ! -f "$OUT/ft/libfreetype.a" ]; then
     -DCMAKE_BUILD_TYPE=Release -DFT_DISABLE_HARFBUZZ=ON -DFT_DISABLE_BZIP2=ON -DFT_DISABLE_PNG=ON -DFT_DISABLE_BROTLI=ON -DFT_REQUIRE_ZLIB=ON >/dev/null
   cmake --build "$OUT/ft" -j 8 >/dev/null
 fi
-SRCS="src/core/json.c src/api/client.c src/platform/proc.c src/remote/policy.c src/policy/decision.c src/ui/ui.c src/platform/linux/sw_canvas.c src/platform/android/app_android.c"
+SRCS="src/core/json.c src/api/client.c src/platform/proc.c src/remote/policy.c src/policy/decision.c src/ui/ui.c src/ui/sw_canvas.c apps/4-android/app_android.c"
 OBJS=""
 for f in $SRCS; do
   o="$OUT/obj/$(basename "$f" .c).o"
@@ -32,7 +32,7 @@ done
 "$CC" -std=c17 -O2 -fPIC -c "$NDK/sources/android/native_app_glue/android_native_app_glue.c" -o "$OUT/obj/glue.o"
 "$CC" -shared $OBJS "$OUT/obj/glue.o" "$OUT/ft/libfreetype.a" -o "$OUT/apk/lib/arm64-v8a/libaerai.so" \
   -u ANativeActivity_onCreate -landroid -llog -lz -lm -Wl,-z,relro,-z,now -Wl,-z,max-page-size=16384 -Wl,--gc-sections -s
-"$BT/aapt2" link -o "$OUT/unsigned.apk" -I "$JAR" --manifest "$ROOT/packaging/android/AndroidManifest.xml"
+"$BT/aapt2" link -o "$OUT/unsigned.apk" -I "$JAR" --manifest "$ROOT/apps/4-android/AndroidManifest.xml"
 (cd "$OUT/apk" && zip -q -r "$OUT/unsigned.apk" lib)
 "$BT/zipalign" -f -P 16 4 "$OUT/unsigned.apk" "$OUT/aligned.apk"
 KS=$OUT/debug.keystore

@@ -42,7 +42,7 @@ The Linux container mounts that checkout read-only at /aerterm.
 | platform | app | status |
 |---|---|---|
 | macOS arm64 | `aer-ai-app` (CMake, clang) | runs; snapshots in docs/screens |
-| iOS / iPadOS | `packaging/ios/build.sh` | runs in iOS 26.5 Simulator against a real host |
+| iOS / iPadOS | `apps/3-ios-ipados/build.sh` | runs in iOS 26.5 Simulator against a real host |
 | Linux (Wayland) | `aer-ai-app` (CMake, when wayland/xkbcommon/freetype/fontconfig dev files exist) | built and run under headless weston in a Debian aarch64 container; snapshots in docs/screens |
 | Android | NativeActivity in C | blocked: NDK not installed (B-NDK) |
 | any browser | web companion served by the host | no-JS, tested in test_remote |

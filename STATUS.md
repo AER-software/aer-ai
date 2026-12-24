@@ -4,7 +4,7 @@ Revision: 43f37dc+ · Platform: Apple M2 Pro, macOS 26.6.2, Apple clang 21 + gcc
 
 ## Next command
 ```
-make sanitize && make verify && packaging/ios/build.sh
+make sanitize && make verify && apps/3-ios-ipados/build.sh
 ```
 Linux: `colima start` then build in the `aer-linux` image with openssh-client installed (F092 test) and ~/Aer-terminal mounted read-only as AA_AER_TERMINAL_DIR (F035; see docs/architecture.md).
 Then, in order: measure the remote model on a real Tailscale link (docs/models/remote-protocol.md) → models for other subsystems → move partial rows to verified (each row's "missing" note in
@@ -76,16 +76,16 @@ docs/parity.csv names what is left: native-client drawing, live providers, real 
   with content anchors (current/moved/stale).
 - Portable C UI core (src/ui): sessions, transcript, approvals (exact argv, sanitized, never silently
   cut, id+revision bound, keyboard grace), questions, new session, compact phone layout, pairing screen
-- macOS app in C (src/platform/apple/app_mac.c): AppKit via objc runtime; runs; headless PNG snapshots
+- macOS app in C (apps/2-macos/app_mac.c): AppKit via objc runtime; runs; headless PNG snapshots
 - Remote companion endpoint (src/remote): loopback/Tailscale only (else --allow-lan), one-time codes,
   device tokens as digests, scopes, local-only management, Bearer-only API, no-JS web companion with
   CSRF/Origin/CSP/Host checks, separate HTTP connection pool
 - SDK remote transport (aer_ai_connect_remote, aer_ai_pair) with the same address policy
-- Android phone app in C (src/platform/android/app_android.c, NativeActivity, FreeType over system fonts): packaging/android/build.sh;
+- Android phone app in C (apps/4-android/app_android.c, NativeActivity, FreeType over system fonts): apps/4-android/build.sh;
   run on an Android 15 emulator paired to a real host (pair, live inbox, answer, send, revoke); screenshots docs/screens/android-*
-- iPhone/iPad app in C (app_ios.c): built with packaging/ios/build.sh; run in iOS 26.5 Simulator
+- iPhone/iPad app in C (app_ios.c): built with apps/3-ios-ipados/build.sh; run in iOS 26.5 Simulator
   (iPhone 16 Pro, iPad Pro 11) paired to a real host; screenshots docs/screens/
-- Linux desktop app in C (src/platform/linux): Wayland xdg-shell, software canvas, FreeType;
+- Linux desktop app in C (apps/1-linux): Wayland xdg-shell, software canvas, FreeType;
   ran under headless weston; all suites pass on Linux aarch64 gcc-14 incl. ASan+UBSan
 - TSan rerun after UI/remote work: 5/5 pass, 0 reports
 - docs/parity.csv, docs/agents.csv (25 profiles, probed), docs/architecture.md

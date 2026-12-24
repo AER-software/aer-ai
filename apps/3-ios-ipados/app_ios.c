@@ -1,7 +1,7 @@
 /* aer ai for iPhone and iPad, in C17: UIKit through the Objective-C runtime, drawing through
  * CoreGraphics/CoreText (cg_canvas.c), the portable UI core in companion mode (src/ui). The
  * device token lives in the iOS keychain; nothing else is stored. */
-#include "cg_canvas.h"
+#include "ui/cg_canvas.h"
 #include "aer_ai/aer_ai.h"
 #include <objc/message.h>
 #include <objc/runtime.h>

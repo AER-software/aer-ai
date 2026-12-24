@@ -4,7 +4,7 @@
  * light/dark, hiding overlays) go through JNI. There is no aerai:// link handler: any app can claim a
  * custom scheme and read the one-time code, so on Android the address and code are typed. The paired host's address and device token live in one file in the app's
  * private data folder (mode 0600, excluded from backups by the manifest); nothing else is stored. */
-#include "platform/linux/sw_canvas.h"
+#include "ui/sw_canvas.h"
 #include "aer_ai/aer_ai.h"
 #include <android/api-level.h>
 #include <android/configuration.h>

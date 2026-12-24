@@ -1,6 +1,6 @@
 /* aer ai for macOS, in C17: AppKit is driven through the Objective-C runtime (objc_msgSend), drawing
  * through CoreGraphics/CoreText (cg_canvas.c). The UI itself is the portable core in src/ui. */
-#include "cg_canvas.h"
+#include "ui/cg_canvas.h"
 #include "aer_ai/aer_ai.h"
 #include <objc/message.h>
 #include <objc/runtime.h>
