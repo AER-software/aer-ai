@@ -126,6 +126,7 @@ static void t_moved(id self, SEL _c, id touches, id ev) {
     (void)_c; double mx, my, d;
     if (g_pinching) { if (two_pts(self, ev, &mx, &my, &d) && g_pinch_d > 1 && d > 1) { if (aa_ui_pinch(g_ui, d / g_pinch_d, mx, my)) redraw(); g_pinch_d = d; } return; }
     CGPoint p = touch_pt(self, touches);
+    if (!g_scrolling) { aa_ui_pointer(g_ui, AA_PTR_MOVE, p.x, p.y); if (aa_ui_dragging(g_ui)) { redraw(); return; } } /* F012 a held tile follows the finger */
     double dy = p.y - g_touch_y;
     if (!g_scrolling && (dy > 8 || dy < -8)) { g_scrolling = true; aa_ui_pointer(g_ui, AA_PTR_LEAVE, 0, 0); }
     if (g_scrolling) { aa_ui_scroll(g_ui, g_touch_x, p.y, dy); g_touch_y = p.y; redraw(); }

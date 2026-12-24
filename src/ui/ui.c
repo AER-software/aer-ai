@@ -2174,7 +2174,8 @@ bool aa_ui_pointer(aa_ui *u, aa_ptr kind, double x, double y) {
     int i = kind == AA_PTR_LEAVE ? -1 : hit_at(u, x, y);
     if (u->tdrag >= 0 && u->tdrag < u->ntl) { /* F012: a held tile follows the pointer once it moves; released, the host keeps its place */
         double z = u->cvz > 0 ? u->cvz : 1;
-        if (kind == AA_PTR_MOVE) {
+        if (kind == AA_PTR_MOVE && !u->tdragging && u->touch && now_ms() - u->down_ms < 400) u->tdrag = -1; /* touch: a quick move pans; a held tile drags */
+        else if (kind == AA_PTR_MOVE) {
             if (!u->tdragging && (fabs(x - u->down_x) > 6 || fabs(y - u->down_y) > 6)) u->tdragging = true;
             if (u->tdragging) { u->tl[u->tdrag].x = u->cvx + x / z - u->tdx; u->tl[u->tdrag].y = u->cvy + (y - 36) / z - u->tdy; return true; }
         } else if (kind == AA_PTR_LEAVE) { u->tdrag = -1; if (u->tdragging) { u->tdragging = false; canvas_fetch(u); return true; } } /* cancelled: back to where it was */
@@ -2192,7 +2193,7 @@ bool aa_ui_pointer(aa_ui *u, aa_ptr kind, double x, double y) {
     }
     if (kind == AA_PTR_LEAVE) { u->dragging = false; u->drag_from = -1; }
     if (kind == AA_PTR_MOVE || kind == AA_PTR_LEAVE) { bool ch = i != u->hover; u->hover = i; return ch; }
-    if (kind == AA_PTR_DOWN && u->view == V_CANVAS && i >= 0 && u->hits[i].kind == H_TILE && !u->touch && u->hits[i].idx < u->ntl) { /* touch moves pan instead */
+    if (kind == AA_PTR_DOWN && u->view == V_CANVAS && i >= 0 && u->hits[i].kind == H_TILE && u->hits[i].idx < u->ntl) {
         double z = u->cvz > 0 ? u->cvz : 1; int k = u->hits[i].idx;
         u->tdrag = k; u->tdragging = false; u->down_x = x;
         u->tdx = u->cvx + x / z - u->tl[k].x; u->tdy = u->cvy + (y - 36) / z - u->tl[k].y;
@@ -2209,6 +2210,7 @@ bool aa_ui_pointer(aa_ui *u, aa_ptr kind, double x, double y) {
     u->pressed = -1;
     return r;
 }
+bool aa_ui_dragging(const aa_ui *u) { return u->tdragging; }
 bool aa_ui_scroll(aa_ui *u, double x, double y, double dy) {
     double lw = u->compact ? u->W : (u->W < 720 ? 220 : 260);
     bool in_list = u->view == V_WORK && (u->compact ? !u->detail : x < lw);

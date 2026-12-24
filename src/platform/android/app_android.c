@@ -219,6 +219,7 @@ static int32_t on_input(struct android_app *a, AInputEvent *ev) {
             aa_ui_pointer(g.ui, AA_PTR_MOVE, x, y); /* pressed state shows like hover */
             aa_ui_pointer(g.ui, AA_PTR_DOWN, x, y);
         } else if (act == AMOTION_EVENT_ACTION_MOVE) {
+            if (!g.scrolling) { aa_ui_pointer(g.ui, AA_PTR_MOVE, x, y); if (aa_ui_dragging(g.ui)) { g.dirty = true; return 1; } } /* F012 a held tile follows the finger */
             double dy = y - g.ty;
             if (!g.scrolling && (dy > 8 || dy < -8)) { g.scrolling = true; aa_ui_pointer(g.ui, AA_PTR_LEAVE, 0, 0); }
             if (g.scrolling) { aa_ui_scroll(g.ui, g.tx, y, dy); g.ty = y; }

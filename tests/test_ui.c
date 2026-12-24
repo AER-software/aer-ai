@@ -534,6 +534,25 @@ int main(void) {
                 CHECK(tb && fabs(tb->x - x0 - 200) < 2); /* a drag that leaves the window goes back */
             }
         }
+        { /* touch: a quick move is a pan (no drag); a tile held 400 ms follows the finger and stays */
+            aa_ui *tu = aa_ui_new(st, true, false, true); CHECK(tu != NULL);
+            if (tu) {
+                draw(tu, 1100, 720); CHECK(click(tu, "3  Canvas")); draw(tu, 1100, 720);
+                const rec *t0 = NULL; for (int i = 0; i < nR && !t0; i++) if (!strcmp(R[i].s, "Linked")) t0 = &R[i];
+                CHECK(t0 != NULL);
+                if (t0) {
+                    double x0 = t0->x, y0 = t0->y, gx = x0 + 3, gy = y0 - 4;
+                    aa_ui_pointer(tu, AA_PTR_DOWN, gx, gy); aa_ui_pointer(tu, AA_PTR_MOVE, gx + 40, gy + 40); CHECK(!aa_ui_dragging(tu));
+                    aa_ui_pointer(tu, AA_PTR_LEAVE, 0, 0);
+                    aa_ui_pointer(tu, AA_PTR_DOWN, gx, gy); usleep(450000); aa_ui_pointer(tu, AA_PTR_MOVE, gx + 80, gy + 30); CHECK(aa_ui_dragging(tu));
+                    aa_ui_pointer(tu, AA_PTR_UP, gx + 80, gy + 30); CHECK(!aa_ui_dragging(tu)); draw(tu, 1100, 720);
+                    const rec *t1 = NULL; for (int i = 0; i < nR && !t1; i++) if (!strcmp(R[i].s, "Linked")) t1 = &R[i];
+                    CHECK(t1 && fabs(t1->x - x0 - 80) < 2 && fabs(t1->y - y0 - 30) < 2);
+                }
+                aa_ui_free(tu);
+            }
+            draw(u, 1100, 720);
+        }
         CHECK(click(u, "Linked")); draw(u, 1100, 720);
         CHECK(!aa_ui_pinch(u, 2, 500, 400)); /* only the canvas zooms */
         aa_ui_describe(u, d, sizeof d); CHECK(strstr(d, "Selected: Linked") != NULL && !strstr(d, "Canvas:"));

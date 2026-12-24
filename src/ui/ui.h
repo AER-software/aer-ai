@@ -61,6 +61,9 @@ void aa_ui_set_pointer_mods(aa_ui *u, int mods); /* modifiers held for the next 
 bool aa_ui_scroll(aa_ui *u, double x, double y, double dy);
 /* F012 a pinch (trackpad or two fingers) on the canvas: scale since the last call, about the point between the fingers */
 bool aa_ui_pinch(aa_ui *u, double scale, double x, double y);
+/* true while something is being dragged (a canvas tile): touch clients send finger moves as AA_PTR_MOVE
+ * first and scroll only when this stays false. On touch a tile drags after it is held 400 ms. */
+bool aa_ui_dragging(const aa_ui *u);
 bool aa_ui_key(aa_ui *u, aa_key k, int mods);
 bool aa_ui_text(aa_ui *u, const char *utf8); /* committed text input */
 /* F008: Cmd/Ctrl + key (palette k, new n, inbox i, changes g by default). true if it was a binding. */
