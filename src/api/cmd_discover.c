@@ -6,6 +6,8 @@
  * Codex: <home>/sessions/YYYY/MM/DD/rollout-*.jsonl (format from Codex docs; inferred). */
 #include "cmd_int.h"
 #include <dirent.h>
+#include <fcntl.h>
+#include <unistd.h>
 #include <limits.h>
 #include <sys/stat.h>
 #include <time.h>
@@ -136,6 +138,30 @@ CMD(c_sessions_discover) {
     return 0;
 }
 
+/* append the complete lines of path from byte `from` as transcript events; *end is where the next read
+ * starts (before an unfinished last line). Opened without following links; regular files only. */
+static void read_lines(aa_host *h, const char *sid, const char *agent, const char *path, long long from, long long *end, int *msgs, size_t *bytes, bool *cut, size_t max_bytes) {
+    *end = from;
+    int fd = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC); struct stat st;
+    if (fd < 0) return;
+    if (fstat(fd, &st) || !S_ISREG(st.st_mode) || lseek(fd, (off_t)from, SEEK_SET) < 0) { close(fd); return; }
+    FILE *f = fdopen(fd, "r"); if (!f) { close(fd); return; }
+    char *line = NULL; size_t cap = 0; ssize_t k; size_t got = 0;
+    while ((k = getline(&line, &cap, f)) > 0) {
+        if (line[k - 1] != '\n') break; /* still being written: read it next time */
+        if (*msgs >= 2000 || *bytes > (4u << 20) || got > max_bytes) { *cut = true; break; }
+        *end += k; got += (size_t)k;
+        if (k > 1 << 20) continue;
+        const char *pe; aj *lv = aj_parse(line, (size_t)k, &pe); if (!lv) continue;
+        aa_buf t = {0}; const char *role = line_msg(agent, lv, &t, NULL, 0, NULL, 0, NULL, 0);
+        if (role) {
+            aj *ev = aj_new(AJ_OBJ); aj_set_str(ev, "k", !strcmp(role, "user") ? "user" : "text"); aj_set_str(ev, "t", aa_buf_cstr(&t)); aj_set_bool(ev, "imported", true);
+            aa_host_event(h, sid, ev); (*msgs)++; *bytes += t.n;
+        }
+        aa_buf_free(&t); aj_free(lv);
+    }
+    free(line); fclose(f);
+}
 CMD(c_sessions_import) {
     if (!local_person(c)) FAIL(E_DENIED, "importing is for a person at this computer");
     if (!enabled(h)) FAIL(E_DENIED, "discovery is off (setting discovery.external)");
@@ -160,23 +186,44 @@ CMD(c_sessions_import) {
     aj *s = obj_copy(h, AC_COLL_SESSIONS, sid);
     aj_set_str(s, "native_id", id); aj_set_str(s, "imported_from", agent); aj_set_bool(s, "read_only", e->busy); aj_set_str(s, "state", "succeeded");
     aa_host_put(h, AC_COLL_SESSIONS, sid, s);
-    FILE *f = fopen(e->path, "r"); int msgs = 0; size_t bytes = 0; bool cut = false;
-    char *line = NULL; size_t cap = 0; ssize_t k;
-    while (f && (k = getline(&line, &cap, f)) > 0) {
-        if (msgs >= 2000 || bytes > (4u << 20)) { cut = true; break; }
-        if (k > 1 << 20) continue;
-        const char *pe; aj *lv = aj_parse(line, (size_t)k, &pe); if (!lv) continue;
-        aa_buf t = {0}; const char *role = line_msg(agent, lv, &t, NULL, 0, NULL, 0, NULL, 0);
-        if (role) {
-            aj *ev = aj_new(AJ_OBJ); aj_set_str(ev, "k", !strcmp(role, "user") ? "user" : "text"); aj_set_str(ev, "t", aa_buf_cstr(&t)); aj_set_bool(ev, "imported", true);
-            aa_host_event(h, sid, ev); msgs++; bytes += t.n;
-        }
-        aa_buf_free(&t); aj_free(lv);
+    int msgs = 0; size_t bytes = 0; bool cut = false; long long end = 0;
+    read_lines(h, sid, agent, e->path, 0, &end, &msgs, &bytes, &cut, SIZE_MAX);
+    if (e->busy && !cut) { /* F009 live follow: the host keeps reading what the other app appends (path from our own scan) */
+        aj *s3 = obj_copy(h, AC_COLL_SESSIONS, sid); aj_set_str(s3, "follow_path", e->path); aj_set_num(s3, "follow_off", (double)end); aa_host_put(h, AC_COLL_SESSIONS, sid, s3);
     }
-    free(line); if (f) fclose(f);
     { aj *ev = aj_new(AJ_OBJ); aj_set_str(ev, "k", "status"); char t[200]; snprintf(t, sizeof t, "Imported %d message%s from %s%s%s", msgs, msgs == 1 ? "" : "s", agent, cut ? " (older part only: the rest was not copied)" : "", e->busy ? "; in use elsewhere, so read-only" : ""); aj_set_str(ev, "t", t); aa_host_event(h, sid, ev); }
     jw_kint(w, "messages", msgs); jw_kbool(w, "read_only", e->busy); if (cut) jw_kbool(w, "truncated", true);
     jw_key(w, "session"); cmd_write_session(w, h, sid, obj_get(h, AC_COLL_SESSIONS, sid));
     free(v);
     return 0;
+}
+
+/* F009 live follow, every 2 s: a read-only imported session gets the other app's new messages as they are
+ * written; once the file has been quiet for the busy window it is no longer in use and becomes writable here. */
+void cmd_discover_tick(aa_host *h, int64_t now) {
+    static int64_t next; static aa_host *th;
+    if (th != h) { th = h; next = 0; }
+    if (now < next) return;
+    next = now + 2000;
+    aa_coll *ss = aa_host_coll(h, AC_COLL_SESSIONS);
+    char ids[64][48]; int n = 0;
+    for (size_t i = 0; i < ss->n && n < 64; i++) if (*aj_str(ss->o[i].v, "follow_path", "")) snprintf(ids[n++], 48, "%s", ss->o[i].id);
+    for (int i = 0; i < n; i++) {
+        const aj *s0 = obj_get(h, AC_COLL_SESSIONS, ids[i]); if (!s0) continue;
+        char path[PATH_MAX], agent[8]; snprintf(path, sizeof path, "%s", aj_str(s0, "follow_path", "")); snprintf(agent, sizeof agent, "%s", aj_str(s0, "imported_from", ""));
+        long long off = AJ_INT(long long, s0, "follow_off", 0), end = off; int msgs = 0; size_t bytes = 0; bool cut = false;
+        struct stat st; bool ok = enabled(h) && (!strcmp(agent, "claude") || !strcmp(agent, "codex")) && !lstat(path, &st) && S_ISREG(st.st_mode);
+        if (ok && (long long)st.st_size > off) read_lines(h, ids[i], agent, path, off, &end, &msgs, &bytes, &cut, 1u << 20);
+        int64_t mt = ok ? (int64_t)st.st_mtime * 1000 : 0;
+        bool quiet = !ok || (int64_t)time(NULL) * 1000 - mt > BUSY_MS;
+        aj *s = obj_copy(h, AC_COLL_SESSIONS, ids[i]);
+        aj_set_num(s, "follow_off", (double)end);
+        if (quiet || cut) {
+            aj_del(s, "follow_path"); aj_del(s, "follow_off"); aj_set_bool(s, "read_only", false);
+            aj *ev = aj_new(AJ_OBJ); aj_set_str(ev, "k", "status");
+            aj_set_str(ev, "t", cut ? "Stopped following: too much new text at once; import again for the rest" : !ok ? "Stopped following: the other app's session file is gone or discovery was turned off" : "No longer in use in the other app: you can continue here");
+            aa_host_event(h, ids[i], ev);
+        }
+        aa_host_put(h, AC_COLL_SESSIONS, ids[i], s);
+    }
 }

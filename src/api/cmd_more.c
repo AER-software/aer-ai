@@ -1334,6 +1334,7 @@ void aa_cmd_tick(aa_host *h, int64_t now) {
     if (armed_for != h) { armed_for = h; catch_up(h); }
     cmd_triggers_tick(h, now);
     cmd_coord_tick(h, now);
+    cmd_discover_tick(h, now);
     { /* F037 terminal retention from settings, once every 10 s (and on the first tick) */
         static int64_t tnext; static aa_host *th;
         if (th != h) { th = h; tnext = 0; }

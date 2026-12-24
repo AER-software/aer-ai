@@ -655,6 +655,18 @@ int main(void) {
           r = call(&CLI, "sessions.discover", "{}"); CHECK(aj_get(r, "sessions")->len == 3); aj_free(r); unlink(f4); }
         { aa_caller mob = { "mobile", "remote", NULL, "phone", "" }; r = call(&mob, "sessions.discover", "{}"); CHECK_STR(errcode(r), "permission_denied"); aj_free(r); }
         snprintf(c2, sizeof c2, "cksum '%s' '%s' '%s' | cmp -s - '%s/sum'", f1, f2, f3, fh); CHECK(system(c2) == 0); /* sources untouched */
+        { /* live follow: what the other app appends shows up here (complete lines only); quiet for the busy window = writable */
+            FILE *ap = fopen(f2, "a"); CHECK(ap != NULL);
+            if (ap) { fprintf(ap, "{\"type\":\"assistant\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"halfway there\"}]},\"sessionId\":\"22222222-busy\"}\n{\"type\":\"user\",\"message\":{\"content\":\"unfinished"); fclose(ap); }
+            int64_t te = aa_mono_ms() + 2600; while (aa_mono_ms() < te) aa_host_step(H, 20);
+            CHECK(transcript_has(I2, "halfway there") && !transcript_has(I2, "unfinished") && aj_bool(obj_get_s(H, I2), "read_only", false));
+            ap = fopen(f2, "a"); if (ap) { fprintf(ap, " line\"},\"sessionId\":\"22222222-busy\"}\n"); fclose(ap); }
+            snprintf(c2, sizeof c2, "touch -t 202601010000 '%s'", f2); CHECK(system(c2) == 0); /* the other app went quiet */
+            te = aa_mono_ms() + 2600; while (aa_mono_ms() < te) aa_host_step(H, 20);
+            CHECK(transcript_has(I2, "unfinished line") && !aj_bool(obj_get_s(H, I2), "read_only", true) && transcript_has(I2, "No longer in use"));
+            CHECK(!*aj_str(obj_get_s(H, I2), "follow_path", ""));
+            snprintf(qq, sizeof qq, "{\"session_id\":\"%s\",\"follow_path\":\"/etc/hosts\"}", I2); r = call(&CLI, "session.update", qq); CHECK_STR(errcode(r), "invalid_argument"); aj_free(r); /* never set by a caller */
+        }
         r = call(&CLI, "settings.revert", "{\"layer\":\"user\",\"key\":\"discovery.external\"}"); aj_free(r);
         unsetenv("CLAUDE_CONFIG_DIR"); unsetenv("CODEX_HOME");
     }
