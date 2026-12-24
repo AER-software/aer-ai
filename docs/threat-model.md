@@ -186,3 +186,5 @@ MCP clients; event sources (HMAC-signed webhooks); scheduled and routed runs.
   the untracked files the person names are sent (relative, inside the folder, no .git), each
   hash-checked on arrival. The source refuses new turns while a move is pending or done, so there is
   one writer. The conversation travels as labelled, quoted history.
+
+- Android companion: the paired host's address and device token are one file in the app's private data folder (0600, written atomically, O_NOFOLLOW); the manifest turns backups off so the token never leaves the device. The app has no Java of its own; JNI calls only read key characters, the launch link, the light/dark setting and show the keyboard. A pairing link only fills the form. Tokens go only to loopback/Tailscale addresses, as on every client; the emulator test used adb reverse to loopback.

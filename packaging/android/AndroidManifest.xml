@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- aer ai companion: a NativeActivity whose code is all C (lib/arm64-v8a/libaerai.so); no Java of its own -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="dev.aer.ai" android:versionCode="1" android:versionName="0.1.0">
+    <uses-sdk android:minSdkVersion="29" android:targetSdkVersion="34" />
+    <uses-permission android:name="android.permission.INTERNET" />
+    <application android:label="aer ai" android:hasCode="false" android:allowBackup="false" android:fullBackupContent="false"
+                 android:theme="@android:style/Theme.DeviceDefault.NoActionBar" android:extractNativeLibs="true">
+        <activity android:name="android.app.NativeActivity" android:exported="true" android:launchMode="singleTask"
+                  android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|uiMode|density"
+                  android:windowSoftInputMode="adjustResize">
+            <meta-data android:name="android.app.lib_name" android:value="aerai" />
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="aerai" android:host="pair" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

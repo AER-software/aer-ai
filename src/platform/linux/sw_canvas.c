@@ -1,7 +1,13 @@
 #include "sw_canvas.h"
 #include <ft2build.h>
 #include FT_FREETYPE_H
+#ifdef __ANDROID__
+#include FT_MULTIPLE_MASTERS_H
+#include <android/font.h>
+#include <android/font_matcher.h>
+#else
 #include <fontconfig/fontconfig.h>
+#endif
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -18,6 +24,36 @@ struct aa_sw {
     glyph cache[GC];
 };
 
+#ifdef __ANDROID__
+/* the system's own font for the family (API 29), with its variation axes (Roboto is one variable file) */
+static FT_Face open_face(FT_Library ft, const char *pattern) {
+    bool bold = strstr(pattern, "bold") != NULL;
+    AFontMatcher *m = AFontMatcher_create();
+    if (!m) return NULL;
+    AFontMatcher_setStyle(m, bold ? AFONT_WEIGHT_BOLD : AFONT_WEIGHT_NORMAL, false);
+    const uint16_t txt[1] = { 'A' }; uint32_t run = 0;
+    AFont *af = AFontMatcher_match(m, strncmp(pattern, "monospace", 9) ? "sans-serif" : "monospace", txt, 1, &run);
+    FT_Face f = NULL;
+    if (af && FT_New_Face(ft, AFont_getFontFilePath(af), (FT_Long)AFont_getCollectionIndex(af), &f)) f = NULL;
+    FT_MM_Var *mv = NULL;
+    if (f && af && AFont_getAxisCount(af) && !FT_Get_MM_Var(f, &mv)) {
+        FT_Fixed co[16];
+        FT_UInt na = mv->num_axis < 16 ? mv->num_axis : 16;
+        for (FT_UInt i = 0; i < na; i++) {
+            co[i] = mv->axis[i].def;
+            for (uint32_t k = 0; k < AFont_getAxisCount(af); k++)
+                if ((FT_ULong)AFont_getAxisTag(af, k) == mv->axis[i].tag) co[i] = (FT_Fixed)(AFont_getAxisValue(af, k) * 65536.0f);
+        }
+        FT_Set_Var_Design_Coordinates(f, na, co);
+        FT_Done_MM_Var(ft, mv);
+    }
+    if (af) AFont_close(af);
+    AFontMatcher_destroy(m);
+    return f;
+}
+#define FcInit() ((void)0)
+#define FcFini() ((void)0)
+#else
 static FT_Face open_face(FT_Library ft, const char *pattern) {
     FcPattern *p = FcNameParse((const FcChar8 *)pattern);
     FcConfigSubstitute(NULL, p, FcMatchPattern); FcDefaultSubstitute(p);
@@ -31,6 +67,7 @@ static FT_Face open_face(FT_Library ft, const char *pattern) {
     FcPatternDestroy(p);
     return f;
 }
+#endif
 aa_sw *aa_sw_new(double size, double scale) {
     aa_sw *g = calloc(1, sizeof *g);
     if (!g || FT_Init_FreeType(&g->ft)) { free(g); return NULL; }

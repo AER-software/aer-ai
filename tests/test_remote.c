@@ -81,6 +81,7 @@ static void code(const char *scopes, char *c, size_t n) {
 }
 
 int main(void) {
+    aa_ui *ui_kept = NULL;
     const char *c0 = getenv("AA_CLI"), *fa = getenv("AA_FAKE_AGENT");
     if (!c0 || !fa) { fprintf(stderr, "AA_CLI/AA_FAKE_AGENT not set\n"); return 1; }
     snprintf(cli, sizeof cli, "%s", c0);
@@ -212,10 +213,22 @@ int main(void) {
         CHECK(!strncmp(paired_tok, "aad_", 4));
         char d[512]; aa_ui_describe(ui, d, sizeof d);
         CHECK(aa_ui_connected(ui) && strstr(d, "sessions") != NULL);
-        aa_ui_free(ui);
+        ui_kept = ui; /* revoked below while still connected */
     }
 
     /* revocation takes effect at once, for that device only */
+    { /* the app's own device, removed while it is connected: its next refresh shows the pairing screen */
+        CHECK(run("--json devices list") == 0);
+        char uid[40] = { 0 };
+        for (const char *p = out; (p = strstr(p, "\"id\":\"d_")) != NULL; p++) {
+            const char *nm = strstr(p, "\"name\":\"");
+            if (nm && !strncmp(nm + 8, "phone\"", 6)) snprintf(uid, sizeof uid, "%.*s", (int)strcspn(p + 6, "\""), p + 6);
+        }
+        char rv0[100]; snprintf(rv0, sizeof rv0, "devices revoke %s", uid);
+        CHECK(uid[0] && run(rv0) == 0);
+        CHECK(ui_kept != NULL);
+        if (ui_kept) { aa_ui_refresh(ui_kept); CHECK(!aa_ui_connected(ui_kept) && strstr(aa_ui_status(ui_kept), "removed on the host") != NULL); aa_ui_free(ui_kept); }
+    }
     CHECK(run("--json devices list") == 0);
     char pid_[40] = { 0 }, lid[40] = { 0 };
     for (const char *p = out; (p = strstr(p, "\"id\":\"d_")) != NULL; p++) {

@@ -119,6 +119,12 @@ static aj *call(aa_ui *u, const char *cmd, const char *args, bool report) {
     if (s == AER_AI_E_TRANSPORT) { aer_ai_disconnect(u->cl); u->cl = NULL; u->connected = false; snprintf(u->status, sizeof u->status, "Lost the connection to the host; retrying on the next change."); aer_ai_free(out); return NULL; }
     const char *e; aj *v = out ? aj_parse(out, strlen(out), &e) : NULL;
     aer_ai_free(out);
+    if (u->remote && v && !aj_bool(v, "ok", false) && !strcmp(aj_str(aj_get(v, "error"), "code", ""), "permission_denied")) {
+        aer_ai_disconnect(u->cl); u->cl = NULL; /* a device removed while connected finds out here: reconnecting checks the token */
+        aer_ai_status cs = aer_ai_connect_remote(u->url, u->token, &u->cl);
+        if (cs == AER_AI_E_DENIED) { u->cl = NULL; u->connected = false; u->token[0] = 0; u->view = V_PAIR; snprintf(u->status, sizeof u->status, "This device was removed on the host. Pair it again."); aj_free(v); return NULL; }
+        if (cs != AER_AI_OK) { u->cl = NULL; u->connected = false; }
+    }
     if (report) {
         if (v && !aj_bool(v, "ok", false)) snprintf(u->status, sizeof u->status, "%s", aj_str(aj_get(v, "error"), "message", "failed"));
         else u->status[0] = 0;
@@ -978,15 +984,16 @@ static void workspace_main(aa_ui *u, aa_canvas *cv, double x, double y, double w
     }
     double yy = y + 16;
     if (u->compact) { button(u, cv, x + 12, yy, "‹ Sessions", false, H_BACK, 0); yy += (u->touch ? 44 : 28) + 12; }
-    tx_fit(cv, x + pad, yy + cv->ascent, w - 2 * pad - 90, s->title[0] ? s->title : s->id, AA_FONT_BOLD, u->th.text);
     bool stoppable = !strcmp(s->state, "running") || !strncmp(s->state, "waiting_", 8) || !strcmp(s->state, "queued") || !strcmp(s->state, "starting");
+    double bl = x + w - pad - (stoppable ? 64 + 8 : 0) - (s->branch[0] ? 86 + 8 : 0) - 64 - (!strcmp(s->kind, "terminal") ? 8 + 86 : 0); /* left edge of the header buttons */
+    tx_fit(cv, x + pad, yy + cv->ascent, bl - x - pad - 12, s->title[0] ? s->title : s->id, AA_FONT_BOLD, u->th.text);
     if (stoppable) button(u, cv, x + w - pad - 64, yy - 6, "Stop", false, H_STOP, 0);
     if (s->branch[0]) button(u, cv, x + w - pad - (stoppable ? 64 + 8 : 0) - 86, yy - 6, u->changes ? "Transcript" : "Changes", u->changes, H_CHANGES, 0);
     button(u, cv, x + w - pad - (stoppable ? 64 + 8 : 0) - (s->branch[0] ? 86 + 8 : 0) - 64, yy - 6, u->steps_on ? "Chat" : "Steps", u->steps_on, H_STEPS, 0);
     if (!strcmp(s->kind, "terminal")) button(u, cv, x + w - pad - (stoppable ? 64 + 8 : 0) - (s->branch[0] ? 86 + 8 : 0) - 64 - 8 - 86, yy - 6, u->term_on ? "Chat" : "Terminal", u->term_on, H_TERM, 0);
     yy += cv->line + 2;
     char sub[700]; snprintf(sub, sizeof sub, "%s · %s · %s%s%s", s->agent, s->mode, state_label(s->state), s->cwd[0] ? " · " : "", s->cwd);
-    tx_fit(cv, x + pad, yy + cv->ascent, w - 2 * pad, sub, AA_FONT_UI, u->th.muted);
+    tx_fit(cv, x + pad, yy + cv->ascent, u->touch ? bl - x - pad - 12 : w - 2 * pad, sub, AA_FONT_UI, u->th.muted); /* touch buttons are tall enough to reach this line */
     yy += cv->line + 12;
     cv->seg(cv->ctx, x, yy, x + w, yy, 1, u->th.border);
     double ch = cv->line * 2 + 24;
@@ -1262,7 +1269,7 @@ static void pair_view(aa_ui *u, aa_canvas *cv, double x, double y, double w, dou
         "   aer-ai host serve --listen 100.x.y.z:8765\n"
         "2. Then run: aer-ai devices pair\n"
         "3. Scan the QR code it shows with the camera, or type the address and the code below, e.g. 100.101.102.103:8765 ABCDE-FGHIJ\n\n"
-        "Codes work once, for 10 minutes. The token stays in this device's keychain; remove the device on the computer with aer-ai devices revoke.";
+        "Codes work once, for 10 minutes. The token stays on this device only; remove the device on the computer with aer-ai devices revoke.";
     yy += wrap(cv, x + pad, yy, iw, steps, strlen(steps), AA_FONT_UI, u->th.muted, true) + 16;
     composer(u, cv, x + pad, yy, iw, cv->line * 2 + 24, "Address and code");
     yy += cv->line * 2 + 36;
@@ -1898,7 +1905,10 @@ bool aa_ui_key(aa_ui *u, aa_key k, int mods) {
     case AA_KEY_PAGEUP: u->tr_scroll += u->H * 0.8; return true;
     case AA_KEY_PAGEDOWN: u->tr_scroll -= u->H * 0.8; if (u->tr_scroll < 0) u->tr_scroll = 0; return true;
     case AA_KEY_TAB: if (u->view == V_PAIR) return false; u->view = (u->view + 1) % 3; if (u->view == V_NEW) u->nproj = 0; aa_ui_refresh(u); return true;
-    case AA_KEY_ESCAPE: if (u->view == V_PAIR) return false; if (u->view != V_WORK) u->view = V_WORK; else u->detail = false; return true;
+    case AA_KEY_ESCAPE: /* false when there is nothing left to close, so a phone's Back can leave the app */
+        if (u->view == V_PAIR || (u->view == V_WORK && !u->detail)) return false;
+        if (u->view != V_WORK) u->view = V_WORK; else u->detail = false;
+        return true;
     default: return false;
     }
 }

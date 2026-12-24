@@ -501,6 +501,7 @@ int main(void) {
         CHECK(click(u, "Run now")); draw(u, 1100, 720);
         CHECK(strstr(aa_ui_status(u), "Started a run of Nightly check") != NULL);
         CHECK(click(u, "1  Sessions")); draw(u, 1100, 720); CHECK(find("No routes") == NULL);
+        CHECK(!aa_ui_key(u, AA_KEY_ESCAPE, 0)); /* nothing left to close: a phone's Back may leave the app */
     }
     { /* F014 the settings view: choices, toggles and Reset write the person's own layer */
         char *o = NULL;

@@ -71,7 +71,7 @@ int aa_proc_spawn(aa_proc *p, const aa_spawn_opts *o) {
     posix_spawn_file_actions_adddup2(&fa, o->merge_stderr ? po[1] : pe[1], 2);
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wdeprecated-declarations"
-#if defined(__APPLE__) && TARGET_OS_IPHONE
+#if (defined(__APPLE__) && TARGET_OS_IPHONE) || (defined(__ANDROID__) && __ANDROID_API__ < 34)
     if (o->cwd) { posix_spawn_file_actions_destroy(&fa); for (int i = 0; i < 2; i++) { close(pi[i]); close(po[i]); if (pe[i] >= 0) close(pe[i]); } return -ENOTSUP; } /* companions never run agents */
 #else
     if (o->cwd) posix_spawn_file_actions_addchdir_np(&fa, o->cwd); /* _np form: available back to macOS 10.15 / glibc 2.29 */
