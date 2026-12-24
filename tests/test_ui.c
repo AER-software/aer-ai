@@ -517,6 +517,23 @@ int main(void) {
             }
             aa_ui_text(u, "0"); draw(u, 1100, 720);
         }
+        { /* dragging a tile moves it there and the host keeps it (the redraw after release comes from the host) */
+            const rec *t0 = NULL; for (int i = 0; i < nR && !t0; i++) if (!strcmp(R[i].s, "Linked")) t0 = &R[i];
+            CHECK(t0 != NULL);
+            if (t0) {
+                double x0 = t0->x, y0 = t0->y, gx = t0->x + 3, gy = t0->y - 4;
+                aa_ui_pointer(u, AA_PTR_DOWN, gx, gy); aa_ui_pointer(u, AA_PTR_MOVE, gx + 100, gy + 50); aa_ui_pointer(u, AA_PTR_MOVE, gx + 200, gy + 100); draw(u, 1100, 720);
+                const rec *tm = NULL; for (int i = 0; i < nR && !tm; i++) if (!strcmp(R[i].s, "Linked")) tm = &R[i];
+                CHECK(tm && fabs(tm->x - x0 - 200) < 1 && fabs(tm->y - y0 - 100) < 1); /* follows the pointer */
+                aa_ui_pointer(u, AA_PTR_UP, gx + 200, gy + 100); draw(u, 1100, 720);
+                aa_ui_describe(u, d, sizeof d); CHECK(!strstr(d, "Selected: Linked") || strstr(d, "Canvas:")); /* a drag is not a click */
+                const rec *t1 = NULL; for (int i = 0; i < nR && !t1; i++) if (!strcmp(R[i].s, "Linked")) t1 = &R[i];
+                CHECK(t1 && fabs(t1->x - x0 - 200) < 2 && fabs(t1->y - y0 - 100) < 2);
+                aa_ui_pointer(u, AA_PTR_DOWN, t1->x + 3, t1->y - 4); aa_ui_pointer(u, AA_PTR_MOVE, t1->x + 60, t1->y + 40); aa_ui_pointer(u, AA_PTR_LEAVE, 0, 0); draw(u, 1100, 720);
+                const rec *tb = NULL; for (int i = 0; i < nR && !tb; i++) if (!strcmp(R[i].s, "Linked")) tb = &R[i];
+                CHECK(tb && fabs(tb->x - x0 - 200) < 2); /* a drag that leaves the window goes back */
+            }
+        }
         CHECK(click(u, "Linked")); draw(u, 1100, 720);
         CHECK(!aa_ui_pinch(u, 2, 500, 400)); /* only the canvas zooms */
         aa_ui_describe(u, d, sizeof d); CHECK(strstr(d, "Selected: Linked") != NULL && !strstr(d, "Canvas:"));

@@ -80,6 +80,7 @@ struct aa_ui {
     int npn, lfocus; struct { int id, x, y, w, h; char kind[16], ref[200]; } pn[16];
     /* F005 multi-select and F004 drag reorder in the session list */
     char mids[64][48]; int nm; int pmods; int drag_from, drag_to; double down_y, drag_y; bool dragging; int64_t down_ms;
+    int tdrag; bool tdragging; double tdx, tdy, down_x; /* F012 a tile held on the canvas; tdx/tdy: the grab point inside it, in canvas units */
     /* F060 one file's unstaged hunks, open in the Changes panel */
     /* F022 steps: one page of the latest turn's steps, failing ones listed, one step opened */
     /* F035/F037 the terminal pane (the screen as the host keeps it) and its find bar (screen highlights, saved history matches) */
@@ -324,7 +325,7 @@ aa_ui *aa_ui_new_remote(const char *url, const char *token, bool dark, bool comp
     if (!u) return NULL;
     u->remote = true; u->on_paired = on_paired; u->pctx = ctx;
     cpy(u->url, sizeof u->url, url); cpy(u->token, sizeof u->token, token);
-    u->set_edit = -1; u->dark = dark; u->compact = compact; u->touch = touch; u->hover = u->pressed = -1; u->mode_sel = 1; u->focus_seq = u->focus_hl = -1; u->lfocus = -2; u->drag_from = u->drag_to = -1; u->models_for = -1;
+    u->tdrag = -1; u->set_edit = -1; u->dark = dark; u->compact = compact; u->touch = touch; u->hover = u->pressed = -1; u->mode_sel = 1; u->focus_seq = u->focus_hl = -1; u->lfocus = -2; u->drag_from = u->drag_to = -1; u->models_for = -1;
     aa_theme_init(&u->th, dark);
     u->view = u->url[0] && u->token[0] ? V_WORK : V_PAIR;
     if (u->view == V_WORK) aa_ui_refresh(u);
@@ -2171,12 +2172,31 @@ static int hit_at(aa_ui *u, double x, double y) {
 }
 bool aa_ui_pointer(aa_ui *u, aa_ptr kind, double x, double y) {
     int i = kind == AA_PTR_LEAVE ? -1 : hit_at(u, x, y);
+    if (u->tdrag >= 0 && u->tdrag < u->ntl) { /* F012: a held tile follows the pointer once it moves; released, the host keeps its place */
+        double z = u->cvz > 0 ? u->cvz : 1;
+        if (kind == AA_PTR_MOVE) {
+            if (!u->tdragging && (fabs(x - u->down_x) > 6 || fabs(y - u->down_y) > 6)) u->tdragging = true;
+            if (u->tdragging) { u->tl[u->tdrag].x = u->cvx + x / z - u->tdx; u->tl[u->tdrag].y = u->cvy + (y - 36) / z - u->tdy; return true; }
+        } else if (kind == AA_PTR_LEAVE) { u->tdrag = -1; if (u->tdragging) { u->tdragging = false; canvas_fetch(u); return true; } } /* cancelled: back to where it was */
+        else if (kind == AA_PTR_UP && u->tdragging) {
+            aa_buf a = {0}; aa_buf_puts(&a, "{\"session_id\":"); jesc(&a, u->tl[u->tdrag].id);
+            aa_buf_printf(&a, ",\"op\":\"move\",\"x\":%.1f,\"y\":%.1f}", u->tl[u->tdrag].x, u->tl[u->tdrag].y);
+            aj_free(call(u, "canvas.tile", a.p, true)); aa_buf_free(&a);
+            u->tdrag = -1; u->tdragging = false; u->pressed = -1; canvas_fetch(u); return true;
+        }
+    }
+    if (kind == AA_PTR_UP) { u->tdrag = -1; u->tdragging = false; }
     if (kind == AA_PTR_MOVE && u->drag_from >= 0 && !u->compact) { /* a held press on a session row that moves becomes a drag */
         if (!u->dragging && fabs(y - u->down_y) > 6) u->dragging = true;
         if (u->dragging) { u->drag_y = y; return true; }
     }
     if (kind == AA_PTR_LEAVE) { u->dragging = false; u->drag_from = -1; }
     if (kind == AA_PTR_MOVE || kind == AA_PTR_LEAVE) { bool ch = i != u->hover; u->hover = i; return ch; }
+    if (kind == AA_PTR_DOWN && u->view == V_CANVAS && i >= 0 && u->hits[i].kind == H_TILE && !u->touch && u->hits[i].idx < u->ntl) { /* touch moves pan instead */
+        double z = u->cvz > 0 ? u->cvz : 1; int k = u->hits[i].idx;
+        u->tdrag = k; u->tdragging = false; u->down_x = x;
+        u->tdx = u->cvx + x / z - u->tl[k].x; u->tdy = u->cvy + (y - 36) / z - u->tl[k].y;
+    }
     if (kind == AA_PTR_DOWN) { u->pressed = i; u->drag_from = i >= 0 && u->hits[i].kind == H_SESSION && !u->grouped ? u->hits[i].idx : -1; /* the person's order is set in the ungrouped list */ u->down_y = y; u->down_ms = now_ms(); u->dragging = false; u->drag_to = -1; return false; }
     if (u->dragging) { int f = u->drag_from, t2 = u->drag_to; u->dragging = false; u->drag_from = u->drag_to = -1; u->pressed = -1; reorder(u, f, t2); return true; }
     u->drag_from = -1;
