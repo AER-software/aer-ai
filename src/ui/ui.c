@@ -38,7 +38,7 @@ typedef struct {
 typedef struct { char key[48], value[96], source[16], choices[160], desc[200]; bool locked, user_ok, boolean; } set_t; /* one setting as the settings view shows it */
 
 enum { V_WORK, V_INBOX, V_NEW, V_PAIR, V_CANVAS, V_SETTINGS, V_AUTO, V_DISC };
-enum { H_WM = 100, H_TAB = 1, H_SESSION, H_ALLOW, H_DENY, H_CHOICE, H_NEW, H_SEND, H_PROJECT, H_AGENT, H_MODE, H_BACK, H_STOP, H_INPUT, H_CHANGES, H_FSTAGE, H_FUNSTAGE, H_REVIEW, H_COMMIT, H_PALBG, H_PALBOX, H_PALROW, H_TILE, H_PANE, H_BULK, H_FOPEN, H_HSTAGE, H_MODEL, H_EFFORT, H_MENTION, H_STEPS, H_STPAGE, H_STFAIL, H_STEP, H_HUNSTAGE, H_HDISCARD, H_GROUP, H_SETCHOICE, H_SETRESET, H_SETEDIT, H_HTOGGLE, H_GHEAD, H_RESOLVE, H_GCONT, H_OPENEXT, H_TERM, H_ROOT, H_PALDATE, H_SCHRUN, H_SCHPAUSE, H_ROUTEON, H_DISCON, H_DISCIMP, H_SURFACE, H_DSPLIT, H_HCOLLAPSE, H_SCOPE, H_LINK, H_MOVEBACK };
+enum { H_WM = 100, H_TAB = 1, H_SESSION, H_ALLOW, H_DENY, H_CHOICE, H_NEW, H_SEND, H_PROJECT, H_AGENT, H_MODE, H_BACK, H_STOP, H_INPUT, H_CHANGES, H_FSTAGE, H_FUNSTAGE, H_REVIEW, H_COMMIT, H_PALBG, H_PALBOX, H_PALROW, H_TILE, H_PANE, H_PTAB, H_BULK, H_FOPEN, H_HSTAGE, H_MODEL, H_EFFORT, H_MENTION, H_STEPS, H_STPAGE, H_STFAIL, H_STEP, H_HUNSTAGE, H_HDISCARD, H_GROUP, H_SETCHOICE, H_SETRESET, H_SETEDIT, H_HTOGGLE, H_GHEAD, H_RESOLVE, H_GCONT, H_OPENEXT, H_TERM, H_ROOT, H_PALDATE, H_SCHRUN, H_SCHPAUSE, H_ROUTEON, H_DISCON, H_DISCIMP, H_SURFACE, H_DSPLIT, H_HCOLLAPSE, H_SCOPE, H_LINK, H_MOVEBACK };
 typedef struct { double x, y, w, h; int kind, idx; char ref[96]; int rev; } hit_t;
 typedef struct { char agent[8], id[96], title[120], cwd[200], imported[48]; int64_t updated; bool busy; } disc_t; /* ref/rev: the object drawn */
 
@@ -77,7 +77,7 @@ struct aa_ui {
     /* F012 canvas: world top-left, zoom, and the tiles the host sent for this viewport */
     double cvx, cvy, cvz; bool cv_fit; int ntl, cv_total; struct { char id[48], title[128], state[24], preview[164]; double x, y; bool match; } tl[256];
     /* F011 the workspace layout "main" (aer-terminal's layout engine on the host): rects in thousandths of the area */
-    int npn, lfocus; struct { int id, x, y, w, h; char kind[16], ref[200]; } pn[16];
+    int npn, lfocus; struct { int id, x, y, w, h, nit, act; char kind[16], ref[200], ik[6][16], ir[6][200]; } pn[16]; /* ik/ir: the stack's items (tabs) */
     bool pdrag; double pa_x, pa_y, pa_w, pa_h; /* F011 a divider held between panes; where the panes area was drawn */
     /* F005 multi-select and F004 drag reorder in the session list */
     char mids[64][48]; int nm; int pmods; int drag_from, drag_to; double down_y, drag_y; bool dragging; int64_t down_ms;
@@ -204,6 +204,10 @@ static void layout_take(aa_ui *u, aj *lv) {
         u->pn[u->npn].id = (int)aj_num(x, "pane", 0); u->pn[u->npn].x = (int)aj_num(x, "x", 0); u->pn[u->npn].y = (int)aj_num(x, "y", 0);
         u->pn[u->npn].w = (int)aj_num(x, "w", 0); u->pn[u->npn].h = (int)aj_num(x, "h", 0);
         cpy(u->pn[u->npn].kind, sizeof u->pn[0].kind, aj_str(it, "kind", "")); cpy(u->pn[u->npn].ref, sizeof u->pn[0].ref, aj_str(it, "ref", ""));
+        u->pn[u->npn].nit = 0; u->pn[u->npn].act = (int)aj_num(x, "active", 0);
+        for (const aj *t = its ? its->child : NULL; t && u->pn[u->npn].nit < 6; t = t->next, u->pn[u->npn].nit++) {
+            cpy(u->pn[u->npn].ik[u->pn[u->npn].nit], sizeof u->pn[0].ik[0], aj_str(t, "kind", "")); cpy(u->pn[u->npn].ir[u->pn[u->npn].nit], sizeof u->pn[0].ir[0], aj_str(t, "ref", ""));
+        }
         if (u->lfocus == u->pn[u->npn].id && u->lfocus != prevf && !strcmp(u->pn[u->npn].kind, "chat") && *u->pn[u->npn].ref) cpy(u->sel, sizeof u->sel, u->pn[u->npn].ref);
         u->npn++;
     }
@@ -1522,6 +1526,20 @@ static void panes_draw(aa_ui *u, aa_canvas *cv, double x, double y, double w, do
     for (int i = 0; i < u->npn; i++) {
         double px = x + w * u->pn[i].x / 1000.0, py = y + h * u->pn[i].y / 1000.0, pw = w * u->pn[i].w / 1000.0, ph = h * u->pn[i].h / 1000.0;
         bool foc = u->pn[i].id == u->lfocus;
+        if (u->pn[i].nit > 1) { /* F011 tabs: the pane's stack, the active one in front */
+            double th = cv->line + 12, tw = fmin(180, pw / u->pn[i].nit);
+            cv->fill(cv->ctx, px, py, pw, th, 0, u->th.surface);
+            for (int k = 0; k < u->pn[i].nit; k++) {
+                const sess_t *ts = NULL; for (int q = 0; q < u->nss; q++) if (!strcmp(u->ss[q].id, u->pn[i].ir[k])) ts = &u->ss[q];
+                char lab[240]; if (!strcmp(u->pn[i].ik[k], "chat") && ts) cpy(lab, sizeof lab, ts->title[0] ? ts->title : ts->id); else snprintf(lab, sizeof lab, "%s · %s", u->pn[i].ik[k], u->pn[i].ir[k]);
+                bool on = k == u->pn[i].act, hv = hovered(u, H_PTAB, i * 8 + k);
+                if (on || hv) cv->fill(cv->ctx, px + k * tw, py, tw, th, 0, on ? u->th.raised : u->th.selection);
+                tx_fit(cv, px + k * tw + 10, py + 6 + cv->ascent, tw - 20, lab, AA_FONT_UI, on ? u->th.text : u->th.muted);
+                if (on) cv->fill(cv->ctx, px + k * tw, py + th - 2, tw, 2, 0, u->th.accent);
+                hit(u, px + k * tw, py, tw, th, H_PTAB, i * 8 + k);
+            }
+            py += th; ph -= th;
+        }
         if (foc) {
             cv->clip(cv->ctx, px, py, pw, ph);
             if (!strcmp(u->pn[i].kind, "chat")) workspace_main(u, cv, px, py, pw, ph);
@@ -2005,6 +2023,12 @@ static bool activate(aa_ui *u, const hit_t *t) {
     switch (t->kind) {
     case H_TAB: u->view = t->idx; u->detail = false; aa_ui_refresh(u); return true; /* refresh fetches the canvas too */
     case H_TILE: go_session(u, t->ref); return true;
+    case H_PTAB: if (t->idx / 8 < u->npn && t->idx % 8 < u->pn[t->idx / 8].nit) { /* a tab: that item comes to the front of its pane */
+            char a[120]; snprintf(a, sizeof a, "{\"name\":\"main\",\"op\":\"activate\",\"pane\":%d,\"index\":%d}", u->pn[t->idx / 8].id, t->idx % 8);
+            aj *r = call(u, "layout.edit", a, true);
+            if (r && !strcmp(u->pn[t->idx / 8].ik[t->idx % 8], "chat")) cpy(u->sel, sizeof u->sel, u->pn[t->idx / 8].ir[t->idx % 8]); /* also when the pane already had focus */
+            aj_free(r); u->tr_scroll = 0; aa_ui_refresh(u);
+        } return true;
     case H_PANE: if (t->idx < u->npn) { char a[96]; snprintf(a, sizeof a, "{\"name\":\"main\",\"op\":\"focus\",\"pane\":%d}", u->pn[t->idx].id); aj_free(call(u, "layout.edit", a, true)); u->tr_scroll = 0; aa_ui_refresh(u); } return true;
     case H_NEW: u->view = V_NEW; u->nproj = 0; aa_ui_refresh(u); return true;
     case H_SESSION:

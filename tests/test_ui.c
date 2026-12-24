@@ -4,6 +4,9 @@
 #include "t.h"
 #include "ui/ui.h"
 #include "aer_ai/aer_ai.h"
+#include "host/host.h"
+#include "host/server.h"
+#include "core/json.h"
 #include <math.h>
 #include <sys/stat.h>
 #include <limits.h>
@@ -607,6 +610,41 @@ int main(void) {
 #undef LW
             aa_ui_refresh(u); draw(u, 1100, 720);
         }
+        { /* tabs: a third session stacked onto the right pane shows as tabs there; clicking one brings it to the front */
+            char sc[48]; open_sess(proj, "Tabbed third", "echo", "", sc);
+            snprintf(q, sizeof q, "{\"name\":\"main\",\"op\":\"open\",\"kind\":\"chat\",\"ref\":\"%s\",\"split\":\"right\"}", sc); CHECK(aer_ai_call(cl, "layout.edit", q, 10, &o) == AER_AI_OK); aer_ai_free(o); o = NULL;
+            CHECK(aer_ai_call(cl, "layout.edit", "{\"name\":\"main\",\"op\":\"stack\",\"pane\":3,\"target\":2}", 10, &o) == AER_AI_OK); aer_ai_free(o); o = NULL;
+            aa_ui_refresh(u); draw(u, 1100, 720);
+            const rec *tr = NULL, *tt = NULL; for (int i = 0; i < nR; i++) { if (R[i].x > 600 && R[i].y < 90 && !strcmp(R[i].s, "Right pane")) tr = &R[i]; if (R[i].x > 600 && R[i].y < 90 && !strcmp(R[i].s, "Tabbed third")) tt = &R[i]; }
+            CHECK(tr && tt && tt->x > tr->x); /* both tabs drawn along the top of the right pane */
+            aa_ui_describe(u, d, sizeof d); CHECK(strstr(d, "Selected: Tabbed third") != NULL);
+            if (tr) { aa_ui_pointer(u, AA_PTR_DOWN, tr->x + 2, tr->y - 4); aa_ui_pointer(u, AA_PTR_UP, tr->x + 2, tr->y - 4); }
+            draw(u, 1100, 720); aa_ui_describe(u, d, sizeof d); CHECK(strstr(d, "Selected: Right pane") != NULL);
+            CHECK(aer_ai_call(cl, "layout.get", "{\"name\":\"main\"}", 10, &o) == AER_AI_OK); CHECK(o && strstr(o, "\"active\":0") && strstr(o, "\"focus\":2")); aer_ai_free(o); o = NULL;
+            CHECK(aer_ai_call(cl, "layout.edit", "{\"name\":\"main\",\"op\":\"activate\",\"pane\":2,\"index\":7}", 10, &o) != AER_AI_OK); aer_ai_free(o); o = NULL; /* no such tab */
+            CHECK(aer_ai_call(cl, "layout.edit", "{\"name\":\"main\",\"op\":\"tile\",\"pane\":2}", 10, &o) == AER_AI_OK); aer_ai_free(o); o = NULL;
+            aa_ui_refresh(u); draw(u, 1100, 720);
+        }
+    }
+    { /* F096 a session that moved to another machine: the notice and "Bring it back here" are drawn; here it is read-only */
+        char sm[48]; open_sess(proj, "Moved away", "echo", "", sm); CHECK(wait_state(sm, "succeeded"));
+        snprintf(cmd, sizeof cmd, "'%s' --state '%s' host stop >/dev/null 2>&1", cli, st); CHECK(system(cmd) == 0);
+        int lk = -1; for (int i = 0; i < 200 && (lk = aa_host_lock(st)) < 0; i++) usleep(50000); /* the host has let go of the state */
+        CHECK(lk >= 0);
+        if (lk >= 0) { /* what session.migrate leaves behind once the other machine has taken it */
+            const char *err = NULL; aa_host_opts ho = { .durable = false }; aa_host *hh = aa_host_open(st, &ho, &err); CHECK(hh != NULL);
+            const aa_obj *so = hh ? aa_coll_get(aa_host_coll(hh, AC_COLL_SESSIONS), sm) : NULL; CHECK(so != NULL);
+            if (so) { aj *v = aj_clone(so->v), *mt = aj_new(AJ_OBJ); aj_set_str(mt, "host", "buildbox"); aj_set(v, "moved_to", mt); CHECK(aa_host_put(hh, AC_COLL_SESSIONS, sm, v) == 0); }
+            if (hh) aa_host_close(hh);
+            close(lk);
+        }
+        char lk2[96]; snprintf(lk2, sizeof lk2, "aerai://session/%s", sm);
+        aa_ui_refresh(u); aa_ui_refresh(u); /* the app notices the dropped connection, reconnects and starts the host again */
+        aer_ai_disconnect(cl); cl = NULL; CHECK(aer_ai_connect(st, AER_AI_CONNECT_AUTOSTART, &cl) == AER_AI_OK); /* and so does this test's own client */
+        CHECK(aa_ui_open_link(u, lk2)); aa_ui_refresh(u); draw(u, 1100, 720);
+        CHECK(find("Running on buildbox") != NULL && find("Bring it back here") != NULL); /* the notice may be cut to the pane width */
+        char *o = NULL; char q[200]; snprintf(q, sizeof q, "{\"session_id\":\"%s\",\"prompt\":\"more\"}", sm);
+        CHECK(aer_ai_call(cl, "session.send", q, 10, &o) != AER_AI_OK); aer_ai_free(o); /* one writer: over there */
     }
     { /* F022 Steps: the turn's steps a page at a time; it opens on the failing step with its output */
         char sf[48]; open_sess(proj, "Steps view", "exec", ",\"fixture_args\":[\"--exec\",\"sh\",\"-c\",\"exit 3\",\"--\"]", sf);

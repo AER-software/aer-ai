@@ -21,6 +21,15 @@
 #include <netinet/tcp.h>
 #include <unistd.h>
 
+/* a write to a host that went away must be an error, never SIGPIPE killing the app (Linux has no SO_NOSIGPIPE) */
+static ssize_t sock_write(int fd, const void *p, size_t n) {
+#ifdef MSG_NOSIGNAL
+    return send(fd, p, n, MSG_NOSIGNAL);
+#else
+    return write(fd, p, n);
+#endif
+}
+
 extern char **environ;
 
 struct aer_ai_client { int fd; long long next_id; aa_buf in; char dir[PATH_MAX]; bool remote; char hostport[160], host[128], port[8], token[128]; };
@@ -182,7 +191,7 @@ static aer_ai_status http_post(const char *hostport, const char *host, const cha
     aa_buf_puts(&rq, "\r\n"); aa_buf_puts(&rq, body);
     aer_ai_status st = AER_AI_OK;
     for (size_t off = 0; off < rq.n && st == AER_AI_OK; ) {
-        ssize_t k = write(fd, rq.p + off, rq.n - off);
+        ssize_t k = sock_write(fd, rq.p + off, rq.n - off);
         if (k > 0) { off += (size_t)k; continue; }
         if (k < 0 && errno == EINTR) continue;
         if (k < 0 && errno == EAGAIN) { struct pollfd pf = { fd, POLLOUT, 0 }; int64_t rem = end - aa_mono_ms(); if (rem <= 0 || poll(&pf, 1, (int)rem) <= 0) st = AER_AI_E_TIMEOUT; continue; }
@@ -261,7 +270,7 @@ static aer_ai_status roundtrip(aer_ai_client *c, const char *cmd, const char *ar
     aa_buf_printf(&req, ",\"timeout_s\":%.3f,\"args\":%s}\n", timeout_s, args_json && *args_json ? args_json : "{}");
     const char *p = req.p; size_t left = req.n;
     while (left) {
-        ssize_t k = write(c->fd, p, left);
+        ssize_t k = sock_write(c->fd, p, left);
         if (k < 0) { if (errno == EINTR) continue; aa_buf_free(&req); return AER_AI_E_TRANSPORT; }
         p += k; left -= (size_t)k;
     }

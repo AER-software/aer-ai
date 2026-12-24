@@ -117,6 +117,10 @@ CMD(c_layout_edit) {
         uint32_t t = (uint32_t)AJ_INT(long, a, "target", -1); char tid[16]; snprintf(tid, sizeof tid, "%u", t); aj *tp = aj_get(s.panes, tid);
         if (!tp || t == pane || aer_layout_remove(&s.l, pane)) bad = "stack needs another pane as target";
         else { aj *its = aj_get(tp, "items"); for (const aj *x = aj_get(aj_get(s.panes, pid), "items")->child; x; x = x->next) aj_push(its, aj_clone(x)); aj_set_num(tp, "active", (double)(its->len - 1)); aj_del(s.panes, pid); aer_layout_focus_pane(&s.l, t); }
+    } else if (!strcmp(op, "activate")) { /* a tab of the pane's stack comes to the front; the pane gets focus */
+        aj *pp = aj_get(s.panes, pid), *its = aj_get(pp, "items"); long ix = AJ_INT(long, a, "index", -1);
+        if (!its || ix < 0 || (size_t)ix >= its->len) bad = "activate needs index: one of the pane's items";
+        else { aj_set_num(pp, "active", (double)ix); aer_layout_focus_pane(&s.l, pane); record = false; }
     } else if (!strcmp(op, "tile")) { /* every item of a stack in its own pane */
         aj *pp = aj_get(s.panes, pid); aj *its = aj_get(pp, "items");
         while (!bad && its->len > 1) {
@@ -136,7 +140,7 @@ CMD(c_layout_edit) {
     } else if (!strcmp(op, "drag_end")) {
         if (!drag) bad = "no drag in progress";
         else { aj_free(before); before = aj_clone(aj_get(drag, "before")); aj_free(drag); drag = NULL; }
-    } else bad = "op is open, close, focus, maximize, restore_all, equalize, arrange, resize, drop, stack, tile, drag_begin, drag_move, drag_end, drag_cancel or undo";
+    } else bad = "op is open, close, focus, activate, maximize, restore_all, equalize, arrange, resize, drop, stack, tile, drag_begin, drag_move, drag_end, drag_cancel or undo";
     if (!bad && !strcmp(op, "drag_cancel")) bad = NULL;
     if (!strcmp(op, "undo") || !strcmp(op, "drag_cancel")) {
         bad = NULL;
