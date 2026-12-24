@@ -2661,6 +2661,13 @@ char q2[600];
             snprintf(qq, sizeof qq, "{\"cwd\":\"%s\",\"agent\":\"fixture\",\"fixture_scenario\":\"echo\",\"title\":\"linked\",\"worktree\":false,\"linked_folders\":[\"%s\"],\"prompt\":\"go\"}", sd, ld); open_sess(qq, L1);
             if (!pump_until(L1, "succeeded")) { CHECK(false && "linked session did not succeed"); fprintf(stderr, "  state=%s result=%s\n", aj_str(obj_get_s(H, L1), "state", ""), aj_str(obj_get_s(H, L1), "last_result", "")); }
             { char want[PATH_MAX + 20]; snprintf(want, sizeof want, "(linked: %s)", lr); CHECK(transcript_has(L1, want)); }
+            { /* the folder swapped for a link elsewhere after linking: the next start is refused, nothing runs */
+                char moved[760], c3[1700]; snprintf(moved, sizeof moved, "%s.real", ld);
+                snprintf(c3, sizeof c3, "mv '%s' '%s' && ln -s '%s' '%s'", ld, moved, moved, ld); CHECK(system(c3) == 0);
+                snprintf(qq, sizeof qq, "{\"session_id\":\"%s\",\"prompt\":\"again\"}", L1); aj *rs = call(&CLI, "session.send", qq); aj_free(rs);
+                pump_until(L1, "failed"); CHECK(transcript_has(L1, "refused: ") && transcript_has(L1, "resolves somewhere else") && !transcript_has(L1, "You asked: again"));
+                snprintf(c3, sizeof c3, "rm '%s' && mv '%s' '%s'", ld, moved, ld); CHECK(system(c3) == 0);
+            }
             static const char *const badl[] = { "relative/dir", "/", "/no/such/folder/here", NULL };
             for (const char *const *b = badl; *b; b++) { snprintf(qq, sizeof qq, "{\"cwd\":\"%s\",\"agent\":\"fixture\",\"worktree\":false,\"linked_folders\":[\"%s\"]}", sd, *b); aj *rl = call(&CLI, "session.open", qq); CHECK(!ok(rl)); aj_free(rl); }
             snprintf(qq, sizeof qq, "{\"cwd\":\"%s\",\"agent\":\"fixture\",\"worktree\":false,\"linked_folders\":[\"%s\"]}", sd, aa_host_dir(H)); { aj *rl = call(&CLI, "session.open", qq); CHECK_STR(errcode(rl), "permission_denied"); aj_free(rl); } /* the state folder */

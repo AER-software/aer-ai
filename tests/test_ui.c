@@ -205,6 +205,14 @@ int main(void) {
                 aa_ui_refresh(u); draw(u, 1100, 720); CHECK(find("▸ @@") != NULL && find("+two") == NULL);
                 CHECK(click(u, "▸ @@")); draw(u, 1100, 720); CHECK(find("▸ @@") == NULL && find("+two") != NULL);
             }
+            { /* F059 syntax: a known file type is drawn by token (keyword, string, number apart), the +/- marker separate; .txt stays one run */
+                snprintf(cmd, sizeof cmd, "cd '%s' && printf 'int f(void) {\\n    return 0;\\n}\\n' > syn.c && git add syn.c && git -c user.email=t@t -c user.name=t commit -qm syn && sed -i.bak 's/return 0;/return \"ok\";/' syn.c && rm -f syn.c.bak", proj); CHECK(system(cmd) == 0);
+                aa_ui_refresh(u); draw(u, 1100, 720); CHECK(click(u, "syn.c")); draw(u, 1100, 720);
+                int kw = 0, sq = 0, mk = 0; for (int i = 0; i < nR; i++) { kw += !strcmp(R[i].s, "return"); sq += !strcmp(R[i].s, "\"ok\""); mk += !strcmp(R[i].s, "-"); } /* "+" is also the new-tab button */
+                CHECK(kw == 2 && sq == 1 && mk == 1 && find("+    return") == NULL);
+                snprintf(cmd, sizeof cmd, "cd '%s' && git checkout -q syn.c", proj); CHECK(system(cmd) == 0);
+                CHECK(click(u, "h.txt")); aa_ui_refresh(u); draw(u, 1100, 720); CHECK(find("+two") != NULL);
+            }
             /* the first "Stage hunk" drawn */
             const rec *first = NULL; for (int i = 0; i < nR && !first; i++) if (!strcmp(R[i].s, "Stage hunk")) first = &R[i];
             aa_ui_pointer(u, AA_PTR_DOWN, first->x + 3, first->y - 4); aa_ui_pointer(u, AA_PTR_UP, first->x + 3, first->y - 4); draw(u, 1100, 720);

@@ -803,9 +803,50 @@ static void steps_panel(aa_ui *u, aa_canvas *cv, double x, double y, double w, d
     }
     cv->unclip(cv->ctx);
 }
+/* F059 syntax colours for diff lines, by file extension. One line at a time.
+ * shortcut: no state across lines, so the inside of a multi-line comment or string is not recognised; a real lexer per language would fix it. */
+enum { LG_NONE, LG_C, LG_PY, LG_SH };
+static int diff_lang(const char *path) {
+    const char *d = strrchr(path, '.'); if (!d || strchr(d, '/')) return LG_NONE; d++;
+    static const char *const cl[] = { "c", "h", "cc", "cpp", "hpp", "m", "js", "jsx", "ts", "tsx", "go", "rs", "java", "kt", "swift", "cs", "zig", NULL };
+    for (int i = 0; cl[i]; i++) if (!strcmp(d, cl[i])) return LG_C;
+    if (!strcmp(d, "py") || !strcmp(d, "rb")) return LG_PY;
+    if (!strcmp(d, "sh") || !strcmp(d, "bash") || !strcmp(d, "zsh") || !strcmp(d, "yml") || !strcmp(d, "yaml") || !strcmp(d, "toml")) return LG_SH;
+    return LG_NONE;
+}
+static bool is_kw(int lg, const char *w, size_t n) {
+    static const char *const kc[] = { "if", "else", "for", "while", "do", "return", "switch", "case", "default", "break", "continue", "struct", "enum", "union", "typedef", "static", "const", "void", "int", "char", "bool", "double", "float", "long", "unsigned", "sizeof", "true", "false", "NULL", "null", "nil", "fn", "func", "let", "var", "mut", "pub", "use", "impl", "match", "import", "export", "from", "class", "function", "new", "this", "self", "async", "await", "try", "catch", "throw", "package", "interface", "type", "goto", "extern", "inline", "undefined", NULL };
+    static const char *const kp[] = { "def", "class", "return", "if", "elif", "else", "for", "while", "in", "not", "and", "or", "import", "from", "as", "with", "try", "except", "finally", "raise", "None", "True", "False", "lambda", "yield", "pass", "end", "do", "self", NULL };
+    static const char *const ks[] = { "if", "then", "else", "elif", "fi", "for", "in", "do", "done", "case", "esac", "function", "return", "export", "local", "true", "false", NULL };
+    const char *const *k = lg == LG_C ? kc : lg == LG_PY ? kp : ks;
+    for (; *k; k++) if (strlen(*k) == n && !strncmp(*k, w, n)) return true;
+    return false;
+}
+static aa_rgba mix(aa_rgba a, aa_rgba b, double t) { return (aa_rgba){ a.r + (b.r - a.r) * t, a.g + (b.g - a.g) * t, a.b + (b.b - a.b) * t, a.a + (b.a - a.a) * t }; }
+/* draws one diff line: + and - rows get a tinted background and a coloured marker; the code is coloured by token */
+static void hl_line(aa_ui *u, aa_canvas *cv, double x, double y, double maxw, const char *s, int lg) {
+    char m = s[0]; bool add = m == '+', del = m == '-';
+    if (add || del) { aa_rgba t = add ? u->th.green : u->th.red; t.a = 0.14; cv->fill(cv->ctx, x - 4, y, maxw + 4, cv->line, 0, t); }
+    double bx = y + cv->ascent, px = x, lim = x + maxw;
+    char mk[2] = { m ? m : ' ', 0 }; px += tx(cv, px, bx, mk, AA_FONT_MONO, add ? u->th.green : del ? u->th.red : u->th.muted);
+    aa_rgba base = add || del ? u->th.text : u->th.muted, kw = u->th.accent, str = mix(u->th.text, u->th.green, 0.55), num = mix(u->th.text, u->th.accent, 0.5), com = u->th.muted;
+    const char *p = m ? s + 1 : s;
+    while (*p && px < lim) {
+        const char *q = p; aa_rgba c = base;
+        if ((lg == LG_C && p[0] == '/' && (p[1] == '/' || p[1] == '*')) || (lg != LG_C && p[0] == '#')) { q = p + strlen(p); c = com; }
+        else if (*p == '"' || *p == '\'' || *p == '`') { char e = *p; q = p + 1; while (*q && *q != e) q += (*q == '\\' && q[1]) ? 2 : 1; if (*q) q++; c = str; }
+        else if (isdigit((unsigned char)*p)) { while (isalnum((unsigned char)*q) || *q == '.' || *q == '_') q++; c = num; }
+        else if (isalpha((unsigned char)*p) || *p == '_') { while (isalnum((unsigned char)*q) || *q == '_') q++; if (is_kw(lg, p, (size_t)(q - p))) c = kw; }
+        else { while (*q && !isalnum((unsigned char)*q) && *q != '_' && *q != '"' && *q != '\'' && *q != '`' && *q != '#' && !(q[0] == '/' && (q[1] == '/' || q[1] == '*'))) q++; if (q == p) q++; }
+        size_t n = (size_t)(q - p); double wd = cv->measure(cv->ctx, p, n, AA_FONT_MONO);
+        if (px + wd > lim) { char t2[400]; snprintf(t2, sizeof t2, "%.*s", (int)(n < 399 ? n : 399), p); tx_fit(cv, px, bx, lim - px, t2, AA_FONT_MONO, c); break; }
+        px += cv->text(cv->ctx, px, bx, p, n, AA_FONT_MONO, c);
+        p = q;
+    }
+}
 /* F059 split rows: old on the left, new on the right; a run of deletions is paired row by row with the
  * additions that follow it, context lines appear on both sides, @@ headers span the width */
-static double split_hunk(aa_ui *u, aa_canvas *cv, double x, double yy, double w, double bottom, const char *t) {
+static double split_hunk(aa_ui *u, aa_canvas *cv, double x, double yy, double w, double bottom, const char *t, int lg) {
     enum { MAXL = 400 }; const char *ls[MAXL]; size_t ln[MAXL]; int n = 0;
     for (const char *l = t; *l && n < MAXL;) { const char *e = strchr(l, '\n'); ls[n] = l; ln[n] = e ? (size_t)(e - l) : strlen(l); n++; l += ln[n - 1] + (e ? 1 : 0); }
     double half = (w - 12) / 2, rx = x + half + 12;
@@ -817,14 +858,16 @@ static double split_hunk(aa_ui *u, aa_canvas *cv, double x, double yy, double w,
             int a0 = i; while (i < n && ls[i][0] == '+') i++;
             int nd = a0 - d0, na = i - a0, rows = nd > na ? nd : na;
             for (int r = 0; r < rows && yy < bottom; r++, yy += cv->line) {
-                if (r < nd) { snprintf(a, sizeof a, "%.*s", (int)(ln[d0 + r] < 399 ? ln[d0 + r] : 399), ls[d0 + r]); tx_fit(cv, x, yy + cv->ascent, half, a, AA_FONT_MONO, u->th.red); }
-                if (r < na) { snprintf(b, sizeof b, "%.*s", (int)(ln[a0 + r] < 399 ? ln[a0 + r] : 399), ls[a0 + r]); tx_fit(cv, rx, yy + cv->ascent, half, b, AA_FONT_MONO, u->th.green); }
+                if (r < nd) { snprintf(a, sizeof a, "%.*s", (int)(ln[d0 + r] < 399 ? ln[d0 + r] : 399), ls[d0 + r]); if (lg) hl_line(u, cv, x, yy, half, a, lg); else tx_fit(cv, x, yy + cv->ascent, half, a, AA_FONT_MONO, u->th.red); }
+                if (r < na) { snprintf(b, sizeof b, "%.*s", (int)(ln[a0 + r] < 399 ? ln[a0 + r] : 399), ls[a0 + r]); if (lg) hl_line(u, cv, rx, yy, half, b, lg); else tx_fit(cv, rx, yy + cv->ascent, half, b, AA_FONT_MONO, u->th.green); }
                 cv->seg(cv->ctx, x + half + 6, yy, x + half + 6, yy + cv->line, 1, u->th.border);
             }
             continue;
         }
         snprintf(a, sizeof a, "%.*s", (int)(ln[i] < 399 ? ln[i] : 399), ls[i]);
         if (c == '@') tx_fit(cv, x, yy + cv->ascent, w, a, AA_FONT_MONO, u->th.accent);
+        else if (lg) { hl_line(u, cv, x, yy, half, a, lg); hl_line(u, cv, rx, yy, half, a, lg);
+               cv->seg(cv->ctx, x + half + 6, yy, x + half + 6, yy + cv->line, 1, u->th.border); }
         else { tx_fit(cv, x, yy + cv->ascent, half, a, AA_FONT_MONO, u->th.muted); tx_fit(cv, rx, yy + cv->ascent, half, a, AA_FONT_MONO, u->th.muted);
                cv->seg(cv->ctx, x + half + 6, yy, x + half + 6, yy + cv->line, 1, u->th.border); }
         yy += cv->line; i++;
@@ -917,12 +960,14 @@ static void changes_panel(aa_ui *u, aa_canvas *cv, double x, double y, double w,
                 if (col) { double rb = u->touch ? 44 : 28, need = (u->hk_staged ? rb : 2 * rb + 6) + 12 - cv->line; yy += need > 8 ? need : 8; continue; } /* room for the hunk's buttons */
             }
             const char *body = strchr(u->hk[k].text, '\n'); body = body ? body + 1 : "";
-            if (u->dsplit && w >= 640) { yy = split_hunk(u, cv, x + 20, yy, w - 40 - hw, y + h, body) + 8; continue; }
+            if (u->dsplit && w >= 640) { yy = split_hunk(u, cv, x + 20, yy, w - 40 - hw, y + h, body, diff_lang(u->hk_path)) + 8; continue; }
             for (const char *l = body; *l && yy < y + h;) {
                 const char *e = strchr(l, '\n'); size_t n = e ? (size_t)(e - l) : strlen(l);
                 char line[400]; snprintf(line, sizeof line, "%.*s", (int)(n < 399 ? n : 399), l);
                 aa_rgba c = line[0] == '+' ? u->th.green : line[0] == '-' ? u->th.red : line[0] == '@' ? u->th.accent : u->th.muted;
-                tx_fit(cv, x + 20, yy + cv->ascent, w - 40 - hw, line, AA_FONT_MONO, c);
+                int lg = diff_lang(u->hk_path);
+                if (lg && line[0] != '@' && line[0] != '\\') hl_line(u, cv, x + 20, yy, w - 40 - hw, line, lg);
+                else tx_fit(cv, x + 20, yy + cv->ascent, w - 40 - hw, line, AA_FONT_MONO, c);
                 yy += cv->line; l += n + (e ? 1 : 0);
             }
             yy += 8;

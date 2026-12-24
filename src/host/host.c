@@ -757,6 +757,7 @@ static int spawn_run(aa_host *h, const char *sid, int job) {
 }
 
 void cmd_agent_config_hash(const char *dir, char out[65]); /* api/cmd_instr.c */
+const char *cmd_linked_check(aa_host *h, const char *path, char rp[PATH_MAX]); /* api/cmd_session.c */
 int cmd_provider_env(aa_host *h, const char *agent, const char *id, aa_strv *env, char *ep, size_t epn, aa_buf *err); /* api/providers.c */
 extern const char *const cmd_provider_vars[];
 int cmd_account_env(aa_host *h, const char *agent, const char *name, aa_strv *env, aa_buf *err); /* api/accounts.c */
@@ -792,8 +793,13 @@ static int spawn_agent(aa_host *h, const char *sid, int job, aj *s, const aa_pro
     const char *extra[32]; size_t ne = 0;
     for (const aj *x = aj_get(s, "fixture_args") ? aj_get(s, "fixture_args")->child : NULL; x && ne < 31; x = x->next) extra[ne++] = x->s;
     extra[ne] = NULL; stt.fixture_extra = extra;
-    const char *dirs[9]; size_t nd = 0;
-    for (const aj *x = aj_get(s, "linked_folders") ? aj_get(s, "linked_folders")->child : NULL; x && nd < 8; x = x->next) if (x->t == AJ_STR) dirs[nd++] = x->s;
+    const char *dirs[9]; size_t nd = 0; static char lwhy[PATH_MAX + 120]; const char *lbad = NULL;
+    for (const aj *x = aj_get(s, "linked_folders") ? aj_get(s, "linked_folders")->child : NULL; x && nd < 8 && !lbad; x = x->next) {
+        char rp[PATH_MAX]; const char *b = x->t == AJ_STR ? cmd_linked_check(h, x->s, rp) : "a linked folder is not a path";
+        if (!b && strcmp(rp, x->s)) b = "it now resolves somewhere else (a link was put in its place)"; /* re-checked before every start */
+        if (b) { snprintf(lwhy, sizeof lwhy, "linked folder %s refused: %s", x->t == AJ_STR ? x->s : "?", b); lbad = lwhy; }
+        else dirs[nd++] = x->s;
+    }
     dirs[nd] = NULL; if (nd) stt.add_dirs = dirs;
     char mcp[PATH_MAX];
     if (p->proto == AP_CLAUDE_STREAM && h->self_exe[0]) {
@@ -832,7 +838,7 @@ static int spawn_agent(aa_host *h, const char *sid, int job, aj *s, const aa_pro
     aa_strv argv = {0}; const char *why;
     bool term = !strcmp(aj_str(s, "surface", "chat"), "terminal") && p->proto != AP_PTY;
     if (term) stt.resume_id = aj_str(s, "native_id", NULL);
-    if ((term ? aa_build_terminal_argv : aa_build_argv)(p, pr.path, &stt, &argv, &why)) { aa_strv_free(&penv);
+    if ((lbad && (why = lbad)) || (term ? aa_build_terminal_argv : aa_build_argv)(p, pr.path, &stt, &argv, &why)) { aa_strv_free(&penv);
         aj *ev = aj_new(AJ_OBJ); aj_set_str(ev, "k", "refused"); aj_set_str(ev, "t", why);
         aa_host_event(h, sid, ev);
         aa_host_transition(h, sid, AA_EV_SPAWN_FAILED);

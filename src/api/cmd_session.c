@@ -103,6 +103,18 @@ static int depth_of(aa_host *h, const char *sid) {
     return d;
 }
 
+/* F050 linked folder check, at link time and again before every start: an existing absolute folder whose
+ * real path is not the whole disk, nor the state folder or inside or above it. rp gets the real path. */
+const char *cmd_linked_check(aa_host *h, const char *path, char rp[PATH_MAX]) {
+    static char m[PATH_MAX + 80]; struct stat lst;
+    char sd[PATH_MAX]; if (!realpath(aa_host_dir(h), sd)) snprintf(sd, sizeof sd, "%s", aa_host_dir(h));
+    size_t L = strlen(sd);
+    if (path[0] != '/' || !realpath(path, rp) || stat(rp, &lst) || !S_ISDIR(lst.st_mode)) return "linked folders are existing absolute folder paths";
+    if (strchr(rp, '\n')) return "folder names with line breaks cannot be linked";
+    size_t R = strlen(rp);
+    if (!strcmp(rp, "/") || (!strncmp(rp, sd, L) && (rp[L] == 0 || rp[L] == '/')) || (!strncmp(sd, rp, R) && sd[R] == '/')) { snprintf(m, sizeof m, "%s cannot be linked (the whole disk or the aer ai state folder)", rp); return m; }
+    return NULL;
+}
 /* F050 naming template -> branch. Placeholders expand to safe characters only, so checking the template's
  * literal text is enough to keep the result a valid, option-proof ref name. */
 static const char *const TPL[] = { "{slug}", "{id}", "{agent}", "{date}" };
@@ -219,12 +231,9 @@ int cmd_open_session(aa_host *h, const aa_caller *c, const aj *a, char sid[48], 
         if (terminal) FAIL(E_INVALID, "a terminal has no agent to give folders to");
         if (lf->len > 8) FAIL(E_INVALID, "at most 8 linked folders");
         linked = aj_new(AJ_ARR);
-        char sd[PATH_MAX]; if (!realpath(aa_host_dir(h), sd)) snprintf(sd, sizeof sd, "%s", aa_host_dir(h));
         for (const aj *x = lf->child; x; x = x->next) {
-            char rp[PATH_MAX]; struct stat lst; size_t L = strlen(sd);
-            if (x->t != AJ_STR || x->s[0] != '/' || !realpath(x->s, rp) || stat(rp, &lst) || !S_ISDIR(lst.st_mode)) { aj_free(linked); FAIL(E_INVALID, "linked folders are existing absolute folder paths"); }
-            if (!strcmp(rp, "/") || (!strncmp(rp, sd, L) && (rp[L] == 0 || rp[L] == '/')) || (!strncmp(sd, rp, strlen(rp)) && sd[strlen(rp)] == '/')) { aj_free(linked); FAIL(E_DENIED, "%s cannot be linked (the whole disk or the aer ai state folder)", rp); }
-            if (strchr(rp, '\n')) { aj_free(linked); FAIL(E_INVALID, "folder names with line breaks cannot be linked"); }
+            char rp[PATH_MAX]; const char *bad = x->t == AJ_STR ? cmd_linked_check(h, x->s, rp) : "linked folders are existing absolute folder paths";
+            if (bad) { char m[300]; snprintf(m, sizeof m, "%s", bad); aj_free(linked); FAIL(strstr(m, "cannot be linked") ? E_DENIED : E_INVALID, "%s", m); }
             aj_push(linked, aj_new_str(rp));
         }
     }
