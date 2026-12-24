@@ -38,7 +38,7 @@ typedef struct {
 typedef struct { char key[48], value[96], source[16], choices[160], desc[200]; bool locked, user_ok, boolean; } set_t; /* one setting as the settings view shows it */
 
 enum { V_WORK, V_INBOX, V_NEW, V_PAIR, V_CANVAS, V_SETTINGS, V_AUTO, V_DISC };
-enum { H_WM = 100, H_TAB = 1, H_SESSION, H_ALLOW, H_DENY, H_CHOICE, H_NEW, H_SEND, H_PROJECT, H_AGENT, H_MODE, H_BACK, H_STOP, H_INPUT, H_CHANGES, H_FSTAGE, H_FUNSTAGE, H_REVIEW, H_COMMIT, H_PALBG, H_PALBOX, H_PALROW, H_TILE, H_PANE, H_BULK, H_FOPEN, H_HSTAGE, H_MODEL, H_EFFORT, H_MENTION, H_STEPS, H_STPAGE, H_STFAIL, H_STEP, H_HUNSTAGE, H_HDISCARD, H_GROUP, H_SETCHOICE, H_SETRESET, H_SETEDIT, H_HTOGGLE, H_GHEAD, H_RESOLVE, H_GCONT, H_OPENEXT, H_TERM, H_ROOT, H_PALDATE, H_SCHRUN, H_SCHPAUSE, H_ROUTEON, H_DISCON, H_DISCIMP, H_SURFACE, H_DSPLIT };
+enum { H_WM = 100, H_TAB = 1, H_SESSION, H_ALLOW, H_DENY, H_CHOICE, H_NEW, H_SEND, H_PROJECT, H_AGENT, H_MODE, H_BACK, H_STOP, H_INPUT, H_CHANGES, H_FSTAGE, H_FUNSTAGE, H_REVIEW, H_COMMIT, H_PALBG, H_PALBOX, H_PALROW, H_TILE, H_PANE, H_BULK, H_FOPEN, H_HSTAGE, H_MODEL, H_EFFORT, H_MENTION, H_STEPS, H_STPAGE, H_STFAIL, H_STEP, H_HUNSTAGE, H_HDISCARD, H_GROUP, H_SETCHOICE, H_SETRESET, H_SETEDIT, H_HTOGGLE, H_GHEAD, H_RESOLVE, H_GCONT, H_OPENEXT, H_TERM, H_ROOT, H_PALDATE, H_SCHRUN, H_SCHPAUSE, H_ROUTEON, H_DISCON, H_DISCIMP, H_SURFACE, H_DSPLIT, H_HCOLLAPSE };
 typedef struct { double x, y, w, h; int kind, idx; char ref[96]; int rev; } hit_t;
 typedef struct { char agent[8], id[96], title[120], cwd[200], imported[48]; int64_t updated; bool busy; } disc_t; /* ref/rev: the object drawn */
 
@@ -94,7 +94,7 @@ struct aa_ui {
     int ngcol; bool gcol_loaded; char gcol[16][512]; /* collapsed groups by key ("p:" prefix for a pinned run) */
     int grouped; int ngr; /* 0 in order, 1 by folder, 2 by host, 3 by parent */ struct { char key[512]; bool pinned; int count; } gr[32]; /* F004 the list by folder: runs in list order */
     bool hk_staged; char hk_confirm[80], hk_confirm_sid[48], hk_confirm_path[256]; int64_t hk_confirm_at; /* the discard armed by a first click: that hunk, session and file */ /* staged hunks shown; a discard waiting for its second click */
-    char hk_path[256]; int nhk; bool hk_more; struct { char id[80]; char *text; } hk[32];
+    char hk_path[256]; int nhk; bool hk_more; struct { char id[80]; char *text; } hk[32]; char hk_col[32][80]; int nhkcol; /* collapsed hunks, by id (kept across refreshes) */
     /* F018 model and reasoning-effort pickers in New: per-agent capabilities, the agent's enabled models */
     int agcap[24]; char models[16][96]; int nmod, model_sel, effort_sel, models_for;
     /* F024 @mention suggestions: names matching the word before the caret */
@@ -831,6 +831,7 @@ static double split_hunk(aa_ui *u, aa_canvas *cv, double x, double yy, double w,
     }
     return yy;
 }
+static bool hunk_collapsed(const aa_ui *u, const char *id) { for (int i = 0; i < u->nhkcol; i++) if (!strcmp(u->hk_col[i], id)) return true; return false; }
 static void changes_panel(aa_ui *u, aa_canvas *cv, double x, double y, double w, double h) {
     cv->clip(cv->ctx, x, y, w, h);
     double yy = y, rh = u->touch ? 44 : 28;
@@ -906,8 +907,18 @@ static void changes_panel(aa_ui *u, aa_canvas *cv, double x, double y, double w,
                 bool armed = hunk_armed(u, k); /* destructive: a second click on the same hunk confirms */
                 button_ref(u, cv, x + w - hw, yy + (u->touch ? 44 : 28) + 6, armed ? "Confirm discard" : "Discard", armed, H_HDISCARD, k, u->hk[k].id, 0);
             }
-            if (u->dsplit && w >= 640) { yy = split_hunk(u, cv, x + 20, yy, w - 40 - hw, y + h, u->hk[k].text) + 8; continue; }
-            for (const char *l = u->hk[k].text; *l && yy < y + h;) {
+            { /* F059 collapse: the @@ header toggles; a collapsed hunk shows only its header */
+                bool col = hunk_collapsed(u, u->hk[k].id);
+                size_t hn = strcspn(u->hk[k].text, "\n"); char hd2[420];
+                snprintf(hd2, sizeof hd2, "%s %.*s", col ? "▸" : "▾", (int)(hn < 399 ? hn : 399), u->hk[k].text);
+                tx_fit(cv, x + 20, yy + cv->ascent, w - 40 - hw, hd2, AA_FONT_MONO, u->th.accent);
+                hit_ref(u, x + 20, yy, w - 40 - hw, cv->line, H_HCOLLAPSE, k, u->hk[k].id, 0);
+                yy += cv->line;
+                if (col) { yy += u->hk_staged ? 8 : (u->touch ? 44 : 28) + 14; continue; } /* room for the hunk's buttons */
+            }
+            const char *body = strchr(u->hk[k].text, '\n'); body = body ? body + 1 : "";
+            if (u->dsplit && w >= 640) { yy = split_hunk(u, cv, x + 20, yy, w - 40 - hw, y + h, body) + 8; continue; }
+            for (const char *l = body; *l && yy < y + h;) {
                 const char *e = strchr(l, '\n'); size_t n = e ? (size_t)(e - l) : strlen(l);
                 char line[400]; snprintf(line, sizeof line, "%.*s", (int)(n < 399 ? n : 399), l);
                 aa_rgba c = line[0] == '+' ? u->th.green : line[0] == '-' ? u->th.red : line[0] == '@' ? u->th.accent : u->th.muted;
@@ -1898,6 +1909,12 @@ static bool activate(aa_ui *u, const hit_t *t) {
         u->hk_confirm[0] = 0; hunks_load(u);
     } return true;
     case H_DSPLIT: u->dsplit = !u->dsplit; return true;
+    case H_HCOLLAPSE: {
+        if (t->idx < 0 || t->idx >= u->nhk || strcmp(t->ref, u->hk[t->idx].id)) return true; /* the list changed under the click */
+        for (int i = 0; i < u->nhkcol; i++) if (!strcmp(u->hk_col[i], t->ref)) { memmove(u->hk_col[i], u->hk_col[i + 1], (size_t)(u->nhkcol - i - 1) * sizeof u->hk_col[0]); u->nhkcol--; return true; }
+        if (u->nhkcol == 32) { memmove(u->hk_col[0], u->hk_col[1], 31 * sizeof u->hk_col[0]); u->nhkcol--; }
+        snprintf(u->hk_col[u->nhkcol++], sizeof u->hk_col[0], "%s", t->ref); return true;
+    }
     case H_HTOGGLE: u->hk_staged = !u->hk_staged; u->hk_confirm[0] = 0; hunks_load(u); return true;
     case H_HUNSTAGE: case H_HDISCARD: if (t->idx < u->nhk && !strcmp(t->ref, u->hk[t->idx].id)) { /* the hunk drawn under the pointer, not whatever is at that position now */
         if (t->kind == H_HDISCARD && !hunk_armed(u, t->idx)) { cpy(u->hk_confirm, sizeof u->hk_confirm, u->hk[t->idx].id); cpy(u->hk_confirm_sid, sizeof u->hk_confirm_sid, u->sel); cpy(u->hk_confirm_path, sizeof u->hk_confirm_path, u->hk_path); u->hk_confirm_at = now_ms(); return true; }

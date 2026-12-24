@@ -197,6 +197,14 @@ int main(void) {
                 add = find("+two"); CHECK(del && add && add->y > del->y && find("Side by side") != NULL);
                 draw(u, 560, 720); CHECK(find("Side by side") == NULL); draw(u, 1100, 720); /* narrow panes keep the unified diff */
             }
+            { /* F059 collapse: clicking a hunk's header hides its lines, again shows them; kept across a refresh */
+                CHECK(find("▾ @@") != NULL);
+                const rec *first_h = NULL; for (int i = 0; i < nR && !first_h; i++) if (!strncmp(R[i].s, "▾ @@", strlen("▾ @@"))) first_h = &R[i];
+                aa_ui_pointer(u, AA_PTR_DOWN, first_h->x + 3, first_h->y - 4); aa_ui_pointer(u, AA_PTR_UP, first_h->x + 3, first_h->y - 4); draw(u, 1100, 720);
+                CHECK(find("▸ @@") != NULL && find("+two") == NULL && find("+twenty-eight") != NULL);
+                aa_ui_refresh(u); draw(u, 1100, 720); CHECK(find("▸ @@") != NULL && find("+two") == NULL);
+                CHECK(click(u, "▸ @@")); draw(u, 1100, 720); CHECK(find("▸ @@") == NULL && find("+two") != NULL);
+            }
             /* the first "Stage hunk" drawn */
             const rec *first = NULL; for (int i = 0; i < nR && !first; i++) if (!strcmp(R[i].s, "Stage hunk")) first = &R[i];
             aa_ui_pointer(u, AA_PTR_DOWN, first->x + 3, first->y - 4); aa_ui_pointer(u, AA_PTR_UP, first->x + 3, first->y - 4); draw(u, 1100, 720);
