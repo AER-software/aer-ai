@@ -114,7 +114,7 @@ static const aa_cmd T[] = {
     { "settings.get", NULL, NULL, "Effective settings with their source (default, account, organization, user, repository, local); query searches keys and descriptions", "key:s,query:s,project_id:s,cwd:s", false, c_settings_get },
     { "settings.set", NULL, NULL, "Set a value in one layer (people only; organization at the host, optionally locked). Comments in the file are kept", "key:s*,value:s*,layer:s,project_id:s,cwd:s,locked:b", true, c_settings_set },
     { "settings.revert", NULL, NULL, "Remove a layer's value so the inherited one applies again", "key:s*,layer:s,project_id:s,cwd:s", true, c_settings_revert },
-    { "project.import", NULL, NULL, "Read setup/run/archive scripts from .paradev/config.json, .superset/config.json, conductor.json or orca.yaml (source files are never changed); dry_run defaults to true", "project_id:s*,source:s,dry_run:b", false, c_project_import },
+    { "project.import", NULL, NULL, "Read setup/run/archive scripts from .paradev/config.json or .toml, .superset/config.json or .toml, conductor.json or orca.yaml (source files are never changed); dry_run defaults to true", "project_id:s*,source:s,dry_run:b", false, c_project_import },
     { "project.trust", NULL, NULL, "Trust the reviewed scripts of a project (person at the host; config_hash must match)", "project_id:s*,config_hash:s*,revoke:b", true, c_project_trust },
     { "project.script", NULL, NULL, "Run a trusted project script as a job: start/retry/rollback/status/log/cancel/list", "action:s,script:s,project_id:s,session_id:s,job_id:s", true, c_project_script },
     { "project.open", NULL, NULL, "Open a folder (Git or plain)", "path:s*,name:s", true, c_project_open },

@@ -223,3 +223,7 @@ MCP clients; event sources (HMAC-signed webhooks); scheduled and routed runs.
 - A bot's schedule is an ordinary schedule with a `bot` link: it is created by the same person-at-this-computer check as the bot, gets the same mode cap (`stamp_cap`) and tool denials, and runs as the "scheduler" caller in the bot's organization.
 - Importing a bot never starts automation by itself: the imported schedule is created paused.
 - A schedule whose timing does not parse is refused before the bot is changed, so a bot never points at a half-made schedule.
+- Every schedule, bot schedule and route run is started with an explicit mode: the one asked for, else the live `session.mode` default, cut down to the cap. Before, a run with no mode fell back to the default after the cap check, so a wide default could exceed a narrow cap (found by review; test_host sets the default to full and checks a plan-capped bot schedule starts in plan, and fails without the fix).
+
+## Project config files (F052)
+- `.paradev/config.toml` is read by a bounded TOML subset reader with the same limits as the YAML one (256 KiB, regular file inside the project, no symlink escape). What it does not understand exactly is refused whole, with the line, so a script is never imported from a half-understood file. Imported scripts stay untrusted until a person trusts their hash.

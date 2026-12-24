@@ -1,11 +1,12 @@
 /* F052/F053: project setup imported from predecessors' files, trusted by a person, run as jobs.
- * Sources (read only, never rewritten): .paradev/config.json, .superset/config.json (legacy
+ * Sources (read only, never rewritten): .paradev/config.json or .toml, .superset/config.json or .toml (legacy
  * Superset: setup/teardown/run/cwd, or <key>.sh beside it), conductor.json (scripts.setup/run/
  * archive), orca.yaml (scripts.setup/archive, defaultTabs commands). The imported config is stored
  * untrusted; project.trust with its hash is person-only; project.script runs one script as a job in
  * its own process group with its own environment, a log file, retry and cancel. */
 #include "cmd_int.h"
 #include "core/yaml_min.h"
+#include "core/toml_min.h"
 #include "agents/agents.h"
 #include "platform/digest.h"
 #include "platform/proc.h"
@@ -62,10 +63,10 @@ static int import_one(const char *root, const char *file, aj *cfg, aj *un, aj *m
     size_t n; char *t = slurp(root, file, &n);
     if (!t) { aa_buf_printf(err, "%s: unreadable, not a regular file, or over 256 KiB", file); return -1; }
     char perr[200] = "";
-    bool yaml = strstr(file, ".yaml") != NULL;
-    aj *v = yaml ? aa_yaml_parse(t, n, perr, sizeof perr) : aj_parse(t, n, NULL);
+    bool yaml = strstr(file, ".yaml") != NULL, toml = strstr(file, ".toml") != NULL;
+    aj *v = yaml ? aa_yaml_parse(t, n, perr, sizeof perr) : toml ? aa_toml_parse(t, n, perr, sizeof perr) : aj_parse(t, n, NULL);
     free(t);
-    if (!v || v->t != AJ_OBJ) { aa_buf_printf(err, "%s: %s", file, *perr ? perr : "not a JSON object"); aj_free(v); return -1; }
+    if (!v || v->t != AJ_OBJ) { aa_buf_printf(err, "%s: %s", file, *perr ? perr : toml ? "not a TOML table" : "not a JSON object"); aj_free(v); return -1; }
     if (!strcmp(file, "conductor.json")) {
         const aj *s = aj_get(v, "scripts");
         put_script(cfg, "setup", aj_get(s, "setup"), "scripts.setup", map);
@@ -90,7 +91,7 @@ static int import_one(const char *root, const char *file, aj *cfg, aj *un, aj *m
         else aj_free(terms);
         static const char *const ks[] = { "setup", "archive", NULL }, *const kt[] = { "scripts", "setupAgentStartupPolicy", "defaultTabs", NULL };
         unsupported(un, "scripts.", s, ks); unsupported(un, "", v, kt);
-    } else { /* .paradev/config.json or legacy .superset/config.json */
+    } else { /* .paradev/config.json|toml or legacy .superset/config.json|toml: the same keys */
         char dir[64]; snprintf(dir, sizeof dir, "%.*s", (int)(strchr(file, '/') - file), file);
         static const char *const keys[] = { "setup", "run", "teardown", NULL };
         for (int i = 0; keys[i]; i++) {
@@ -110,7 +111,7 @@ static int import_one(const char *root, const char *file, aj *cfg, aj *un, aj *m
     return 0;
 }
 
-static const char *const SOURCES[] = { ".paradev/config.json", ".superset/config.json", "conductor.json", "orca.yaml", NULL };
+static const char *const SOURCES[] = { ".paradev/config.json", ".paradev/config.toml", ".superset/config.json", ".superset/config.toml", "conductor.json", "orca.yaml", NULL };
 static void cfg_hash(const aj *cfg, char out[65]) {
     aa_buf b = {0}; aa_jw w; jw_init(&w, &b); jw_value(&w, cfg);
     aa_sha256_hex(b.p ? b.p : "", b.n, out); aa_buf_free(&b);
@@ -135,9 +136,8 @@ CMD(c_project_import) {
         if (ex) { jw_obj(w); jw_kstr(w, "file", SOURCES[i]); jw_end_obj(w); }
         if (ex && !pick && (!want || !strcmp(want, SOURCES[i]))) pick = SOURCES[i];
     }
-    if (exists(root, ".paradev/config.toml") || exists(root, ".superset/config.toml")) { jw_obj(w); jw_kstr(w, "file", "config.toml"); jw_kstr(w, "note", "TOML is not imported; convert setup/run/archive by hand or keep the JSON file"); jw_end_obj(w); }
     jw_end_arr(w);
-    if (!pick) FAIL(E_NOT_FOUND, want ? "%s not found in the project" : "no supported setup file found (.paradev/config.json, .superset/config.json, conductor.json, orca.yaml)", want);
+    if (!pick) FAIL(E_NOT_FOUND, want ? "%s not found in the project" : "no supported setup file found (.paradev/config.json or .toml, .superset/config.json or .toml, conductor.json, orca.yaml)", want);
     aj *cfg = aj_new(AJ_OBJ), *un = aj_new(AJ_ARR), *map = aj_new(AJ_ARR);
     if (import_one(root, pick, cfg, un, map, err)) { aj_free(cfg); aj_free(un); aj_free(map); return E_INVALID; }
     aj_set_str(cfg, "source", pick);

@@ -2,6 +2,7 @@
 #include "t.h"
 #include "core/json.h"
 #include "core/yaml_min.h"
+#include "core/toml_min.h"
 #include "agents/agents.h"
 #include "core/fsm.h"
 #include "store/journal.h"
@@ -339,6 +340,38 @@ static void t_claude_argv(void) { /* F029: project hooks/MCP off unless trusted;
         CHECK(gm && aa_build_argv(gm, "/usr/bin/gemini", &st, &v, &why) != 0 && why && strstr(why, "linked folders")); aa_strv_free(&v);
     }
 }
+static aj *tp(const char *s, char *err) { return aa_toml_parse(s, strlen(s), err, 200); }
+static void t_toml(void) {
+    char err[200];
+    aj *v = tp("# paradev\nsetup = [\"pnpm install\", 'echo \"ok\"',]  # trailing comma\nrun = \"pnpm dev\"\n"
+               "teardown = '''\nrm -rf tmp\necho bye'''\ncwd = \"apps/web\"\nport = 3_000\nratio = 0.5\non = true\n"
+               "[env]\n\"QUOTED.key\" = \"a\\tb\\u00e9\"\nnested.deep = \"\"\"\nline one \\\n   continued\"\"\"\n[env.more]\nx = -12\n", err);
+    CHECK(v != NULL);
+    if (!v) { fprintf(stderr, "  toml: %s\n", err); return; }
+    aj *su = aj_get(v, "setup"); CHECK(su && su->t == AJ_ARR && su->len == 2 && !strcmp(aj_at(su, 1)->s, "echo \"ok\""));
+    CHECK_STR(aj_str(v, "run", ""), "pnpm dev");
+    CHECK_STR(aj_str(v, "teardown", ""), "rm -rf tmp\necho bye");
+    CHECK_STR(aj_str(v, "cwd", ""), "apps/web");
+    CHECK(aj_num(v, "port", 0) == 3000 && aj_num(v, "ratio", 0) == 0.5 && aj_bool(v, "on", false));
+    aj *env = aj_get(v, "env");
+    CHECK_STR(aj_str(env, "QUOTED.key", ""), "a\tb\xc3\xa9");
+    CHECK_STR(aj_str(aj_get(env, "nested"), "deep", ""), "line one continued");
+    CHECK(aj_num(aj_get(env, "more"), "x", 0) == -12);
+    aj_free(v);
+    CHECK(tp("a = 1\na = 2\n", err) == NULL && strstr(err, "duplicate"));
+    CHECK(tp("[t]\n[t]\n", err) == NULL && strstr(err, "twice"));
+    CHECK(tp("a = {b = 1}\n", err) == NULL && strstr(err, "inline"));
+    CHECK(tp("[[a]]\n", err) == NULL && strstr(err, "arrays of tables"));
+    CHECK(tp("d = 1979-05-27\n", err) == NULL && strstr(err, "dates"));
+    CHECK(tp("a = \"x\" b\n", err) == NULL && strstr(err, "after the value"));
+    CHECK(tp("a = \"no end\n", err) == NULL && strstr(err, "line 1"));
+    CHECK(tp("a = \"\\u0000\"\n", err) == NULL && strstr(err, "NUL"));
+    CHECK(tp("a = 01\n", err) == NULL && strstr(err, "leading zeros"));
+    CHECK(tp("a = 1\na.b = 2\n", err) == NULL && strstr(err, "already a value"));
+    CHECK(tp("x = [1, [2, 3]\n", err) == NULL && strstr(err, "array"));
+    CHECK(tp("a = \"ctl\x01\"\n", err) == NULL && strstr(err, "control"));
+    v = tp("", err); CHECK(v && v->t == AJ_OBJ && v->len == 0); aj_free(v);
+}
 static aj *yp(const char *s, char *err) { return aa_yaml_parse(s, strlen(s), err, 200); }
 static void t_yaml(void) {
     char err[200];
@@ -396,6 +429,6 @@ static void t_proc_reuse(void) {
     aa_proc_stop(&b, 50, 50); aa_proc_close_fds(&a); aa_proc_close_fds(&b); aa_proc_close_fds(&g);
 }
 int main(void) {
-    t_yaml(); t_claude_argv(); t_json(); t_fsm(); t_journal(); t_sched(); t_cron(); t_tz(); t_decision(); t_shown_request(); t_proc_reuse(); t_limit_classify();
+    t_yaml(); t_toml(); t_claude_argv(); t_json(); t_fsm(); t_journal(); t_sched(); t_cron(); t_tz(); t_decision(); t_shown_request(); t_proc_reuse(); t_limit_classify();
     return T_DONE();
 }

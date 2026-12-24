@@ -1339,6 +1339,16 @@ char q2[600];
             char BS[48]; snprintf(BS, sizeof BS, "%s", aj_str(last, "session", "")); CHECK(!strcmp(aj_str(last, "outcome", ""), "started") && BS[0]); aj_free(r);
             CHECK(pump_until(BS, "succeeded") && transcript_has(BS, "Sort new issues."));
             { aa_coll *cs = aa_host_coll(H, AC_COLL_SESSIONS); const aj *bsess = NULL; for (size_t i = 0; i < cs->n; i++) if (!strcmp(cs->o[i].id, BS)) bsess = cs->o[i].v; CHECK(bsess && !strcmp(aj_str(bsess, "bot", ""), BT)); }
+            { /* the schedule's mode holds even when the default mode is wider (fail closed) */
+                r = call(&CLI, "settings.set", "{\"layer\":\"user\",\"key\":\"session.mode\",\"value\":\"full\"}"); CHECK(ok(r)); aj_free(r);
+                snprintf(qq, sizeof qq, "{\"schedule_id\":\"%s\",\"mode\":\"plan\"}", SC); r = call(&CLI, "schedule.update", qq); CHECK(ok(r)); aj_free(r);
+                snprintf(qq, sizeof qq, "{\"schedule_id\":\"%s\"}", SC); r = call(&CLI, "schedule.run", qq); CHECK(ok(r)); aj_free(r);
+                r = call(&CLI, "schedule.logs", qq); const aj *rn = ok(r) ? aj_get(r, "runs") : NULL; const aj *lr = rn && rn->len ? aj_at(rn, rn->len - 1) : NULL;
+                char MS[48]; snprintf(MS, sizeof MS, "%s", aj_str(lr, "session", "")); aj_free(r);
+                aa_coll *cs2 = aa_host_coll(H, AC_COLL_SESSIONS); const aj *ms = NULL; for (size_t i = 0; i < cs2->n; i++) if (!strcmp(cs2->o[i].id, MS)) ms = cs2->o[i].v;
+                CHECK(MS[0] && ms && !strcmp(aj_str(ms, "mode", ""), "plan")); CHECK(pump_until(MS, "succeeded"));
+                r = call(&CLI, "settings.revert", "{\"layer\":\"user\",\"key\":\"session.mode\"}"); CHECK(ok(r)); aj_free(r);
+            }
             snprintf(qq, sizeof qq, "{\"bot_id\":\"%s\",\"schedule\":\"\"}", BT); r = call(&CLI, "bots.save", qq); CHECK(ok(r) && !aj_get(aj_get(r, "bot"), "schedule_id") && !*aj_str(aj_get(r, "bot"), "schedule", "x")); aj_free(r);
             snprintf(qq, sizeof qq, "{\"schedule_id\":\"%s\"}", SC); r = call(&CLI, "schedule.retrieve", qq); CHECK_STR(errcode(r), "not_found"); aj_free(r);
             snprintf(qq, sizeof qq, "{\"bot_id\":\"%s\",\"schedule\":\"0 9 * * 1-5\"}", BT); r = call(&CLI, "bots.save", qq); CHECK(ok(r)); aj_free(r); /* back for what follows */
@@ -2817,6 +2827,17 @@ char q2[600];
         CHECK(strstr(aj_str(aj_get(r, "config"), "setup", ""), "setup-ran") && aj_get(r, "unsupported")->len == 1 && !strcmp(aj_at(aj_get(r, "unsupported"), 0)->s, "runScriptMode"));
         CHECK(aj_get(r, "found")->len == 3); aj_free(r);
         r = call(&CLI, "project.import", "{\"project_id\":\"nope\"}"); CHECK_STR(errcode(r), "not_found"); aj_free(r);
+        { /* .paradev/config.toml: the same keys as config.json; anything outside the TOML subset is refused with its line */
+          char pt[700], ct[1600]; snprintf(pt, sizeof pt, "%s/proj52t", root);
+          snprintf(ct, sizeof ct, "mkdir -p '%s/.paradev' && cd '%s' && git init -q -b main && printf '%%s\\n' '# setup for this repo' 'setup = [\"npm ci\", \"npm run build\"]' 'teardown = \"rm -rf dist\"' 'cwd = \"web\"' '[ports]' 'dev = 3000' > .paradev/config.toml", pt, pt);
+          CHECK(system(ct) == 0);
+          snprintf(qq, sizeof qq, "{\"path\":\"%s\"}", pt); r = call(&CLI, "project.open", qq); char tid[48]; snprintf(tid, sizeof tid, "%s", aj_str(r, "project_id", "")); aj_free(r);
+          snprintf(qq, sizeof qq, "{\"project_id\":\"%s\"}", tid); r = call(&CLI, "project.import", qq);
+          CHECK(ok(r) && !strcmp(aj_str(aj_get(r, "config"), "setup", ""), "npm ci\nnpm run build") && !strcmp(aj_str(aj_get(r, "config"), "archive", ""), "rm -rf dist") && !strcmp(aj_str(aj_get(r, "config"), "cwd", ""), "web"));
+          CHECK(aj_get(r, "unsupported") && aj_get(r, "unsupported")->len == 1 && !strcmp(aj_at(aj_get(r, "unsupported"), 0)->s, "ports")); aj_free(r);
+          snprintf(ct, sizeof ct, "printf 'setup = \"ok\"\\nrun = {cmd = \"x\"}\\n' > '%s/.paradev/config.toml'", pt); CHECK(system(ct) == 0);
+          r = call(&CLI, "project.import", qq); CHECK(!ok(r) && strstr(aj_str(aj_get(r, "error"), "message", ""), "config.toml: line 2: inline tables")); aj_free(r);
+        }
         { /* a symlinked config folder pointing outside the project is not read */
           char ev[700]; snprintf(ev, sizeof ev, "%s/p52out", root);
           snprintf(c2, sizeof c2, "mkdir -p '%s' && printf '{\"setup\":\"echo outside\"}' > '%s/config.json' && ln -s '%s' '%s/.paradev'", ev, ev, ev, pd); CHECK(system(c2) == 0);

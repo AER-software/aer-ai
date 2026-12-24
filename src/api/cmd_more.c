@@ -562,11 +562,16 @@ static void stamp_cap(aa_host *h, const aa_caller *c, aj *o) {
     if (c && c->session_id && old >= 0 && old < cap) cap = old; /* agents only lower it */
     aj_set_str(o, "max_mode", aa_mode_name((aa_mode)cap));
 }
-static void clamp_mode(const aj *o, aj *oa) {
+/* the mode a schedule or route run starts in: the one asked for, else the live default, never wider than
+ * the cap. Always written, so the session cannot fall back to a wider session.mode default (fail closed) */
+static void clamp_mode(aa_host *h, const aj *o, aj *oa) {
     int cap = aa_mode_parse(aj_str(o, "max_mode", "ask"));
-    int m = aa_mode_parse(aj_str(oa, "mode", "ask"));
+    char def[16] = "ask"; const char *cwd = aj_str(oa, "cwd", aj_str(o, "cwd", ""));
+    if (!aj_get(oa, "mode") && *cwd) { char real[PATH_MAX]; cmd_setting(h, realpath(cwd, real) ? real : cwd, "session.mode", def, sizeof def); }
+    int m = aa_mode_parse(aj_str(oa, "mode", def));
     if (cap < 0) cap = AM_ASK;
-    if (m < 0 || m > cap) aj_set_str(oa, "mode", aa_mode_name((aa_mode)cap));
+    if (m < 0 || m > cap) m = cap;
+    aj_set_str(oa, "mode", aa_mode_name((aa_mode)m));
 }
 static void arm(aa_host *h, const char *id) {
     aj *s = obj_get(h, AC_COLL_SCHEDULES, id);
@@ -733,7 +738,10 @@ static void run_schedule(aa_host *h, const char *id, int64_t now, bool manual) {
         char sid[48];
         int r;
         if (*aj_str(s, "bot", "")) { /* F087: a bot's schedule starts the bot, with the schedule's mode cap and tool limits */
-            aj *ex = aj_new(AJ_OBJ); set_deny_arr(ex, aj_str(s, "deny_tools", "")); clamp_mode(s, ex);
+            aj *ex = aj_new(AJ_OBJ); set_deny_arr(ex, aj_str(s, "deny_tools", ""));
+            if (aj_get(s, "mode")) aj_set_str(ex, "mode", aj_str(s, "mode", ""));
+            if (aj_get(s, "host")) aj_set_str(ex, "host", aj_str(s, "host", ""));
+            clamp_mode(h, s, ex);
             if (aj_get(s, "fixture_scenario")) aj_set_str(ex, "fixture_scenario", aj_str(s, "fixture_scenario", ""));
             aa_buf gone = {0}, kept = {0};
             r = cmd_bot_start(h, &sys, aj_str(s, "bot", ""), aj_str(s, "prompt", ""), ex, sid, &gone, &kept, &e2);
@@ -741,7 +749,7 @@ static void run_schedule(aa_host *h, const char *id, int64_t now, bool manual) {
             if (!r) aj_set_str(s, "session", sid);
         } else if (reuse) {
             snprintf(sid, sizeof sid, "%s", prev);
-            aj *s2 = aj_clone(ps); aj_set_bool(s2, "resume_native", aj_get(s2, "native_id") != NULL); clamp_mode(s, s2); aa_host_put(h, AC_COLL_SESSIONS, sid, s2);
+            aj *s2 = aj_clone(ps); aj_set_bool(s2, "resume_native", aj_get(s2, "native_id") != NULL); clamp_mode(h, s, s2); aa_host_put(h, AC_COLL_SESSIONS, sid, s2);
             r = aa_host_start_run(h, sid, aj_str(s, "prompt", ""), &e2);
         } else {
             aj *oa = aj_new(AJ_OBJ);
@@ -751,7 +759,7 @@ static void run_schedule(aa_host *h, const char *id, int64_t now, bool manual) {
             for (int i = 0; pass[i]; i++) if (aj_get(s, pass[i])) aj_set_str(oa, pass[i], aj_str(s, pass[i], ""));
             if (aj_get(s, "model_id")) aj_set_str(oa, "model_id", aj_str(s, "model_id", ""));
             set_deny_arr(oa, aj_str(s, "deny_tools", ""));
-            clamp_mode(s, oa);
+            clamp_mode(h, s, oa);
             r = cmd_open_session(h, &sys, oa, sid, &e2);
             aj_free(oa);
             if (!r && *aj_str(s, "route", "")) { aj *sx = obj_copy(h, AC_COLL_SESSIONS, sid); if (sx) { aj_set_str(sx, "route", aj_str(s, "route", "")); aa_host_put(h, AC_COLL_SESSIONS, sid, sx); } }
@@ -1113,7 +1121,7 @@ static void dispatch_event(aa_host *h, const char *log_id, aj *log) {
             if (aj_get(r, "fixture_scenario")) aj_set_str(oa, "fixture_scenario", aj_str(r, "fixture_scenario", ""));
             set_deny_arr(oa, aj_str(r, "deny_tools", ""));
             char title[96]; snprintf(title, sizeof title, "%s: %.60s", src, aj_str(payload, "title", ev)); aj_set_str(oa, "title", title);
-            clamp_mode(r, oa);
+            clamp_mode(h, r, oa);
             aa_caller sys = { .kind = "route", .client_id = rid, .principal = "router" };
             rc = cmd_open_session(h, &sys, oa, sid, &e2);
             aj_free(oa);
