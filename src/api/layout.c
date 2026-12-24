@@ -121,6 +121,17 @@ CMD(c_layout_edit) {
         aj *pp = aj_get(s.panes, pid), *its = aj_get(pp, "items"); long ix = AJ_INT(long, a, "index", -1);
         if (!its || ix < 0 || (size_t)ix >= its->len) bad = "activate needs index: one of the pane's items";
         else { aj_set_num(pp, "active", (double)ix); aer_layout_focus_pane(&s.l, pane); record = false; }
+    } else if (!strcmp(op, "move_item")) { /* one tab to another pane, in front there; a pane left empty closes */
+        uint32_t t = (uint32_t)AJ_INT(long, a, "target", -1); char tid[16]; snprintf(tid, sizeof tid, "%u", t);
+        aj *pp = aj_get(s.panes, pid), *its = aj_get(pp, "items"), *tp = aj_get(s.panes, tid); long ix = AJ_INT(long, a, "index", -1);
+        if (!its || !tp || t == pane || ix < 0 || (size_t)ix >= its->len) bad = "move_item needs index (one of the pane's items) and another pane as target";
+        else if (its->len == 1 && aer_layout_remove(&s.l, pane)) bad = "cannot close the emptied pane";
+        else {
+            aj *ti = aj_get(tp, "items"); aj_push(ti, aj_detach_at(its, (size_t)ix)); aj_set_num(tp, "active", (double)(ti->len - 1));
+            if (!its->len) aj_del(s.panes, pid);
+            else { long act = AJ_INT(long, pp, "active", 0); if (act >= ix && act > 0) act--; aj_set_num(pp, "active", (double)act); }
+            aer_layout_focus_pane(&s.l, t);
+        }
     } else if (!strcmp(op, "tile")) { /* every item of a stack in its own pane */
         aj *pp = aj_get(s.panes, pid); aj *its = aj_get(pp, "items");
         while (!bad && its->len > 1) {

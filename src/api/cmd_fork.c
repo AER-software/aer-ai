@@ -149,6 +149,7 @@ CMD(c_session_ask) {
     dest_t d[8]; int nd = 0; char files[8][256]; int nf = 0; bool owner = false;
     aa_buf unknown = {0};
     for (const char *p = msg; *p; p++) {
+        if ((p == msg || p[-1] == '\n') && *p == '>') { while (p[1] && p[1] != '\n') p++; continue; } /* a quoted line ("> ...", e.g. another agent's reply) tags nobody */
         if (*p != '@' || (p > msg && !strchr(" \t\n(", p[-1]))) continue;
         const char *q = p + 1; size_t L = 0;
         while (q[L] && !strchr(" \t\n,;)", q[L])) L++;

@@ -79,7 +79,8 @@ struct aa_ui {
     /* F011 the workspace layout "main" (aer-terminal's layout engine on the host): rects in thousandths of the area */
     int npn, lfocus; struct { int id, x, y, w, h, nit, act; char kind[16], ref[200], ik[6][16], ir[6][200]; } pn[16]; /* ik/ir: the stack's items (tabs) */
     long long redo_seq; int redo_kind; char redo_sid[48]; /* F027 composer sends an edit (1) or a fork (2) of the message at redo_seq */
-    bool pdrag; double pa_x, pa_y, pa_w, pa_h; /* F011 a divider held between panes; where the panes area was drawn */
+    bool pdrag; double pa_x, pa_y, pa_w, pa_h;
+    int ttab, tdrop; bool ttab_moved; /* F011: a tab held (pane*8+item), the pane it would land in */ /* F011 a divider held between panes; where the panes area was drawn */
     /* F005 multi-select and F004 drag reorder in the session list */
     char mids[64][48]; int nm; int pmods; int drag_from, drag_to; double down_y, drag_y; bool dragging; int64_t down_ms;
     int tdrag; bool tdragging; double tdx, tdy, down_x; /* F012 a tile held on the canvas; tdx/tdy: the grab point inside it, in canvas units */
@@ -337,7 +338,7 @@ aa_ui *aa_ui_new_remote(const char *url, const char *token, bool dark, bool comp
     if (!u) return NULL;
     u->remote = true; u->on_paired = on_paired; u->pctx = ctx;
     cpy(u->url, sizeof u->url, url); cpy(u->token, sizeof u->token, token);
-    u->tdrag = -1; u->set_edit = -1; u->dark = dark; u->compact = compact; u->touch = touch; u->hover = u->pressed = -1; u->mode_sel = 1; u->focus_seq = u->focus_hl = -1; u->lfocus = -2; u->drag_from = u->drag_to = -1; u->models_for = -1;
+    u->tdrag = -1; u->ttab = u->tdrop = -1; u->set_edit = -1; u->dark = dark; u->compact = compact; u->touch = touch; u->hover = u->pressed = -1; u->mode_sel = 1; u->focus_seq = u->focus_hl = -1; u->lfocus = -2; u->drag_from = u->drag_to = -1; u->models_for = -1;
     aa_theme_init(&u->th, dark);
     u->view = u->url[0] && u->token[0] ? V_WORK : V_PAIR;
     if (u->view == V_WORK) aa_ui_refresh(u);
@@ -350,7 +351,7 @@ aa_ui *aa_ui_new(const char *state_dir, bool dark, bool compact, bool touch) {
     aa_ui *u = calloc(1, sizeof *u);
     if (!u) return NULL;
     cpy(u->dir, sizeof u->dir, state_dir);
-    u->tdrag = -1; u->set_edit = -1; u->drag_from = u->drag_to = -1; u->models_for = -1; /* same start as aa_ui_new_remote: nothing held */
+    u->tdrag = -1; u->ttab = u->tdrop = -1; u->set_edit = -1; u->drag_from = u->drag_to = -1; u->models_for = -1; /* same start as aa_ui_new_remote: nothing held */
     u->dark = dark; u->compact = compact; u->touch = touch; u->hover = u->pressed = -1; u->mode_sel = 1; u->focus_seq = u->focus_hl = -1; u->lfocus = -2;
     aa_theme_init(&u->th, dark);
     aa_ui_refresh(u);
@@ -1111,15 +1112,16 @@ static void transcript(aa_ui *u, aa_canvas *cv, double x, double y, double w, do
                 double bx = x + w - iw;
                 cv->fill(cv->ctx, bx, top, iw, eh + 12, 8, u->th.raised);
                 wrap(cv, bx + 12, top + 6, iw - 24, t, len, font, col, true);
-                hit(u, bx, top, iw, eh + 12, H_TURN, i);
-                if ((near || u->touch) && eseq > 0 && bx - x > 130) { /* F027: change this message (a fork with the new text) or start over from here */
+                { double ht = fmax(top, y), hb = fmin(top + eh + 12, y + h); if (hb > ht) hit(u, bx, ht, iw, hb - ht, H_TURN, i); } /* targets stay inside the transcript */
+                if ((near || u->touch) && eseq > 0 && bx - x > 130 && top >= y && top + cv->line + 12 <= y + h) { /* F027: change this message (a fork with the new text) or start over from here */
                     double ex = bx - 8 - ms(cv, "Edit", AA_FONT_UI) - 24 - 6 - ms(cv, "Fork", AA_FONT_UI) - 24;
                     ex += button(u, cv, ex, top, "Edit", false, H_TEDIT, i) + 6; button(u, cv, ex, top, "Fork", false, H_TFORK, i);
                 }
             } else {
                 wrap(cv, x, top, iw, t, len, font, col, true);
                 if (cut) tx(cv, x, top + eh - cv->line + cv->ascent, "… (longer output in the full transcript)", AA_FONT_UI, u->th.muted);
-                if (text) { hit(u, x, top, iw, eh, H_TURN, i); if (near) button(u, cv, x + w - ms(cv, "Quote", AA_FONT_UI) - 24, top, "Quote", false, H_TQUOTE, i); }
+                if (text) { double ht = fmax(top, y), hb = fmin(top + eh, y + h); if (hb > ht) hit(u, x, ht, iw, hb - ht, H_TURN, i);
+                            if (near && top >= y && top + cv->line + 12 <= y + h) button(u, cv, x + w - ms(cv, "Quote", AA_FONT_UI) - 24, top, "Quote", false, H_TQUOTE, i); }
             }
         }
         yb = top - 6;
@@ -1535,6 +1537,7 @@ static void panes_draw(aa_ui *u, aa_canvas *cv, double x, double y, double w, do
     for (int i = 0; i < u->npn; i++) {
         double px = x + w * u->pn[i].x / 1000.0, py = y + h * u->pn[i].y / 1000.0, pw = w * u->pn[i].w / 1000.0, ph = h * u->pn[i].h / 1000.0;
         bool foc = u->pn[i].id == u->lfocus;
+        if (u->ttab_moved && u->tdrop == i) cv->fill(cv->ctx, px, py, pw, ph, 0, u->th.selection); /* where the held tab would go */
         if (u->pn[i].nit > 1) { /* F011 tabs: the pane's stack, the active one in front */
             double th = cv->line + 12, tw = fmin(180, pw / u->pn[i].nit);
             cv->fill(cv->ctx, px, py, pw, th, 0, u->th.surface);
@@ -1719,8 +1722,11 @@ static void submit(aa_ui *u) {
         dec_t *d = dec_for(u, s->id);
         if (d && !strcmp(d->kind, "question")) { answer(u, d, u->input); u->in_len = u->caret = 0; aa_buf_free(&a); return; }
         aa_buf_puts(&a, "{\"session_id\":"); jesc(&a, s->id); aa_buf_puts(&a, ",\"prompt\":"); jesc(&a, u->input); aa_buf_putc(&a, '}');
-        bool mention = u->input[0] == '@'; /* F024: "@agent" at a word start tags other agents */
-        for (const char *p = u->input; *p && !mention; p++) if (p[0] == '@' && p > u->input && (p[-1] == ' ' || p[-1] == '\n' || p[-1] == '(')) mention = true;
+        bool mention = false; /* F024: "@agent" at a word start tags other agents; quoted lines ("> ...") do not, as on the host */
+        for (const char *p = u->input; *p && !mention; p++) {
+            if ((p == u->input || p[-1] == '\n') && *p == '>') { while (p[1] && p[1] != '\n') p++; continue; }
+            if (p[0] == '@' && (p == u->input || p[-1] == ' ' || p[-1] == '\n' || p[-1] == '(')) mention = true;
+        }
         if (mention) {
             aj *ra = call(u, "session.ask", a.p, true);
             bool asked = ra && aj_bool(ra, "ok", false), plain = !asked && ra && strstr(aj_str(aj_get(ra, "error"), "message", ""), "no agent is tagged");
@@ -2044,10 +2050,11 @@ static bool activate(aa_ui *u, const hit_t *t) {
     case H_TEDIT: case H_TFORK: case H_TQUOTE: {
         const aj *e = u->events && t->idx >= 0 && (size_t)t->idx < u->events->len ? aj_at(u->events, (size_t)t->idx) : NULL; sess_t *s = sel_sess(u);
         if (!e || !s) return true;
-        const char *txt = aj_str(e, "t", "");
+        static char txt[4200]; cpy_clean(txt, sizeof txt, aj_str(e, "t", ""), true); /* agent text is untrusted: no bidi overrides or control characters into the composer */
         if (t->kind == H_TQUOTE) { /* the reply as a quote at the caret: "> " before each line */
             char q[2048]; size_t o = 0;
-            for (const char *p = txt; *p && o + 4 < sizeof q; p++) { if (p == txt || p[-1] == '\n') { q[o++] = '>'; q[o++] = ' '; } if (o + 1 < sizeof q) q[o++] = *p; }
+            for (const char *p = txt; *p && o + 8 < sizeof q; p++) { if (p == txt || p[-1] == '\n') { q[o++] = '>'; q[o++] = ' '; } q[o++] = *p; }
+            while (o > 0 && ((unsigned char)q[o - 1] & 0xC0) == 0x80) o--; if (o > 0 && (unsigned char)q[o - 1] >= 0xC0) o--; /* cut on a code-point boundary */
             if (o + 3 < sizeof q) { q[o++] = '\n'; q[o++] = '\n'; } q[o] = 0;
             size_t n = strlen(q); if (u->in_len + n < sizeof u->input) { memmove(u->input + u->caret + n, u->input + u->caret, u->in_len - u->caret + 1); memcpy(u->input + u->caret, q, n); u->caret += n; u->in_len += n; }
             u->input_focus = true; return true;
@@ -2262,6 +2269,24 @@ bool aa_ui_pointer(aa_ui *u, aa_ptr kind, double x, double y) {
         else { divider_op(u, kind == AA_PTR_UP ? "drag_end" : "drag_cancel", x, y); u->pdrag = false; u->pressed = -1; }
         return true;
     }
+    if (u->ttab >= 0) { /* F011: a held tab moved onto another pane goes there; a still press is an ordinary click */
+        int over = -1;
+        for (int k = 0; k < u->npn && u->pa_w > 0; k++) { double px = u->pa_x + u->pa_w * u->pn[k].x / 1000.0, py = u->pa_y + u->pa_h * u->pn[k].y / 1000.0;
+            if (x >= px && x < px + u->pa_w * u->pn[k].w / 1000.0 && y >= py && y < py + u->pa_h * u->pn[k].h / 1000.0) over = k; }
+        int from = u->ttab / 8;
+        if (kind == AA_PTR_MOVE) {
+            if (!u->ttab_moved && (fabs(x - u->down_x) > 6 || fabs(y - u->down_y) > 6)) u->ttab_moved = true;
+            if (u->ttab_moved) { u->tdrop = over != from ? over : -1; return true; }
+        } else if (kind == AA_PTR_UP && u->ttab_moved) {
+            if (over >= 0 && over != from && from < u->npn) {
+                char a[200]; snprintf(a, sizeof a, "{\"name\":\"main\",\"op\":\"move_item\",\"pane\":%d,\"index\":%d,\"target\":%d}", u->pn[from].id, u->ttab % 8, u->pn[over].id);
+                aj *r = call(u, "layout.edit", a, true); if (r && aj_bool(r, "ok", false)) layout_take(u, r); else aj_free(r); /* layout_take keeps and frees it */
+            }
+            u->ttab = u->tdrop = -1; u->ttab_moved = false; u->pressed = -1; return true;
+        } else if (kind == AA_PTR_LEAVE) { bool was = u->ttab_moved; u->ttab = u->tdrop = -1; u->ttab_moved = false; if (was) return true; }
+        if (kind == AA_PTR_UP) { u->ttab = -1; u->ttab_moved = false; }
+    }
+    if (kind == AA_PTR_DOWN && i >= 0 && u->hits[i].kind == H_PTAB) { u->ttab = u->hits[i].idx; u->ttab_moved = false; u->tdrop = -1; u->down_x = x; u->down_y = y; }
     if (kind == AA_PTR_DOWN && on_divider(u, x, y)) {
         aj *r = NULL; char a[200];
         snprintf(a, sizeof a, "{\"name\":\"main\",\"op\":\"drag_begin\",\"x\":%d,\"y\":%d,\"w\":1000,\"h\":1000,\"gap\":0}", (int)((x - u->pa_x) / u->pa_w * 1000), (int)((y - u->pa_y) / u->pa_h * 1000));

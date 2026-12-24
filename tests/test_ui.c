@@ -653,7 +653,23 @@ int main(void) {
             draw(u, 1100, 720); aa_ui_describe(u, d, sizeof d); CHECK(strstr(d, "Selected: Right pane") != NULL);
             CHECK(aer_ai_call(cl, "layout.get", "{\"name\":\"main\"}", 10, &o) == AER_AI_OK); CHECK(o && strstr(o, "\"active\":0") && strstr(o, "\"focus\":2")); aer_ai_free(o); o = NULL;
             CHECK(aer_ai_call(cl, "layout.edit", "{\"name\":\"main\",\"op\":\"activate\",\"pane\":2,\"index\":7}", 10, &o) != AER_AI_OK); aer_ai_free(o); o = NULL; /* no such tab */
-            CHECK(aer_ai_call(cl, "layout.edit", "{\"name\":\"main\",\"op\":\"tile\",\"pane\":2}", 10, &o) == AER_AI_OK); aer_ai_free(o); o = NULL;
+            /* a tab dragged onto the left pane moves there and comes to the front; the right pane keeps its other tab */
+            CHECK(aer_ai_call(cl, "layout.edit", "{\"name\":\"main\",\"op\":\"move_item\",\"pane\":2,\"index\":0,\"target\":2}", 10, &o) != AER_AI_OK); aer_ai_free(o); o = NULL; /* not onto itself */
+            draw(u, 1100, 720); tt = NULL; for (int i = 0; i < nR; i++) if (R[i].x > 600 && R[i].y < 90 && !strcmp(R[i].s, "Tabbed third")) tt = &R[i];
+            CHECK(tt != NULL);
+            if (tt) {
+                double sx = tt->x + 2, sy = tt->y - 4;
+                aa_ui_pointer(u, AA_PTR_DOWN, sx, sy); aa_ui_pointer(u, AA_PTR_MOVE, sx - 100, sy + 100); aa_ui_pointer(u, AA_PTR_MOVE, 400, 300); draw(u, 1100, 720);
+                aa_ui_pointer(u, AA_PTR_UP, 400, 300); aa_ui_refresh(u); draw(u, 1100, 720);
+                CHECK(aer_ai_call(cl, "layout.get", "{\"name\":\"main\"}", 10, &o) == AER_AI_OK);
+                const char *p1 = o ? strstr(o, "\"pane\":1,") : NULL, *p2 = o ? strstr(o, "\"pane\":2,") : NULL;
+                CHECK(p1 && p2 && p1 < p2 && strstr(p1, sc) && strstr(p1, sc) < p2 && !strstr(p2, sc)); /* the tab is in pane 1 now, not pane 2 */
+                CHECK(o && strstr(o, "\"focus\":1")); aer_ai_free(o); o = NULL;
+                const rec *lt = NULL; for (int i = 0; i < nR; i++) if (R[i].x < 600 && R[i].y < 90 && !strcmp(R[i].s, "Tabbed third")) lt = &R[i];
+                CHECK(lt != NULL); /* drawn as a tab of the left pane */
+                aa_ui_pointer(u, AA_PTR_DOWN, 400, 300); aa_ui_pointer(u, AA_PTR_MOVE, 450, 350); aa_ui_pointer(u, AA_PTR_LEAVE, 0, 0); /* not a tab: nothing */
+            }
+            CHECK(aer_ai_call(cl, "layout.edit", "{\"name\":\"main\",\"op\":\"tile\",\"pane\":1}", 10, &o) == AER_AI_OK); aer_ai_free(o); o = NULL;
             aa_ui_refresh(u); draw(u, 1100, 720);
         }
     }

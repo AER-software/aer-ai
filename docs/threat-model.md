@@ -212,3 +212,9 @@ MCP clients; event sources (HMAC-signed webhooks); scheduled and routed runs.
 ## Updates (F015)
 
 `aer-ai update apply` installs only a package whose SHA-256 matches its manifest. The hash proves integrity, not origin, so on macOS the staged file (the exact bytes that get renamed into place) must also satisfy an explicit code requirement: anchored to Apple, the running program's identifier and its Team ID as the leaf certificate's OU (the running program's own signature must chain to Apple first, so ad-hoc or self-made certificates never count). The version is read from the package's bytes, which the signature covers, so an older signed build cannot be passed off as newer. Where that cannot be shown (Linux, ad-hoc or unsigned builds) the update is refused unless the person passes `--trust-unsigned`. Nothing is fetched from a network; the previous binary is kept for `update rollback`. Residual risk: a person who vouches for a malicious file with `--trust-unsigned` installs it.
+
+## Quoting and editing earlier messages (F027)
+- Quote copies an agent's reply into the composer. The text is cleaned first (no bidi overrides or control characters, cut on a code-point boundary), as it is on screen.
+- A quoted line ("> ...") tags nobody: both the app's mention check and the host's `session.ask` parser skip such lines, so a reply that says "@other-agent do X" cannot be relayed to another agent by quoting it (tested in test_host).
+- The transcript's click targets (message, Edit, Fork, Quote) are clipped to the transcript area, and the buttons are drawn only when fully inside it, so a long message scrolled off the top cannot lay a target over the header, approval or composer controls.
+- Edit and Fork create a new session (session.edit / session.fork); the original transcript and files are not changed.

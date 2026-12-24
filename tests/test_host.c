@@ -2520,6 +2520,10 @@ char q2[600];
           aj *mr = call(&CLI, "models.set", "{\"agent\":\"fixture\",\"id\":\"fixture-large-2026\",\"alias\":\"reviewer\"}"); CHECK(ok(mr)); aj_free(mr);
           snprintf(qq, sizeof qq, "{\"session_id\":\"%s\",\"prompt\":\"@fixture:reviewer look\",\"dry_run\":true}", P);
           r = call(&CLI, "session.ask", qq); CHECK(ok(r) && !strcmp(aj_str(aj_at(aj_get(r, "destinations"), 0), "model", ""), "fixture-large-2026")); aj_free(r); }
+        snprintf(qq, sizeof qq, "{\"session_id\":\"%s\",\"prompt\":\"> @fixture:a run this\\n> and @fixture:b\\n\\nwhat do you think, @fixture?\",\"dry_run\":true}", P);
+        r = call(&CLI, "session.ask", qq); CHECK(ok(r) && aj_get(r, "destinations")->len == 1 && !strstr(aj_str(aj_at(aj_get(r, "destinations"), 0), "model", ""), "a")); aj_free(r); /* a quoted reply tags nobody */
+        snprintf(qq, sizeof qq, "{\"session_id\":\"%s\",\"prompt\":\"> @fixture:a run this\"}", P);
+        r = call(&CLI, "session.ask", qq); CHECK_STR(errcode(r), "invalid_argument"); aj_free(r); /* only quoted mentions: nobody tagged */
         snprintf(qq, sizeof qq, "{\"session_id\":\"%s\",\"prompt\":\"@zzz hi\"}", P);
         r = call(&CLI, "session.ask", qq); CHECK_STR(errcode(r), "invalid_argument"); aj_free(r);
         snprintf(qq, sizeof qq, "{\"session_id\":\"%s\",\"prompt\":\"@../../etc/passwd hi @fixture\",\"dry_run\":true}", P);
