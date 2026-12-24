@@ -97,7 +97,7 @@ docs/parity.csv names what is left: native-client drawing, live providers, real 
 
 ## Pending gates / blockers
 - Android: companion built (NDK 28.2, arm64) and run on an Android 15 emulator; not yet on a physical device or a tablet-size emulator; debug-signed only.
-- Linux: only a container + headless compositor; no interactive desktop session or input test yet.
+- Linux: keyboard input verified under headless sway (verify/linux-input.sh: answer by key, type and send); pointer clicks not driven yet (no persistent virtual pointer in the container).
 - B-DIRI-BIN: no Diri binary → no comparative claims.
 - Real-agent runs (Claude/Codex) not executed: would use the user's accounts.
 - iOS on a physical device: needs the user's signing identity; not done.

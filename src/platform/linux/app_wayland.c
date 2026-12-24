@@ -188,8 +188,11 @@ static const struct wl_keyboard_listener kbd_l = { k_keymap, k_enter, k_leave, k
 
 static void seat_caps(void *d, struct wl_seat *s, uint32_t caps) {
     app *a = d;
+    bool rel = wl_seat_get_version(s) >= 3; /* release (v3+) or destroy: a device that went away needs a fresh object when it returns */
     if ((caps & WL_SEAT_CAPABILITY_POINTER) && !a->ptr) { a->ptr = wl_seat_get_pointer(s); wl_pointer_add_listener(a->ptr, &ptr_l, a); }
+    else if (!(caps & WL_SEAT_CAPABILITY_POINTER) && a->ptr) { if (rel) wl_pointer_release(a->ptr); else wl_pointer_destroy(a->ptr); a->ptr = NULL; aa_ui_pointer(a->ui, AA_PTR_LEAVE, 0, 0); a->dirty = true; }
     if ((caps & WL_SEAT_CAPABILITY_KEYBOARD) && !a->kbd) { a->kbd = wl_seat_get_keyboard(s); wl_keyboard_add_listener(a->kbd, &kbd_l, a); }
+    else if (!(caps & WL_SEAT_CAPABILITY_KEYBOARD) && a->kbd) { arm_repeat(a, 0, false); if (rel) wl_keyboard_release(a->kbd); else wl_keyboard_destroy(a->kbd); a->kbd = NULL; }
 }
 static void seat_name(void *d, struct wl_seat *s, const char *n) { (void)d; (void)s; (void)n; }
 static const struct wl_seat_listener seat_l = { seat_caps, seat_name };

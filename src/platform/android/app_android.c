@@ -1,10 +1,12 @@
 /* aer ai for Android phones and tablets, in C17: a NativeActivity (no Java of our own), drawing
  * through the software canvas (sw_canvas.c, FreeType over the system's own fonts), the portable UI
- * core in companion mode (src/ui). Framework calls that have no C API (key characters, the launch
- * link) go through JNI. The paired host's address and device token live in one file in the app's
+ * core in companion mode (src/ui). Framework calls that have no C API (key characters, the keyboard,
+ * light/dark, hiding overlays) go through JNI. There is no aerai:// link handler: any app can claim a
+ * custom scheme and read the one-time code, so on Android the address and code are typed. The paired host's address and device token live in one file in the app's
  * private data folder (mode 0600, excluded from backups by the manifest); nothing else is stored. */
 #include "platform/linux/sw_canvas.h"
 #include "aer_ai/aer_ai.h"
+#include <android/api-level.h>
 #include <android/configuration.h>
 #include <android/log.h>
 #include <android/looper.h>
@@ -116,6 +118,22 @@ static void soft_kb(bool show) {
     if (name) (*e)->DeleteLocalRef(e, name);
     (*e)->DeleteLocalRef(e, ac);
 }
+/* Android 12+: other apps' overlay windows are hidden while aer ai is in front */
+static void hide_overlays(void) {
+    if (android_get_device_api_level() < 31) return;
+    JNIEnv *e = g.env; jobject act = g.app->activity->clazz;
+    jclass ac = (*e)->GetObjectClass(e, act);
+    jmethodID gw = (*e)->GetMethodID(e, ac, "getWindow", "()Landroid/view/Window;");
+    jobject win = gw ? (*e)->CallObjectMethod(e, act, gw) : NULL;
+    if (win) {
+        jclass wc = (*e)->GetObjectClass(e, win);
+        jmethodID ho = (*e)->GetMethodID(e, wc, "setHideOverlayWindows", "(Z)V");
+        if (ho) (*e)->CallVoidMethod(e, win, ho, JNI_TRUE);
+        (*e)->DeleteLocalRef(e, wc); (*e)->DeleteLocalRef(e, win);
+    }
+    if ((*e)->ExceptionCheck(e)) (*e)->ExceptionClear(e);
+    (*e)->DeleteLocalRef(e, ac);
+}
 /* light or dark from the activity's live configuration (the native copy misses a switch while running) */
 static bool night(void) {
     JNIEnv *e = g.env; jobject act = g.app->activity->clazz;
@@ -139,23 +157,6 @@ static bool night(void) {
     (*e)->DeleteLocalRef(e, ac);
     if (mode < 0) return AConfiguration_getUiModeNight(g.app->config) != ACONFIGURATION_UI_MODE_NIGHT_NO;
     return mode != 0x10; /* anything but UI_MODE_NIGHT_NO is dark, the app's default */
-}
-static bool launch_link(char *out, size_t n) {
-    JNIEnv *e = g.env; jobject act = g.app->activity->clazz;
-    jclass ac = (*e)->GetObjectClass(e, act);
-    jmethodID gi = (*e)->GetMethodID(e, ac, "getIntent", "()Landroid/content/Intent;");
-    jobject in = gi ? (*e)->CallObjectMethod(e, act, gi) : NULL;
-    bool ok = false;
-    if (in) {
-        jclass ic = (*e)->GetObjectClass(e, in);
-        jmethodID ds = (*e)->GetMethodID(e, ic, "getDataString", "()Ljava/lang/String;");
-        jstring s = ds ? (jstring)(*e)->CallObjectMethod(e, in, ds) : NULL;
-        if (s) { const char *c = (*e)->GetStringUTFChars(e, s, NULL); if (c) { snprintf(out, n, "%s", c); ok = true; (*e)->ReleaseStringUTFChars(e, s, c); } (*e)->DeleteLocalRef(e, s); }
-        (*e)->DeleteLocalRef(e, ic); (*e)->DeleteLocalRef(e, in);
-    }
-    if ((*e)->ExceptionCheck(e)) { (*e)->ExceptionClear(e); ok = false; }
-    (*e)->DeleteLocalRef(e, ac);
-    return ok;
 }
 
 /* ---- drawing: the UI fills the content rectangle (below the status bar, above the keyboard) ---- */
@@ -199,6 +200,10 @@ static int32_t on_input(struct android_app *a, AInputEvent *ev) {
     (void)a;
     if (AInputEvent_getType(ev) == AINPUT_EVENT_TYPE_MOTION) {
         int32_t act = AMotionEvent_getAction(ev) & AMOTION_EVENT_ACTION_MASK;
+        if (AMotionEvent_getFlags(ev) & (AMOTION_EVENT_FLAG_WINDOW_IS_OBSCURED | 0x2 /* MotionEvent.FLAG_WINDOW_IS_PARTIALLY_OBSCURED, not in the NDK header */)) {
+            g.scrolling = false; aa_ui_pointer(g.ui, AA_PTR_LEAVE, 0, 0); g.dirty = true; /* another app draws over us: no tap may approve or pair */
+            return 1;
+        }
         double x = ((double)AMotionEvent_getX(ev, 0) - g.app->contentRect.left) / g.scale, y = ((double)AMotionEvent_getY(ev, 0) - g.app->contentRect.top) / g.scale;
         if (act == AMOTION_EVENT_ACTION_DOWN) {
             g.tx = x; g.ty = y; g.scrolling = false;
@@ -294,12 +299,11 @@ void android_main(struct android_app *a) {
     if ((*vm)->AttachCurrentThread(vm, &g.env, NULL) != JNI_OK) return;
     a->onAppCmd = on_cmd; a->onInputEvent = on_input;
     g.dark = night();
+    hide_overlays();
     char url[160] = { 0 }, tok[128] = { 0 };
     bool have = paired_load(url, sizeof url, tok, sizeof tok);
     g.ui = aa_ui_new_remote(have ? url : NULL, have ? tok : NULL, true, true, true, paired_save, NULL);
     memset(tok, 0, sizeof tok);
-    char link[600];
-    if (!have && launch_link(link, sizeof link)) aa_ui_open_link(g.ui, link); /* an aerai://pair link only fills the form */
     int p[2];
     if (pipe(p) == 0) {
         for (int i = 0; i < 2; i++) { fcntl(p[i], F_SETFD, FD_CLOEXEC); fcntl(p[i], F_SETFL, O_NONBLOCK); }
