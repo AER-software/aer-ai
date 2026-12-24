@@ -33,6 +33,11 @@ static aa_canvas CV = { NULL, f_fill, f_stroke, f_seg, f_text, f_measure, f_clip
 static void draw(aa_ui *u, double w, double h) { nR = 0; aa_ui_draw(u, &CV, w, h); }
 static double list_y(const char *title) { for (int i = 0; i < nR; i++) if (R[i].x < 260 && R[i].x > 30 && !strcmp(R[i].s, title)) return R[i].y - 4; return -1; } /* a row's place in the list as last drawn */
 static const rec *find(const char *prefix) { for (int i = nR - 1; i >= 0; i--) if (!strncmp(R[i].s, prefix, strlen(prefix))) return &R[i]; return NULL; }
+static const rec *exact(const char *label) { for (int i = 0; i < nR; i++) if (!strcmp(R[i].s, label)) return &R[i]; return NULL; }
+static bool click_exact(aa_ui *u, const char *label) {
+    const rec *r = exact(label); if (!r) { fprintf(stderr, "  no '%s' on screen\n", label); return false; }
+    aa_ui_pointer(u, AA_PTR_DOWN, r->x + 3, r->y - 4); aa_ui_pointer(u, AA_PTR_UP, r->x + 3, r->y - 4); return true;
+}
 static bool click(aa_ui *u, const char *label) {
     const rec *r = find(label);
     if (!r) { fprintf(stderr, "  no '%s' on screen\n", label); return false; }
@@ -578,6 +583,32 @@ int main(void) {
         CHECK(click(u, "Linked")); draw(u, 1100, 720);
         CHECK(!aa_ui_pinch(u, 2, 500, 400)); /* only the canvas zooms */
         aa_ui_describe(u, d, sizeof d); CHECK(strstr(d, "Selected: Linked") != NULL && !strstr(d, "Canvas:"));
+    }
+    { /* F027 per-message controls: Edit forks a new session with the changed text, Fork starts one from before it, Quote puts the reply in the composer */
+        char se[48]; open_sess(proj, "Edit me", "echo", "", se); CHECK(wait_state(se, "succeeded"));
+        char lk3[96]; snprintf(lk3, sizeof lk3, "aerai://session/%s", se); CHECK(aa_ui_open_link(u, lk3)); aa_ui_refresh(u); draw(u, 1100, 720);
+        const rec *ub = NULL; for (int i = 0; i < nR; i++) if (!strcmp(R[i].s, "go") && R[i].x > 300) ub = &R[i];
+        CHECK(ub != NULL); CHECK(!exact("Edit")); /* only near the message */
+        if (ub) {
+            double gx = ub->x + 3, gy = ub->y - 4;
+            aa_ui_pointer(u, AA_PTR_MOVE, gx, gy); draw(u, 1100, 720); CHECK(exact("Edit") && exact("Fork"));
+            CHECK(click_exact(u, "Edit")); draw(u, 1100, 720);
+            char d[600]; aa_ui_describe(u, d, sizeof d); CHECK(strstr(d, "Editing an earlier message") != NULL);
+            aa_ui_text(u, " again"); aa_ui_key(u, AA_KEY_ENTER, 0); draw(u, 1100, 720);
+            aa_ui_describe(u, d, sizeof d); CHECK(strstr(d, "Started a new session from the earlier message") != NULL && !strstr(d, "Selected: Edit me,"));
+            char *o = NULL; char q[200]; snprintf(q, sizeof q, "{\"session_id\":\"%s\"}", se);
+            CHECK(aer_ai_call(cl, "session.read", q, 10, &o) == AER_AI_OK); CHECK(o && !strstr(o, "go again")); aer_ai_free(o); o = NULL; /* the original is unchanged */
+            CHECK(aer_ai_call(cl, "session.list", "{}", 10, &o) == AER_AI_OK); CHECK(o && strstr(o, "\"parent\":\"") != NULL); aer_ai_free(o); o = NULL;
+            CHECK(aa_ui_open_link(u, lk3)); aa_ui_refresh(u); draw(u, 1100, 720);
+            aa_ui_pointer(u, AA_PTR_MOVE, gx, gy); draw(u, 1100, 720); CHECK(click_exact(u, "Fork")); draw(u, 1100, 720);
+            aa_ui_describe(u, d, sizeof d); CHECK(strstr(d, "Forking from before this message") != NULL);
+            aa_ui_key(u, AA_KEY_ESCAPE, 0); aa_ui_describe(u, d, sizeof d); CHECK(strstr(d, "Cancelled; nothing was changed.") != NULL && strstr(d, "Selected: Edit me,") != NULL);
+            { aa_ui *u2 = aa_ui_new(st, true, false, false); /* a fresh window: the very first move hovers (nothing starts out held) */
+              if (u2) { CHECK(aa_ui_open_link(u2, lk3)); aa_ui_refresh(u2); draw(u2, 1100, 720); aa_ui_pointer(u2, AA_PTR_MOVE, gx, gy); draw(u2, 1100, 720); CHECK(exact("Edit") != NULL); aa_ui_free(u2); }
+              draw(u, 1100, 720); }
+            const rec *rr = find("You asked: go"); CHECK(rr != NULL);
+            if (rr) { aa_ui_pointer(u, AA_PTR_MOVE, rr->x + 3, rr->y - 4); draw(u, 1100, 720); CHECK(click_exact(u, "Quote")); draw(u, 1100, 720); CHECK(find("> You asked: go") != NULL); }
+        }
     }
     { /* F011 the client draws the host's layout: two panes side by side, the focused one is the workspace, clicking the other focuses it */
         char sa[48], sb[48], q[300]; char *o = NULL;

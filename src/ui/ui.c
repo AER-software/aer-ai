@@ -38,7 +38,7 @@ typedef struct {
 typedef struct { char key[48], value[96], source[16], choices[160], desc[200]; bool locked, user_ok, boolean; } set_t; /* one setting as the settings view shows it */
 
 enum { V_WORK, V_INBOX, V_NEW, V_PAIR, V_CANVAS, V_SETTINGS, V_AUTO, V_DISC };
-enum { H_WM = 100, H_TAB = 1, H_SESSION, H_ALLOW, H_DENY, H_CHOICE, H_NEW, H_SEND, H_PROJECT, H_AGENT, H_MODE, H_BACK, H_STOP, H_INPUT, H_CHANGES, H_FSTAGE, H_FUNSTAGE, H_REVIEW, H_COMMIT, H_PALBG, H_PALBOX, H_PALROW, H_TILE, H_PANE, H_PTAB, H_BULK, H_FOPEN, H_HSTAGE, H_MODEL, H_EFFORT, H_MENTION, H_STEPS, H_STPAGE, H_STFAIL, H_STEP, H_HUNSTAGE, H_HDISCARD, H_GROUP, H_SETCHOICE, H_SETRESET, H_SETEDIT, H_HTOGGLE, H_GHEAD, H_RESOLVE, H_GCONT, H_OPENEXT, H_TERM, H_ROOT, H_PALDATE, H_SCHRUN, H_SCHPAUSE, H_ROUTEON, H_DISCON, H_DISCIMP, H_SURFACE, H_DSPLIT, H_HCOLLAPSE, H_SCOPE, H_LINK, H_MOVEBACK };
+enum { H_WM = 100, H_TAB = 1, H_SESSION, H_ALLOW, H_DENY, H_CHOICE, H_NEW, H_SEND, H_PROJECT, H_AGENT, H_MODE, H_BACK, H_STOP, H_INPUT, H_CHANGES, H_FSTAGE, H_FUNSTAGE, H_REVIEW, H_COMMIT, H_PALBG, H_PALBOX, H_PALROW, H_TILE, H_PANE, H_PTAB, H_TURN, H_TEDIT, H_TFORK, H_TQUOTE, H_BULK, H_FOPEN, H_HSTAGE, H_MODEL, H_EFFORT, H_MENTION, H_STEPS, H_STPAGE, H_STFAIL, H_STEP, H_HUNSTAGE, H_HDISCARD, H_GROUP, H_SETCHOICE, H_SETRESET, H_SETEDIT, H_HTOGGLE, H_GHEAD, H_RESOLVE, H_GCONT, H_OPENEXT, H_TERM, H_ROOT, H_PALDATE, H_SCHRUN, H_SCHPAUSE, H_ROUTEON, H_DISCON, H_DISCIMP, H_SURFACE, H_DSPLIT, H_HCOLLAPSE, H_SCOPE, H_LINK, H_MOVEBACK };
 typedef struct { double x, y, w, h; int kind, idx; char ref[96]; int rev; } hit_t;
 typedef struct { char agent[8], id[96], title[120], cwd[200], imported[48]; int64_t updated; bool busy; } disc_t; /* ref/rev: the object drawn */
 
@@ -78,6 +78,7 @@ struct aa_ui {
     double cvx, cvy, cvz; bool cv_fit; int ntl, cv_total; struct { char id[48], title[128], state[24], preview[164]; double x, y; bool match; } tl[256];
     /* F011 the workspace layout "main" (aer-terminal's layout engine on the host): rects in thousandths of the area */
     int npn, lfocus; struct { int id, x, y, w, h, nit, act; char kind[16], ref[200], ik[6][16], ir[6][200]; } pn[16]; /* ik/ir: the stack's items (tabs) */
+    long long redo_seq; int redo_kind; char redo_sid[48]; /* F027 composer sends an edit (1) or a fork (2) of the message at redo_seq */
     bool pdrag; double pa_x, pa_y, pa_w, pa_h; /* F011 a divider held between panes; where the panes area was drawn */
     /* F005 multi-select and F004 drag reorder in the session list */
     char mids[64][48]; int nm; int pmods; int drag_from, drag_to; double down_y, drag_y; bool dragging; int64_t down_ms;
@@ -349,6 +350,7 @@ aa_ui *aa_ui_new(const char *state_dir, bool dark, bool compact, bool touch) {
     aa_ui *u = calloc(1, sizeof *u);
     if (!u) return NULL;
     cpy(u->dir, sizeof u->dir, state_dir);
+    u->tdrag = -1; u->set_edit = -1; u->drag_from = u->drag_to = -1; u->models_for = -1; /* same start as aa_ui_new_remote: nothing held */
     u->dark = dark; u->compact = compact; u->touch = touch; u->hover = u->pressed = -1; u->mode_sel = 1; u->focus_seq = u->focus_hl = -1; u->lfocus = -2;
     aa_theme_init(&u->th, dark);
     aa_ui_refresh(u);
@@ -1104,13 +1106,20 @@ static void transcript(aa_ui *u, aa_canvas *cv, double x, double y, double w, do
         }
         if (eseq == u->focus_hl && top < y + h && yb > y) cv->fill(cv->ctx, x - 12, top, 3, eh + (user ? 12 : 0), 1.5, u->th.accent);
         if (top < y + h && yb > y) {
+            bool text = !strcmp(aj_str(e, "k", ""), "text"), near = hovered(u, H_TURN, i) || hovered(u, H_TEDIT, i) || hovered(u, H_TFORK, i) || hovered(u, H_TQUOTE, i);
             if (user) {
                 double bx = x + w - iw;
                 cv->fill(cv->ctx, bx, top, iw, eh + 12, 8, u->th.raised);
                 wrap(cv, bx + 12, top + 6, iw - 24, t, len, font, col, true);
+                hit(u, bx, top, iw, eh + 12, H_TURN, i);
+                if ((near || u->touch) && eseq > 0 && bx - x > 130) { /* F027: change this message (a fork with the new text) or start over from here */
+                    double ex = bx - 8 - ms(cv, "Edit", AA_FONT_UI) - 24 - 6 - ms(cv, "Fork", AA_FONT_UI) - 24;
+                    ex += button(u, cv, ex, top, "Edit", false, H_TEDIT, i) + 6; button(u, cv, ex, top, "Fork", false, H_TFORK, i);
+                }
             } else {
                 wrap(cv, x, top, iw, t, len, font, col, true);
                 if (cut) tx(cv, x, top + eh - cv->line + cv->ascent, "… (longer output in the full transcript)", AA_FONT_UI, u->th.muted);
+                if (text) { hit(u, x, top, iw, eh, H_TURN, i); if (near) button(u, cv, x + w - ms(cv, "Quote", AA_FONT_UI) - 24, top, "Quote", false, H_TQUOTE, i); }
             }
         }
         yb = top - 6;
@@ -1676,6 +1685,7 @@ static int out_paths(const aa_ui *u, const char *proj, size_t *at, size_t *len) 
     }
     return n;
 }
+static void go_session(aa_ui *u, const char *sid0);
 static void submit(aa_ui *u) {
     if (!u->in_len) return;
     if (u->view == V_PAIR) { do_pair(u); return; }
@@ -1699,6 +1709,13 @@ static void submit(aa_ui *u) {
         aj_free(r);
     } else {
         sess_t *s = sel_sess(u); if (!s) { aa_buf_free(&a); return; }
+        if (u->redo_kind && !strcmp(u->redo_sid, s->id)) { /* F027: an edit or a fork makes a new session; the original stays as it was */
+            aa_buf_puts(&a, "{\"session_id\":"); jesc(&a, s->id);
+            aa_buf_printf(&a, u->redo_kind == 1 ? ",\"turn_seq\":%lld,\"text\":" : ",\"before_seq\":%lld,\"prompt\":", u->redo_seq); jesc(&a, u->input); aa_buf_putc(&a, '}');
+            aj *r = call(u, u->redo_kind == 1 ? "session.edit" : "session.fork", a.p, true);
+            if (r && aj_bool(r, "ok", false)) { u->in_len = u->caret = 0; u->input[0] = 0; u->redo_kind = 0; go_session(u, aj_str(aj_get(r, "session"), "id", "")); snprintf(u->status, sizeof u->status, "Started a new session from the earlier message; the original is unchanged."); }
+            aj_free(r); aa_buf_free(&a); return;
+        }
         dec_t *d = dec_for(u, s->id);
         if (d && !strcmp(d->kind, "question")) { answer(u, d, u->input); u->in_len = u->caret = 0; aa_buf_free(&a); return; }
         aa_buf_puts(&a, "{\"session_id\":"); jesc(&a, s->id); aa_buf_puts(&a, ",\"prompt\":"); jesc(&a, u->input); aa_buf_putc(&a, '}');
@@ -2023,6 +2040,25 @@ static bool activate(aa_ui *u, const hit_t *t) {
     switch (t->kind) {
     case H_TAB: u->view = t->idx; u->detail = false; aa_ui_refresh(u); return true; /* refresh fetches the canvas too */
     case H_TILE: go_session(u, t->ref); return true;
+    case H_TURN: return false;
+    case H_TEDIT: case H_TFORK: case H_TQUOTE: {
+        const aj *e = u->events && t->idx >= 0 && (size_t)t->idx < u->events->len ? aj_at(u->events, (size_t)t->idx) : NULL; sess_t *s = sel_sess(u);
+        if (!e || !s) return true;
+        const char *txt = aj_str(e, "t", "");
+        if (t->kind == H_TQUOTE) { /* the reply as a quote at the caret: "> " before each line */
+            char q[2048]; size_t o = 0;
+            for (const char *p = txt; *p && o + 4 < sizeof q; p++) { if (p == txt || p[-1] == '\n') { q[o++] = '>'; q[o++] = ' '; } if (o + 1 < sizeof q) q[o++] = *p; }
+            if (o + 3 < sizeof q) { q[o++] = '\n'; q[o++] = '\n'; } q[o] = 0;
+            size_t n = strlen(q); if (u->in_len + n < sizeof u->input) { memmove(u->input + u->caret + n, u->input + u->caret, u->in_len - u->caret + 1); memcpy(u->input + u->caret, q, n); u->caret += n; u->in_len += n; }
+            u->input_focus = true; return true;
+        }
+        u->redo_seq = (long long)aj_num(e, "seq", 0); u->redo_kind = t->kind == H_TEDIT ? 1 : 2; cpy(u->redo_sid, sizeof u->redo_sid, s->id);
+        if (t->kind == H_TEDIT) { size_t n = strlen(txt); if (n >= sizeof u->input) n = sizeof u->input - 1; memcpy(u->input, txt, n); u->input[n] = 0; u->in_len = u->caret = n; }
+        else { u->in_len = u->caret = 0; u->input[0] = 0; }
+        snprintf(u->status, sizeof u->status, t->kind == H_TEDIT ? "Editing an earlier message: Return starts a new session from before it with this text (this one stays). Esc cancels."
+                                                               : "Forking from before this message: Return starts a new session with what you type (this one stays). Esc cancels.");
+        u->input_focus = true; return true;
+    }
     case H_PTAB: if (t->idx / 8 < u->npn && t->idx % 8 < u->pn[t->idx / 8].nit) { /* a tab: that item comes to the front of its pane */
             char a[120]; snprintf(a, sizeof a, "{\"name\":\"main\",\"op\":\"activate\",\"pane\":%d,\"index\":%d}", u->pn[t->idx / 8].id, t->idx % 8);
             aj *r = call(u, "layout.edit", a, true);
@@ -2347,6 +2383,7 @@ bool aa_ui_key(aa_ui *u, aa_key k, int mods) {
     case AA_KEY_PAGEDOWN: u->tr_scroll -= u->H * 0.8; if (u->tr_scroll < 0) u->tr_scroll = 0; return true;
     case AA_KEY_TAB: if (u->view == V_PAIR) return false; u->view = (u->view + 1) % 3; if (u->view == V_NEW) u->nproj = 0; aa_ui_refresh(u); return true;
     case AA_KEY_ESCAPE: /* false when there is nothing left to close, so a phone's Back can leave the app */
+        if (u->redo_kind) { u->redo_kind = 0; u->in_len = u->caret = 0; u->input[0] = 0; snprintf(u->status, sizeof u->status, "Cancelled; nothing was changed."); return true; } /* F027 */
         if (u->view == V_PAIR || (u->view == V_WORK && !u->detail)) return false;
         if (u->view != V_WORK) u->view = V_WORK; else u->detail = false;
         return true;

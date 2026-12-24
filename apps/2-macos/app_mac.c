@@ -155,6 +155,8 @@ int main(int argc, char **argv) {
         } else if (!strcmp(argv[i], "--shortcut") && i + 1 < argc) { aa_ui_shortcut(u, argv[++i], AA_MOD_CMD); r = aa_cg_snapshot(u, sw, sh, 2, snap);
         } else if (!strcmp(argv[i], "--type") && i + 1 < argc) { aa_ui_text(u, argv[++i]); r = aa_cg_snapshot(u, sw, sh, 2, snap);
         } else if (!strcmp(argv[i], "--link") && i + 1 < argc) { aa_ui_open_link(u, argv[++i]); r = aa_cg_snapshot(u, sw, sh, 2, snap);
+        } else if (!strcmp(argv[i], "--move") && i + 1 < argc) { /* hover */
+            double x, y; if (sscanf(argv[++i], "%lf,%lf", &x, &y) == 2) { aa_ui_pointer(u, AA_PTR_MOVE, x, y); r = aa_cg_snapshot(u, sw, sh, 2, snap); }
         } else if (!strcmp(argv[i], "--drag") && i + 1 < argc) { /* press at x1,y1, move in steps, release at x2,y2 (dividers, tiles) */
             double x1, y1, x2, y2;
             if (sscanf(argv[++i], "%lf,%lf,%lf,%lf", &x1, &y1, &x2, &y2) == 4) {
