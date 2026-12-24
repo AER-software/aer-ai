@@ -77,6 +77,7 @@ int main(void) {
     if (!cli || !fa) { fprintf(stderr, "AA_CLI/AA_FAKE_AGENT not set\n"); return 1; }
     char tmpl[] = "/tmp/aa_ui_XXXXXX", rbuf[PATH_MAX], *root = realpath(mkdtemp(tmpl), rbuf), st[300], proj[300], cmd[900];
     snprintf(st, sizeof st, "%s/state", root); snprintf(proj, sizeof proj, "%s/proj", root);
+    { char cd[400]; snprintf(cd, sizeof cd, "%s/fake/.claude", root); setenv("CLAUDE_CONFIG_DIR", cd, 1); snprintf(cd, sizeof cd, "%s/fake/.codex", root); setenv("CODEX_HOME", cd, 1); } /* never the person's own history */
     setenv("AER_AI_EXE", cli, 1); setenv("AER_AI_NO_FSYNC", "1", 1); setenv("SHELL", "/bin/sh", 1); /* the host's plain terminals: not the person's own startup files */
     snprintf(cmd, sizeof cmd, "mkdir -p '%s' && cd '%s' && git init -q && git config user.email t@t && git config user.name t && echo x > a && git add a && git commit -qm i", proj, proj);
     CHECK(system(cmd) == 0);
@@ -474,6 +475,29 @@ int main(void) {
         CHECK(click(u, "In order")); draw(u, 1100, 720);
         head = false; for (int i = 0; i < nR; i++) if (R[i].x < 260 && strstr(R[i].s, "proj · ")) head = true;
         CHECK(!head);
+    }
+    { /* F009 Claude Code and Codex sessions on this computer: off until turned on, import, then open */
+        char fp[700]; snprintf(cmd, sizeof cmd, "mkdir -p '%s/fake/.claude/projects/-p' '%s/fake/.codex/sessions/2026/12/01'", root, root); CHECK(system(cmd) == 0);
+        snprintf(fp, sizeof fp, "%s/fake/.claude/projects/-p/11111111-old.jsonl", root);
+        FILE *f = fopen(fp, "w"); CHECK(f != NULL);
+        if (f) { fprintf(f, "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"fix the login bug\"},\"cwd\":\"%s\",\"sessionId\":\"11111111-old\"}\n{\"type\":\"ai-title\",\"aiTitle\":\"Login bug\",\"sessionId\":\"11111111-old\"}\n", proj); fclose(f); }
+        snprintf(cmd, sizeof cmd, "touch -t 202601010000 '%s'", fp); CHECK(system(cmd) == 0);
+        snprintf(fp, sizeof fp, "%s/fake/.codex/sessions/2026/12/01/rollout-2026-12-01T10-00-00-cdx-1.jsonl", root);
+        f = fopen(fp, "w"); CHECK(f != NULL);
+        if (f) { fprintf(f, "{\"type\":\"session_meta\",\"payload\":{\"id\":\"cdx-1\",\"cwd\":\"%s\"}}\n{\"type\":\"response_item\",\"payload\":{\"type\":\"message\",\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"add tests\"}]}}\n", proj); fclose(f); }
+        snprintf(cmd, sizeof cmd, "touch -t 202601010000 '%s'", fp); CHECK(system(cmd) == 0);
+        CHECK(aa_ui_shortcut(u, "k", AA_MOD_CMD)); aa_ui_text(u, "Codex sessions"); aa_ui_key(u, AA_KEY_ENTER, 0); draw(u, 1100, 720);
+        CHECK(find("Sessions on this computer") != NULL && find("Login bug") == NULL); /* off: nothing scanned */
+        CHECK(click(u, "Turn on")); draw(u, 1100, 720);
+        CHECK(find("Login bug") != NULL && find("add tests") != NULL);
+        { bool sub = false; for (int i = 0; i < nR; i++) if (!strncmp(R[i].s, "Codex · ", 8) && strstr(R[i].s, "days ago")) sub = true; CHECK(sub); }
+        { const rec *b = NULL; const rec *t = find("Login bug"); for (int i = 0; t && i < nR; i++) if (!strcmp(R[i].s, "Import") && R[i].y > t->y - 12 && R[i].y < t->y + 12) b = &R[i];
+          CHECK(b != NULL); if (b) { aa_ui_pointer(u, AA_PTR_DOWN, b->x + 2, b->y - 4); aa_ui_pointer(u, AA_PTR_UP, b->x + 2, b->y - 4); } draw(u, 1100, 720); }
+        CHECK(find("fix the login bug") != NULL); /* the imported transcript, opened */
+        char *o = NULL; CHECK(aer_ai_call(cl, "sessions.discover", "{}", 10, &o) == AER_AI_OK && o && strstr(o, "imported_as")); aer_ai_free(o);
+        CHECK(aa_ui_shortcut(u, "k", AA_MOD_CMD)); aa_ui_text(u, "Codex sessions"); aa_ui_key(u, AA_KEY_ENTER, 0); draw(u, 1100, 720);
+        CHECK(click(u, "Open")); draw(u, 1100, 720); CHECK(find("fix the login bug") != NULL);
+        CHECK(click(u, "1  Sessions")); draw(u, 1100, 720);
     }
     { /* F085/F087 the Automations view: schedules (pause, resume, run now), routes and sources */
         char *o = NULL, q[700];

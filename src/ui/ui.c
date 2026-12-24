@@ -37,9 +37,10 @@ typedef struct {
 } dec_t;
 typedef struct { char key[48], value[96], source[16], choices[160], desc[200]; bool locked, user_ok, boolean; } set_t; /* one setting as the settings view shows it */
 
-enum { V_WORK, V_INBOX, V_NEW, V_PAIR, V_CANVAS, V_SETTINGS, V_AUTO };
-enum { H_WM = 100, H_TAB = 1, H_SESSION, H_ALLOW, H_DENY, H_CHOICE, H_NEW, H_SEND, H_PROJECT, H_AGENT, H_MODE, H_BACK, H_STOP, H_INPUT, H_CHANGES, H_FSTAGE, H_FUNSTAGE, H_REVIEW, H_COMMIT, H_PALBG, H_PALBOX, H_PALROW, H_TILE, H_PANE, H_BULK, H_FOPEN, H_HSTAGE, H_MODEL, H_EFFORT, H_MENTION, H_STEPS, H_STPAGE, H_STFAIL, H_STEP, H_HUNSTAGE, H_HDISCARD, H_GROUP, H_SETCHOICE, H_SETRESET, H_SETEDIT, H_HTOGGLE, H_GHEAD, H_RESOLVE, H_GCONT, H_OPENEXT, H_TERM, H_ROOT, H_PALDATE, H_SCHRUN, H_SCHPAUSE, H_ROUTEON };
-typedef struct { double x, y, w, h; int kind, idx; char ref[96]; int rev; } hit_t; /* ref/rev: the object drawn */
+enum { V_WORK, V_INBOX, V_NEW, V_PAIR, V_CANVAS, V_SETTINGS, V_AUTO, V_DISC };
+enum { H_WM = 100, H_TAB = 1, H_SESSION, H_ALLOW, H_DENY, H_CHOICE, H_NEW, H_SEND, H_PROJECT, H_AGENT, H_MODE, H_BACK, H_STOP, H_INPUT, H_CHANGES, H_FSTAGE, H_FUNSTAGE, H_REVIEW, H_COMMIT, H_PALBG, H_PALBOX, H_PALROW, H_TILE, H_PANE, H_BULK, H_FOPEN, H_HSTAGE, H_MODEL, H_EFFORT, H_MENTION, H_STEPS, H_STPAGE, H_STFAIL, H_STEP, H_HUNSTAGE, H_HDISCARD, H_GROUP, H_SETCHOICE, H_SETRESET, H_SETEDIT, H_HTOGGLE, H_GHEAD, H_RESOLVE, H_GCONT, H_OPENEXT, H_TERM, H_ROOT, H_PALDATE, H_SCHRUN, H_SCHPAUSE, H_ROUTEON, H_DISCON, H_DISCIMP };
+typedef struct { double x, y, w, h; int kind, idx; char ref[96]; int rev; } hit_t;
+typedef struct { char agent[8], id[96], title[120], cwd[200], imported[48]; int64_t updated; bool busy; } disc_t; /* ref/rev: the object drawn */
 
 #define MAXS 512
 #define MAXD 128
@@ -86,6 +87,7 @@ struct aa_ui {
     struct { int index; bool ok; char op[24], detail[160]; long tp, tf; } st[15]; char st_final[200], *st_out;
     /* F014 settings view: the effective value of each setting and where it came from; edits go to the user layer */
     /* F085/F087 the Automations view: schedules, routes (event -> agent) and the sources they listen to */
+    int ndisc; bool disc_on; disc_t disc[24]; /* F009 */
     int nsch, nrt, nsrc; struct { char id[48], name[120], desc[200], next[64], last[48]; bool paused; } sch[16];
     struct { char id[48], desc[240]; bool on; } rt[16]; struct { char name[120], kind[16], problem[160]; bool working; } src[16];
     int nset, set_edit; char set_buf[200]; double set_scroll; /* set_edit: the row whose value is being typed, -1 none */ set_t set[24];
@@ -1118,6 +1120,51 @@ static void auto_view(aa_ui *u, aa_canvas *cv, double x, double y, double w, dou
     }
     cv->unclip(cv->ctx);
 }
+/* F009 Claude Code and Codex sessions kept on this computer (opt-in; the host scans nothing while off) */
+static void disc_load(aa_ui *u) {
+    u->ndisc = 0; u->disc_on = false;
+    aj *r = call(u, "sessions.discover", "{\"limit\":24}", false);
+    u->disc_on = r && aj_bool(r, "enabled", false);
+    for (const aj *x = r && aj_get(r, "sessions") ? aj_get(r, "sessions")->child : NULL; x && u->ndisc < 24; x = x->next) {
+        disc_t *d = &u->disc[u->ndisc++];
+        cpy(d->agent, sizeof d->agent, aj_str(x, "agent", "")); cpy(d->id, sizeof d->id, aj_str(x, "native_id", ""));
+        cpy_shown(d->title, sizeof d->title, aj_str(x, "title", "")); cpy_shown(d->cwd, sizeof d->cwd, aj_str(x, "cwd", ""));
+        cpy(d->imported, sizeof d->imported, aj_str(x, "imported_as", "")); d->updated = (int64_t)aj_num(x, "updated", 0); d->busy = aj_bool(x, "busy", false);
+    }
+    aj_free(r);
+}
+static void ago(char *o, size_t n, int64_t ms) {
+    long long s = ms > 0 ? (long long)time(NULL) - ms / 1000 : -1;
+    if (s < 0) snprintf(o, n, "unknown time");
+    else if (s < 90) snprintf(o, n, "just now");
+    else if (s < 5400) snprintf(o, n, "%lld min ago", s / 60);
+    else if (s < 129600) snprintf(o, n, "%lld h ago", s / 3600);
+    else snprintf(o, n, "%lld days ago", s / 86400);
+}
+static void disc_view(aa_ui *u, aa_canvas *cv, double x, double y, double w, double h) {
+    cv->fill(cv->ctx, x, y, w, h, 0, u->th.bg);
+    cv->clip(cv->ctx, x, y, w, h);
+    double pad = 24, yy = y + 16, bh = u->touch ? 44 : 28;
+    tx(cv, x + pad, yy + cv->ascent, "Sessions on this computer", AA_FONT_BOLD, u->th.text); yy += cv->line + 10;
+    if (!u->disc_on) {
+        tx_fit(cv, x + pad, yy + cv->ascent, w - 2 * pad, "aer ai reads Claude Code and Codex session files only after you turn this on.", AA_FONT_UI, u->th.muted); yy += cv->line + 10;
+        button(u, cv, x + pad, yy, "Turn on", false, H_DISCON, 0);
+        cv->unclip(cv->ctx); return;
+    }
+    if (!u->ndisc) tx(cv, x + pad, yy + cv->ascent, "No Claude Code or Codex sessions found.", AA_FONT_UI, u->th.muted);
+    for (int i = 0; i < u->ndisc; i++) {
+        const char *lab = u->disc[i].imported[0] ? "Open" : "Import";
+        double bw = ms(cv, "Import", AA_FONT_UI) + 24;
+        tx_fit(cv, x + pad, yy + cv->ascent, w - 2 * pad - bw - 16, u->disc[i].title[0] ? u->disc[i].title : u->disc[i].id, AA_FONT_UI, u->th.text);
+        button_ref(u, cv, x + w - pad - bw, yy - 4, lab, false, H_DISCIMP, i, u->disc[i].id, 0);
+        yy += cv->line + 4;
+        char when[32], sub[400]; ago(when, sizeof when, u->disc[i].updated);
+        snprintf(sub, sizeof sub, "%s · %s · %s%s", strcmp(u->disc[i].agent, "codex") ? "Claude Code" : "Codex", u->disc[i].cwd, when, u->disc[i].busy ? " · in use (opens read-only)" : "");
+        tx_fit(cv, x + pad, yy + cv->ascent, w - 2 * pad - bw - 16, sub, AA_FONT_UI, u->th.muted);
+        yy += cv->line + bh / 2 + 8;
+    }
+    cv->unclip(cv->ctx);
+}
 static void settings_load(aa_ui *u) {
     u->nset = 0;
     aj *r = call(u, "settings.get", "{}", false);
@@ -1330,6 +1377,7 @@ static void draw_views(aa_ui *u, aa_canvas *cv, double w, double h) {
     if (u->view == V_CANVAS) { canvas_view(u, cv, 0, top, w, bh); return; }
     if (u->view == V_SETTINGS) { settings_view(u, cv, 0, top, w, bh); return; }
     if (u->view == V_AUTO) { auto_view(u, cv, 0, top, w, bh); return; }
+    if (u->view == V_DISC) { disc_view(u, cv, 0, top, w, bh); return; }
     if (u->compact) {
         if (u->detail && sel_sess(u)) workspace_main(u, cv, 0, top, w, bh);
         else session_list(u, cv, 0, top, w, bh);
@@ -1463,8 +1511,8 @@ static void submit(aa_ui *u) {
 static size_t prev_cp(const char *s, size_t i);
 /* ---------- F008 palette and shortcuts ---------- */
 enum { PK_ACTION, PK_SESSION, PK_HIT, PK_TERM };
-enum { A_NEW, A_INBOX, A_SESSIONS, A_CHANGES, A_BACK, A_STOP, A_RETRY, A_FORK, A_SETTINGS, A_MERGE, A_REBASE, A_AUTO, A__N };
-static const char *const ACTIONS[A__N] = { "New session", "Inbox", "Sessions", "Show changes / transcript", "Back to the previous session", "Stop this session", "Retry the last message", "Fork this session with the composer text", "Settings", "Merge the branch named in the composer into this session", "Rebase this session onto the branch named in the composer", "Automations" };
+enum { A_NEW, A_INBOX, A_SESSIONS, A_CHANGES, A_BACK, A_STOP, A_RETRY, A_FORK, A_SETTINGS, A_MERGE, A_REBASE, A_AUTO, A_DISC, A__N };
+static const char *const ACTIONS[A__N] = { "New session", "Inbox", "Sessions", "Show changes / transcript", "Back to the previous session", "Stop this session", "Retry the last message", "Fork this session with the composer text", "Settings", "Merge the branch named in the composer into this session", "Rebase this session onto the branch named in the composer", "Automations", "Claude Code and Codex sessions on this computer" };
 static const char *const BIND_ACTIONS[] = { "palette", "new", "inbox", "changes", NULL };
 static const char *const BIND_DEFAULT[] = { "k", "n", "i", "g", NULL };
 static const char *const RESERVED[] = { "q", "w", "v", "c", "x", "a", "z", NULL }; /* the platform's own Cmd/Ctrl keys */
@@ -1616,6 +1664,7 @@ static void run_action(aa_ui *u, int a) {
           aj_free(r); aa_ui_refresh(u); }
         break;
     case A_AUTO: u->view = V_AUTO; auto_load(u); break;
+    case A_DISC: u->view = V_DISC; disc_load(u); break;
     case A_SETTINGS: u->view = V_SETTINGS; u->set_edit = -1; settings_load(u); break;
     case A_FORK: /* F027: a new session in the same folder that starts from a labelled summary of this one */
         if (!u->sel[0]) break;
@@ -1746,6 +1795,19 @@ static bool activate(aa_ui *u, const hit_t *t) {
         aj *r = call(u, rt ? "routes.update" : t->kind == H_SCHRUN ? "schedule.run" : t->rev ? "schedule.resume" : "schedule.pause", a.p, true); aa_buf_free(&a);
         if (r && aj_bool(r, "ok", false) && t->kind == H_SCHRUN) snprintf(u->status, sizeof u->status, "Started a run of %.80s.", u->sch[t->idx].name);
         aj_free(r); auto_load(u); return true; }
+    case H_DISCON: { /* the person's explicit opt-in */
+        aj *r = call(u, "settings.set", "{\"layer\":\"user\",\"key\":\"discovery.external\",\"value\":\"true\"}", true); aj_free(r); disc_load(u); return true; }
+    case H_DISCIMP: { /* bound to the session drawn: a reload can reorder the rows */
+        if (t->idx >= u->ndisc || strcmp(t->ref, u->disc[t->idx].id)) return true;
+        const char *sid = u->disc[t->idx].imported; aj *r = NULL;
+        if (!sid[0]) {
+            aa_buf a = {0}; aa_buf_puts(&a, "{\"agent\":"); jesc(&a, u->disc[t->idx].agent); aa_buf_puts(&a, ",\"native_id\":"); jesc(&a, t->ref); aa_buf_putc(&a, '}');
+            r = call(u, "sessions.import", a.p, true); aa_buf_free(&a);
+            sid = r && aj_bool(r, "ok", false) ? aj_str(aj_get(r, "session"), "id", "") : "";
+            if (*sid && aj_bool(r, "read_only", false)) snprintf(u->status, sizeof u->status, "Imported read-only: that session is still in use elsewhere.");
+        }
+        if (*sid) { cpy(u->sel, sizeof u->sel, sid); u->view = V_WORK; u->detail = true; u->tr_scroll = 0; }
+        aj_free(r); aa_ui_refresh(u); return true; }
     case H_PALDATE: if (u->pal && t->idx >= 0 && t->idx < 4) { /* drop the query's date words, then add the chosen one */
         static const char *const dw[4] = { "", "since:1d", "since:7d", "since:30d" };
         char nq[sizeof u->pq]; size_t nl = 0;
