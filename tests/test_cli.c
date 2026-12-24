@@ -115,13 +115,15 @@ int main(void) {
         CHECK(run(c) == 0);
         snprintf(c, sizeof c, "AER_AI_NO_FSYNC=1 AA_FAKE_AGENT='%s' '%s' --state '%s' doctor >/dev/null && '%s' --state '%s' host stop >/dev/null", fa, ub, st2, ub, st2); CHECK(run(c) == 0);
         snprintf(c, sizeof c, "'%s' update check '%s/new.json'", ub, up); CHECK(run(c) == 0 && strstr(out, "update is available"));
-        snprintf(c, sizeof c, "'%s' update apply '%s/new.json'", ub, up); CHECK(run(c) == 0 && strstr(out, "Would keep"));
+        snprintf(c, sizeof c, "'%s' update apply '%s/new.json' --yes", ub, up); CHECK(run(c) == 1 && strstr(out, "cannot be shown") && strstr(out, "Not applied")); /* not signed by this program's developer: refused */
+        snprintf(c, sizeof c, "%s.previous", ub); CHECK(stat(c, &sb) != 0);
+        snprintf(c, sizeof c, "'%s' update apply '%s/new.json' --trust-unsigned", ub, up); CHECK(run(c) == 0 && strstr(out, "Would keep"));
         snprintf(c, sizeof c, "%s.previous", ub); CHECK(stat(c, &sb) != 0); /* a preview changes nothing */
         snprintf(c, sizeof c, "'%s' update check '%s/esc.json' 2>&1", ub, up); CHECK(run(c) == 1 && strstr(out, "a name next to it"));
-        snprintf(c, sizeof c, "cp '%s/aer-ai-pkg' '%s/keep' && printf x >> '%s/aer-ai-pkg' && '%s' update apply '%s/new.json' --yes 2>&1; r=$?; mv '%s/keep' '%s/aer-ai-pkg'; exit $r", up, up, up, ub, up, up, up);
+        snprintf(c, sizeof c, "cp '%s/aer-ai-pkg' '%s/keep' && printf x >> '%s/aer-ai-pkg' && '%s' update apply '%s/new.json' --yes --trust-unsigned 2>&1; r=$?; mv '%s/keep' '%s/aer-ai-pkg'; exit $r", up, up, up, ub, up, up, up);
         CHECK(run(c) == 1 && strstr(out, "does not match")); /* a changed package is refused */
         snprintf(c, sizeof c, "%s.previous", ub); CHECK(stat(c, &sb) != 0);
-        snprintf(c, sizeof c, "printf 'half' > '%s.new' && '%s' update apply '%s/new.json' --yes", ub, ub, up); /* an earlier update stopped half way */
+        snprintf(c, sizeof c, "printf 'half' > '%s.new' && '%s' update apply '%s/new.json' --yes --trust-unsigned", ub, ub, up); /* an earlier update stopped half way */
         CHECK(run(c) == 0 && strstr(out, "Updated to 9.9.9"));
         snprintf(c, sizeof c, "%s.previous", ub); CHECK(stat(c, &sb) == 0 && (sb.st_mode & 0111));
         snprintf(c, sizeof c, "%s.new", ub); CHECK(stat(c, &sb) != 0);
@@ -131,6 +133,18 @@ int main(void) {
         snprintf(c, sizeof c, "%s.previous", ub); CHECK(stat(c, &sb) != 0);
         snprintf(c, sizeof c, "AER_AI_NO_FSYNC=1 AA_FAKE_AGENT='%s' '%s' --state '%s' --json doctor && '%s' --state '%s' host stop >/dev/null", fa, ub, st2, ub, st2); CHECK(run(c) == 0 && strstr(out, "\"fixture\"")); /* the version before reads the same data */
         snprintf(c, sizeof c, "'%s' update rollback --yes 2>&1", ub); CHECK(run(c) == 1 && strstr(out, "no previous version"));
+        /* uninstall: refuses while the host runs; keeps the data unless asked; never touches projects */
+        snprintf(c, sizeof c, "AER_AI_NO_FSYNC=1 AA_FAKE_AGENT='%s' '%s' --state '%s' doctor >/dev/null && '%s' --state '%s' uninstall --yes 2>&1", fa, ub, st2, ub, st2);
+        CHECK(run(c) == 1 && strstr(out, "host is running")); CHECK(stat(ub, &sb) == 0);
+        snprintf(c, sizeof c, "'%s' --state '%s' host stop >/dev/null; sleep 1; mkdir -p '%s/proj9' && echo keep > '%s/proj9/f' && '%s' --state '%s' uninstall", ub, st2, root, root, ub, st2);
+        CHECK(run(c) == 0 && strstr(out, "Keeps aer ai's data") && strstr(out, "never touched")); CHECK(stat(ub, &sb) == 0); /* a preview changes nothing */
+        snprintf(c, sizeof c, "'%s' --state '%s' uninstall --yes", ub, st2); CHECK(run(c) == 0 && strstr(out, "data is kept"));
+        CHECK(stat(ub, &sb) != 0);
+        snprintf(c, sizeof c, "%s/journal.aaj", st2); CHECK(stat(c, &sb) == 0);
+        snprintf(c, sizeof c, "cp '%s' '%s' && '%s' --state '%s' uninstall --yes --remove-data", cli, ub, ub, st2); CHECK(run(c) == 0);
+        CHECK(stat(ub, &sb) != 0);
+        snprintf(c, sizeof c, "%s/journal.aaj", st2); CHECK(stat(c, &sb) != 0);
+        snprintf(c, sizeof c, "%s/proj9/f", root); CHECK(stat(c, &sb) == 0);
     }
     snprintf(c, sizeof c, "rm -rf '%s'.before-restore-*", st); if (system(c)) {}
     snprintf(c, sizeof c, "rm -rf '%s'", root);

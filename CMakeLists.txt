@@ -75,6 +75,9 @@ endif()
 
 add_executable(aer-ai src/cli/main.c src/cli/data.c src/cli/update.c)
 target_link_libraries(aer-ai PRIVATE aa_core)
+if(APPLE)
+  target_link_libraries(aer-ai PRIVATE "-framework Security" "-framework CoreFoundation") # F015 update signature check
+endif()
 add_library(aa_ui STATIC src/ui/ui.c)
 target_link_libraries(aa_ui PUBLIC aa_core)
 

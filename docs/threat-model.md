@@ -208,3 +208,7 @@ MCP clients; event sources (HMAC-signed webhooks); scheduled and routed runs.
 
 ## F003 paths outside the project
 - Starting a new session whose task names absolute paths (optionally @-prefixed) outside the chosen project, or with `/..`, first asks: keep them, or remove them from the task. Nothing is sent until the person answers.
+
+## Updates (F015)
+
+`aer-ai update apply` installs only a package whose SHA-256 matches its manifest. The hash proves integrity, not origin, so on macOS the staged file (the exact bytes that get renamed into place) must also pass the system code-signature check and carry the running program's Team ID. Where that cannot be shown (Linux, ad-hoc or unsigned builds) the update is refused unless the person passes `--trust-unsigned`. Nothing is fetched from a network; the previous binary is kept for `update rollback`. Residual risk: a person who vouches for a malicious file with `--trust-unsigned` installs it.

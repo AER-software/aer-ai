@@ -5,10 +5,15 @@
  *                                   checked package in place with one rename (an interrupted update leaves
  *                                   the old binary where it was; a stale <bin>.new is replaced next time)
  *   update rollback [--yes]         put <bin>.previous back
+ *   uninstall [--yes] [--remove-data]  remove this program (and the kept previous version); the data folder stays
+ *                                   unless asked, projects and agent sign-ins are never touched; host stopped
  * The state format does not change between these versions, so the previous binary still reads the data.
- * shortcut: the manifest is not signed, so the hash proves the package is the one the manifest names, not who
- * made it; add a signature check (platform API, no custom crypto) before updates are fetched from a network. */
+ * Who made it: the hash only proves the package is the one its manifest names. On macOS the staged file must pass
+ * the system's code-signature check and carry this program's Team ID; where that cannot be shown (Linux, or an
+ * unsigned / ad-hoc build) apply refuses unless the person vouches for the file with --trust-unsigned. */
 #include "update.h"
+#include "data.h"
+#include "host/server.h"
 #include "core/json.h"
 #include "platform/digest.h"
 #include <errno.h>
@@ -22,7 +27,35 @@
 #include <unistd.h>
 #ifdef __APPLE__
 #include <mach-o/dyld.h>
+/* Security.framework's C API, declared here because its headers need clang blocks (the gcc build compiles this) */
+typedef const void *CFTypeRef; typedef const void *CFURLRef; typedef const void *CFStringRef; typedef const void *CFDictionaryRef; typedef const void *SecStaticCodeRef;
+extern CFURLRef CFURLCreateFromFileSystemRepresentation(const void *alloc, const unsigned char *buf, long len, unsigned char isdir);
+extern const void *CFDictionaryGetValue(CFDictionaryRef d, const void *key);
+extern unsigned char CFStringGetCString(CFStringRef s, char *buf, long cap, unsigned int enc);
+extern void CFRelease(CFTypeRef cf);
+extern int SecStaticCodeCreateWithPath(CFURLRef path, unsigned int flags, SecStaticCodeRef *code);
+extern int SecStaticCodeCheckValidity(SecStaticCodeRef code, unsigned int flags, const void *requirement);
+extern int SecCodeCopySigningInformation(SecStaticCodeRef code, unsigned int flags, CFDictionaryRef *info);
+extern const CFStringRef kSecCodeInfoTeamIdentifier;
 #endif
+/* the Team ID a valid code signature on path names ("" when unsigned, ad-hoc or not valid; always "" off macOS) */
+static void team_of(const char *path, char *out, size_t cap) {
+    out[0] = 0;
+#ifdef __APPLE__
+    CFURLRef url = CFURLCreateFromFileSystemRepresentation(NULL, (const unsigned char *)path, (long)strlen(path), 0);
+    SecStaticCodeRef code = NULL; CFDictionaryRef info = NULL;
+    if (url && !SecStaticCodeCreateWithPath(url, 0, &code) && !SecStaticCodeCheckValidity(code, (1u << 0) | (1u << 4) /* all architectures, strict */, NULL)
+        && !SecCodeCopySigningInformation(code, 1u << 1 /* signing information */, &info) && info) {
+        CFStringRef t = CFDictionaryGetValue(info, kSecCodeInfoTeamIdentifier);
+        if (!t || !CFStringGetCString(t, out, (long)cap, 0x08000100 /* UTF-8 */)) out[0] = 0;
+    }
+    if (info) CFRelease(info);
+    if (code) CFRelease(code);
+    if (url) CFRelease(url);
+#else
+    (void)path; (void)cap;
+#endif
+}
 
 static int read_file(const char *path, char **buf, size_t *n) {
     int fd = open(path, O_RDONLY | O_CLOEXEC); struct stat st;
@@ -93,8 +126,8 @@ static int load(const char *mpath, upd *u) {
 }
 
 int aa_update_cmd(int ac, char **av) {
-    const char *sub = ac > 0 ? av[0] : "", *mpath = NULL; bool yes = false;
-    for (int i = 1; i < ac; i++) { if (!strcmp(av[i], "--yes")) yes = true; else if (!mpath) mpath = av[i]; else { fprintf(stderr, "aer-ai: unexpected %s\n", av[i]); return 2; } }
+    const char *sub = ac > 0 ? av[0] : "", *mpath = NULL; bool yes = false, trust = false;
+    for (int i = 1; i < ac; i++) { if (!strcmp(av[i], "--yes")) yes = true; else if (!strcmp(av[i], "--trust-unsigned")) trust = true; else if (!mpath) mpath = av[i]; else { fprintf(stderr, "aer-ai: unexpected %s\n", av[i]); return 2; } }
     char bin[PATH_MAX], prev[PATH_MAX + 16], neu[PATH_MAX + 16];
     if (self_path(bin, sizeof bin)) { fprintf(stderr, "aer-ai: cannot find this program's own file\n"); return 1; }
     snprintf(prev, sizeof prev, "%s.previous", bin); snprintf(neu, sizeof neu, "%s.new", bin);
@@ -104,22 +137,54 @@ int aa_update_cmd(int ac, char **av) {
         if (rename(prev, bin)) { fprintf(stderr, "aer-ai: could not put the previous version back: %s\n", strerror(errno)); return 1; }
         sync_dir_of(bin); printf("Put the previous version back. Restart the host to use it.\n"); return 0;
     }
-    if (strcmp(sub, "check") && strcmp(sub, "apply")) { fprintf(stderr, "usage: aer-ai update check MANIFEST | apply MANIFEST [--yes] | rollback [--yes]\n"); return 2; }
+    if (strcmp(sub, "check") && strcmp(sub, "apply")) { fprintf(stderr, "usage: aer-ai update check MANIFEST | apply MANIFEST [--yes] [--trust-unsigned] | rollback [--yes]\n"); return 2; }
     if (!mpath) { fprintf(stderr, "aer-ai: name the update's manifest file\n"); return 2; }
     upd u; if (load(mpath, &u)) return 1;
     long cur = vnum(AA_VERSION), want = vnum(u.version);
+    char mine[64], theirs[64]; team_of(bin, mine, sizeof mine); team_of(u.pkg, theirs, sizeof theirs);
+    bool vouched = *mine && !strcmp(mine, theirs);
+    printf(vouched ? "Signed by the same developer as this program (Team ID %s).\n" : "Who made it cannot be shown here (no matching code signature%s).\n", vouched ? mine : *mine ? "" : "; this program is not signed by a developer");
     printf("This is aer-ai %s; the package is %s (%zu bytes, SHA-256 matches its manifest; the manifest is not signed).\n", AA_VERSION, u.version, u.len);
     int rc = 0;
     if (want <= cur) { printf("It is not newer. To go back to the version before an update, use: aer-ai update rollback\n"); rc = !strcmp(sub, "apply"); }
     else if (!strcmp(sub, "check")) printf("An update is available: aer-ai update apply %s\n", mpath);
+    else if (!vouched && !trust) { printf("Not applied. If you know where this package comes from, add --trust-unsigned.\n"); rc = 1; }
     else if (!yes) printf("Would keep %s as %s and put %s in its place. Run again with --yes.\n", bin, prev, u.version);
     else {
         char *cb = NULL; size_t cl = 0;
-        if (read_file(bin, &cb, &cl) || write_exe(neu, u.data, u.len) || write_exe(prev, cb, cl)) { fprintf(stderr, "aer-ai: could not stage the update; this version stays\n"); unlink(neu); rc = 1; }
+        char staged[64] = "";
+        if (read_file(bin, &cb, &cl) || write_exe(neu, u.data, u.len)) { fprintf(stderr, "aer-ai: could not stage the update; this version stays\n"); unlink(neu); rc = 1; }
+        else if (vouched && (team_of(neu, staged, sizeof staged), strcmp(staged, mine))) { fprintf(stderr, "aer-ai: the staged file's signature no longer checks out; this version stays\n"); unlink(neu); rc = 1; } /* what is renamed is what was checked */
+        else if (write_exe(prev, cb, cl)) { fprintf(stderr, "aer-ai: could not keep this version; it stays\n"); unlink(neu); rc = 1; }
         else if (rename(neu, bin)) { fprintf(stderr, "aer-ai: could not put the update in place: %s; this version stays\n", strerror(errno)); unlink(neu); rc = 1; }
         else { sync_dir_of(bin); printf("Updated to %s; the version before is kept as %s. Restart the host to use it.\n", u.version, prev); }
         free(cb);
     }
     free(u.data);
     return rc;
+}
+
+int aa_uninstall_cmd(const char *state, int ac, char **av) {
+    bool yes = false, data = false;
+    for (int i = 0; i < ac; i++) { if (!strcmp(av[i], "--yes")) yes = true; else if (!strcmp(av[i], "--remove-data")) data = true; else { fprintf(stderr, "usage: aer-ai uninstall [--yes] [--remove-data]\n"); return 2; } }
+    char bin[PATH_MAX], prev[PATH_MAX + 16], neu[PATH_MAX + 16]; struct stat st;
+    if (self_path(bin, sizeof bin)) { fprintf(stderr, "aer-ai: cannot find this program's own file\n"); return 1; }
+    snprintf(prev, sizeof prev, "%s.previous", bin); snprintf(neu, sizeof neu, "%s.new", bin);
+    if (!stat(state, &st)) { /* a running host would be left without its program */
+        int lk = aa_host_lock(state);
+        if (lk < 0) { fprintf(stderr, "aer-ai: the host is running; stop it first (aer-ai host stop)\n"); return 1; }
+        close(lk);
+    }
+    if (!yes) {
+        printf("Would remove %s%s.\n", bin, stat(prev, &st) ? "" : " and the version kept before the last update");
+        printf(data ? "Would also remove aer ai's data in %s (previewed by: aer-ai data remove).\n" : "Keeps aer ai's data in %s (add --remove-data to remove it too).\n", state);
+        printf("Project folders and agent sign-ins are never touched. Run again with --yes.\n");
+        return 0;
+    }
+    if (data) { char *rm[] = { (char *)"remove", (char *)"--yes" }; int r = aa_data_cmd(state, 2, rm); if (r) { fprintf(stderr, "aer-ai: the data was not removed, so the program stays\n"); return r; } }
+    unlink(neu); unlink(prev);
+    if (unlink(bin)) { fprintf(stderr, "aer-ai: could not remove %s: %s\n", bin, strerror(errno)); return 1; }
+    sync_dir_of(bin);
+    printf("Removed %s.%s Project folders and agent sign-ins were not touched.\n", bin, data ? "" : " aer ai's data is kept.");
+    return 0;
 }
