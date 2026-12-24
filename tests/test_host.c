@@ -2656,6 +2656,17 @@ char q2[600];
             snprintf(c2, sizeof c2, "cd '%s' && git rev-parse --verify -q 'refs/heads/%s' >/dev/null", sd, br); CHECK(system(c2) == 0);
             rt = call(&CLI, "settings.revert", "{\"layer\":\"user\",\"key\":\"worktree.branch_template\"}"); aj_free(rt);
         }
+        { /* F050 linked folders: a person links extra folders (real paths) and the agent is started with them; unsafe ones refused */
+            char ld[700], lr[PATH_MAX], L1[48]; snprintf(ld, sizeof ld, "%s/linked-docs", root); mkdir(ld, 0755); CHECK(realpath(ld, lr) != NULL);
+            snprintf(qq, sizeof qq, "{\"cwd\":\"%s\",\"agent\":\"fixture\",\"fixture_scenario\":\"echo\",\"title\":\"linked\",\"worktree\":false,\"linked_folders\":[\"%s\"],\"prompt\":\"go\"}", sd, ld); open_sess(qq, L1);
+            if (!pump_until(L1, "succeeded")) { CHECK(false && "linked session did not succeed"); fprintf(stderr, "  state=%s result=%s\n", aj_str(obj_get_s(H, L1), "state", ""), aj_str(obj_get_s(H, L1), "last_result", "")); }
+            { char want[PATH_MAX + 20]; snprintf(want, sizeof want, "(linked: %s)", lr); CHECK(transcript_has(L1, want)); }
+            static const char *const badl[] = { "relative/dir", "/", "/no/such/folder/here", NULL };
+            for (const char *const *b = badl; *b; b++) { snprintf(qq, sizeof qq, "{\"cwd\":\"%s\",\"agent\":\"fixture\",\"worktree\":false,\"linked_folders\":[\"%s\"]}", sd, *b); aj *rl = call(&CLI, "session.open", qq); CHECK(!ok(rl)); aj_free(rl); }
+            snprintf(qq, sizeof qq, "{\"cwd\":\"%s\",\"agent\":\"fixture\",\"worktree\":false,\"linked_folders\":[\"%s\"]}", sd, aa_host_dir(H)); { aj *rl = call(&CLI, "session.open", qq); CHECK_STR(errcode(rl), "permission_denied"); aj_free(rl); } /* the state folder */
+            { aa_caller agl = { "agent", "x", L1, "local-user", "" }; snprintf(qq, sizeof qq, "{\"cwd\":\"%s\",\"agent\":\"fixture\",\"worktree\":false,\"linked_folders\":[\"%s\"]}", sd, ld);
+              aj *rl = call(&agl, "session.open", qq); CHECK_STR(errcode(rl), "permission_denied"); aj_free(rl); } /* agents do not widen their reach */
+        }
         snprintf(qq, sizeof qq, "{\"layer\":\"repository\",\"key\":\"editor.preferred\",\"value\":\"subl\",\"cwd\":\"%s\"}", sd);
         r = call(&CLI, "settings.set", qq); CHECK(ok(r)); aj_free(r);
         snprintf(qq, sizeof qq, "{\"layer\":\"local\",\"key\":\"editor.preferred\",\"value\":\"zed\",\"cwd\":\"%s\"}", sd);

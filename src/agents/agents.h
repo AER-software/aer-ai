@@ -59,6 +59,7 @@ typedef struct {
     const char *const *fixture_extra; /* extra argv for fixture */
     const char *mcp_config;    /* path to MCP config for the approval bridge (claude) */
     bool project_config;       /* F029: the person trusted this project's agent config (hooks, MCP servers, settings) */
+    const char *const *add_dirs; /* F050 linked folders: extra directories the agent may reach (NULL-terminated) */
     const char *deny_tools;    /* F029: comma list of tools this session may not use (claude) */
 } aa_start;
 

@@ -40,6 +40,7 @@ static aj *wait_for(const char *want, const char *id) {
     }
     return NULL; /* stdin closed: host went away */
 }
+static aa_buf linked; /* --add-dir values, echoed back; static so it stays reachable until exit */
 static bool ask_permission(const char *op, const char *detail, char *const *argv) {
     char id[32]; snprintf(id, sizeof id, "perm-%d", ++perm_seq);
     aa_buf b = {0}; aa_jw w; jw_init(&w, &b);
@@ -75,6 +76,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--scenario") && i + 1 < argc) scenario = argv[++i];
         else if (!strcmp(argv[i], "--resume") && i + 1 < argc) resume = argv[++i];
         else if (!strcmp(argv[i], "--model") && i + 1 < argc) model = argv[++i];
+        else if (!strcmp(argv[i], "--add-dir") && i + 1 < argc) { if (linked.n) aa_buf_putc(&linked, ','); aa_buf_puts(&linked, argv[++i]); }
         else if (!strcmp(argv[i], "--bytes") && i + 1 < argc) bytes = atol(argv[++i]);
         else if (!strcmp(argv[i], "--file") && i + 1 < argc) file = argv[++i];
         else if (!strcmp(argv[i], "--content") && i + 1 < argc) content = argv[++i];
@@ -99,7 +101,7 @@ int main(int argc, char **argv) {
         return 0;
     }
     else if (!strcmp(scenario, "reply")) { emit_text(content ? content : ""); result(true, content ? content : ""); } /* answers with --content */
-    else if (!strcmp(scenario, "echo")) { aa_buf t = {0}; aa_buf_printf(&t, "You asked: %s", aa_buf_cstr(&task)); emit_text(aa_buf_cstr(&t)); aa_buf_free(&t); result(true, "done"); }
+    else if (!strcmp(scenario, "echo")) { aa_buf t = {0}; aa_buf_printf(&t, "You asked: %s", aa_buf_cstr(&task)); if (linked.n) aa_buf_printf(&t, " (linked: %s)", aa_buf_cstr(&linked)); emit_text(aa_buf_cstr(&t)); aa_buf_free(&t); result(true, "done"); }
     else if (!strcmp(scenario, "env")) { /* F033 tests: which endpoint settings arrived; secrets shown only as their length */
         static const char *const V[] = { "ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY", "CLAUDE_CODE_USE_BEDROCK", "AWS_REGION", "AWS_PROFILE", "OPENAI_BASE_URL", "CLAUDE_CONFIG_DIR", NULL };
         aa_buf t = {0};

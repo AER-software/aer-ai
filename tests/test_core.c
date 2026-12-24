@@ -330,6 +330,14 @@ static void t_claude_argv(void) { /* F029: project hooks/MCP off unless trusted;
     CHECK(aa_build_argv(p, "/usr/bin/claude", &st, &v, &why) == 0);
     CHECK(!argv_has(&v, "--setting-sources", NULL) && !argv_has(&v, "--strict-mcp-config", NULL) && argv_has(&v, "--disallowedTools", "Bash,WebFetch"));
     aa_strv_free(&v);
+    { /* F050 linked folders reach claude and codex as --add-dir; an agent without a way to honour them is refused */
+        const char *dirs[] = { "/tmp/docs", "/tmp/shared lib", NULL }; st.add_dirs = dirs; v = (aa_strv){0};
+        CHECK(aa_build_argv(p, "/usr/bin/claude", &st, &v, &why) == 0 && argv_has(&v, "--add-dir", "/tmp/docs") && argv_has(&v, "--add-dir", "/tmp/shared lib")); aa_strv_free(&v); v = (aa_strv){0};
+        const aa_profile *cx = aa_profile_find("codex"); st.deny_tools = NULL;
+        CHECK(cx && aa_build_argv(cx, "/usr/bin/codex", &st, &v, &why) == 0 && argv_has(&v, "--add-dir", "/tmp/docs")); aa_strv_free(&v); v = (aa_strv){0};
+        const aa_profile *gm = aa_profile_find("gemini"); st.mode = AM_FULL;
+        CHECK(gm && aa_build_argv(gm, "/usr/bin/gemini", &st, &v, &why) != 0 && why && strstr(why, "linked folders")); aa_strv_free(&v);
+    }
 }
 static aj *yp(const char *s, char *err) { return aa_yaml_parse(s, strlen(s), err, 200); }
 static void t_yaml(void) {

@@ -212,8 +212,25 @@ int cmd_open_session(aa_host *h, const aa_caller *c, const aj *a, char sid[48], 
     if (sarg(a, "account")) { if (terminal) FAIL(E_INVALID, "a terminal has no agent account"); int ar = cmd_account_check(h, p->id, sarg(a, "account"), err); if (ar) return ar; } /* F030 */
     char endp[300] = ""; /* F033: the endpoint that will receive this session's data */
     if (sarg(a, "provider_id")) { if (terminal) FAIL(E_INVALID, "a terminal has no provider"); int pr = cmd_provider_check(h, p->id, sarg(a, "provider_id"), endp, sizeof endp, err); if (pr) return pr; }
+    aj *linked = NULL; /* F050 linked folders: a person names extra directories the agent may reach */
+    if (aj_get(a, "linked_folders")) {
+        const aj *lf = aj_get(a, "linked_folders");
+        if (c && c->session_id) FAIL(E_DENIED, "a person links folders to a session");
+        if (terminal) FAIL(E_INVALID, "a terminal has no agent to give folders to");
+        if (lf->len > 8) FAIL(E_INVALID, "at most 8 linked folders");
+        linked = aj_new(AJ_ARR);
+        char sd[PATH_MAX]; if (!realpath(aa_host_dir(h), sd)) snprintf(sd, sizeof sd, "%s", aa_host_dir(h));
+        for (const aj *x = lf->child; x; x = x->next) {
+            char rp[PATH_MAX]; struct stat lst; size_t L = strlen(sd);
+            if (x->t != AJ_STR || x->s[0] != '/' || !realpath(x->s, rp) || stat(rp, &lst) || !S_ISDIR(lst.st_mode)) { aj_free(linked); FAIL(E_INVALID, "linked folders are existing absolute folder paths"); }
+            if (!strcmp(rp, "/") || (!strncmp(rp, sd, L) && (rp[L] == 0 || rp[L] == '/')) || (!strncmp(sd, rp, strlen(rp)) && sd[strlen(rp)] == '/')) { aj_free(linked); FAIL(E_DENIED, "%s cannot be linked (the whole disk or the aer ai state folder)", rp); }
+            if (strchr(rp, '\n')) { aj_free(linked); FAIL(E_INVALID, "folder names with line breaks cannot be linked"); }
+            aj_push(linked, aj_new_str(rp));
+        }
+    }
     aa_host_new_id(h, "s", sid);
     aj *s = aj_new(AJ_OBJ);
+    if (linked) aj_set(s, "linked_folders", linked); /* owned by s from here, so every later failure frees it; shortcut: forks and tagged children do not inherit them (narrower is safer) */
     char defwt[8]; cmd_setting(h, real, "session.worktree", defwt, sizeof defwt);
     bool want_wt = aj_bool(a, "worktree", !strcmp(defwt, "true") && repo.is_git && !terminal) || aj_bool(a, "isolate", false);
     char path[PATH_MAX]; snprintf(path, sizeof path, "%s", real);

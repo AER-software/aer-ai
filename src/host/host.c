@@ -792,6 +792,9 @@ static int spawn_agent(aa_host *h, const char *sid, int job, aj *s, const aa_pro
     const char *extra[32]; size_t ne = 0;
     for (const aj *x = aj_get(s, "fixture_args") ? aj_get(s, "fixture_args")->child : NULL; x && ne < 31; x = x->next) extra[ne++] = x->s;
     extra[ne] = NULL; stt.fixture_extra = extra;
+    const char *dirs[9]; size_t nd = 0;
+    for (const aj *x = aj_get(s, "linked_folders") ? aj_get(s, "linked_folders")->child : NULL; x && nd < 8; x = x->next) if (x->t == AJ_STR) dirs[nd++] = x->s;
+    dirs[nd] = NULL; if (nd) stt.add_dirs = dirs;
     char mcp[PATH_MAX];
     if (p->proto == AP_CLAUDE_STREAM && h->self_exe[0]) {
         snprintf(mcp, sizeof mcp, "%s/mcp-%s.json", h->dir, sid);

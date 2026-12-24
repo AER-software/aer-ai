@@ -165,12 +165,14 @@ int aa_build_terminal_argv(const aa_profile *p, const char *exe, const aa_start 
         if (st->model) { aa_strv_push(a, "--model"); aa_strv_push(a, st->model); }
         if (!st->project_config) { aa_strv_push(a, "--setting-sources"); aa_strv_push(a, "user"); aa_strv_push(a, "--strict-mcp-config"); } /* F029 holds here too */
         if (st->deny_tools && *st->deny_tools) { aa_strv_push(a, "--disallowedTools"); aa_strv_push(a, st->deny_tools); }
+        for (const char *const *d = st->add_dirs; d && *d; d++) { aa_strv_push(a, "--add-dir"); aa_strv_push(a, *d); }
         aa_strv_push(a, "--permission-mode");
         aa_strv_push(a, st->mode == AM_PLAN ? "plan" : st->mode == AM_AUTO ? "acceptEdits" : st->mode == AM_FULL ? "bypassPermissions" : "default");
         return 0;
     case AP_CODEX_JSONL:
         if (st->deny_tools && *st->deny_tools) { *why = "codex's terminal has no way to deny single tools; keep this session in chat"; return -1; }
         aa_strv_push(a, "resume"); aa_strv_push(a, st->resume_id);
+        for (const char *const *d = st->add_dirs; d && *d; d++) { aa_strv_push(a, "--add-dir"); aa_strv_push(a, *d); }
         aa_strv_push(a, "--sandbox"); aa_strv_push(a, st->mode == AM_FULL ? "danger-full-access" : st->mode == AM_AUTO ? "workspace-write" : "read-only");
         aa_strv_push(a, "--ask-for-approval"); aa_strv_push(a, st->mode == AM_FULL ? "never" : "on-request");
         return 0;
@@ -181,9 +183,11 @@ int aa_build_argv(const aa_profile *p, const char *exe, const aa_start *st, aa_s
     *why = NULL;
     if (st->resume_id && !resume_id_ok(st->resume_id)) { *why = "the session id to resume is not a valid id"; return -1; }
     if (st->deny_tools && *st->deny_tools && p->proto != AP_CLAUDE_STREAM && p->proto != AP_FIXTURE) { *why = "this agent has no way to deny single tools, and this session has tools denied"; return -1; } /* fail closed */
+    if (st->add_dirs && *st->add_dirs && p->proto != AP_CLAUDE_STREAM && p->proto != AP_CODEX_JSONL && p->proto != AP_FIXTURE) { *why = "this agent has no way to reach linked folders, and this session has some"; return -1; }
     aa_strv_push(a, exe);
     switch (p->proto) {
     case AP_FIXTURE:
+        for (const char *const *d = st->add_dirs; d && *d; d++) { aa_strv_push(a, "--add-dir"); aa_strv_push(a, *d); }
         aa_strv_push(a, "--scenario"); aa_strv_push(a, st->fixture_scenario ? st->fixture_scenario : "echo");
         if (st->model) { aa_strv_push(a, "--model"); aa_strv_push(a, st->model); }
         if (st->resume_id) { aa_strv_push(a, "--resume"); aa_strv_push(a, st->resume_id); }
@@ -202,6 +206,7 @@ int aa_build_argv(const aa_profile *p, const char *exe, const aa_start *st, aa_s
             aa_strv_push(a, "--strict-mcp-config");
         }
         if (st->deny_tools && *st->deny_tools) { aa_strv_push(a, "--disallowedTools"); aa_strv_push(a, st->deny_tools); }
+        for (const char *const *d = st->add_dirs; d && *d; d++) { aa_strv_push(a, "--add-dir"); aa_strv_push(a, *d); }
         aa_strv_push(a, "--permission-mode");
         switch (st->mode) {
         case AM_PLAN: aa_strv_push(a, "plan"); break;
@@ -226,6 +231,7 @@ int aa_build_argv(const aa_profile *p, const char *exe, const aa_start *st, aa_s
         aa_strv_push(a, "--sandbox");
         /* codex exec has no interactive approval channel: Ask first is enforced read-only (F019) */
         aa_strv_push(a, st->mode == AM_FULL ? "danger-full-access" : st->mode == AM_AUTO ? "workspace-write" : "read-only");
+        for (const char *const *d = st->add_dirs; d && *d; d++) { aa_strv_push(a, "--add-dir"); aa_strv_push(a, *d); } /* codex exec --add-dir (from Codex docs; not run here) */
         aa_strv_push(a, st->task ? st->task : "");
         return 0;
     case AP_ACP: case AP_PTY:
