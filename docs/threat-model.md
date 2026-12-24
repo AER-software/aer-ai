@@ -194,3 +194,9 @@ MCP clients; event sources (HMAC-signed webhooks); scheduled and routed runs.
 - Imported-session follow fails closed: an unreadable file or discovery turned off stops following but keeps the session read-only; only a fresh successful look showing 15 s of quiet makes it writable.
 - Settings account layer: <state>/account.conf (0600, written atomically, no symlinks followed), below organization policy so a policy still wins; agents cannot set it; per-computer keys (discovery.external) are refused there.
 - Linked folders (F050) widen what an agent can reach, so only a person sets them at session.open; each is resolved to its real path and refused if it is the whole disk or the state folder (or contains it); forks and tagged children do not inherit them. The same check runs again before every agent start, and a folder whose real path changed since it was linked refuses the start; the agent itself still resolves the path after that check (an inherent window).
+
+## F015 backup, restore, data removal
+- All three need the host stopped: they take the host's lock, so a host cannot start mid-copy and a live journal is never copied half-written.
+- A backup is used only when every file named in its MANIFEST hashes to the recorded SHA-256 and no listed path is absolute, has `..`, or leaves `repos/`; anything else refuses with nothing changed. The hash guards against damage, not an attacker who can rewrite both the files and the manifest; a backup folder deserves the same protection as the state folder.
+- The restore preview opens a throwaway copy, never the live state, so reading a bad backup cannot change it. The replaced files are kept beside the state folder before anything is overwritten.
+- `remove` refuses a folder without a journal or checkpoint (and `/` or the home folder), deletes only inside the state folder, does not follow symlinks (nftw FTW_PHYS), and keeps a managed copy that has uncommitted work or that git cannot read.

@@ -64,6 +64,33 @@ int main(void) {
     usleep(300000);
     snprintf(c, sizeof c, "'%s' --state '%s' --json host status", cli, st);
     run(c); CHECK(strstr(out, "false") != NULL);
+    /* F015 data: refuses while a host runs; backup, preview, restore with the old files kept; tamper check; removal */
+    snprintf(c, sizeof c, "AER_AI_NO_FSYNC=1 AA_FAKE_AGENT='%s' '%s' --state '%s' doctor >/dev/null && '%s' --state '%s' data backup '%s/bk' 2>&1", fa, cli, st, cli, st, root);
+    CHECK(run(c) == 1 && strstr(out, "host is running"));
+    snprintf(c, sizeof c, "'%s' --state '%s' host stop >/dev/null; sleep 1; '%s' --state '%s' data backup '%s/bk'", cli, st, cli, st, root);
+    CHECK(run(c) == 0 && strstr(out, "Backed up"));
+    snprintf(c, sizeof c, "%s/bk/MANIFEST", root); CHECK(stat(c, &sb) == 0);
+    snprintf(c, sizeof c, "'%s' --state '%s' data restore '%s/bk'", cli, st, root);
+    CHECK(run(c) == 0 && strstr(out, "Nothing changed") && strstr(out, "What changes"));
+    snprintf(c, sizeof c, "'%s' --state '%s' data restore '%s/bk' --yes", cli, st, root);
+    CHECK(run(c) == 0 && strstr(out, "previous files are in"));
+    snprintf(c, sizeof c, "ls -d '%s'.before-restore-* >/dev/null", st); CHECK(run(c) == 0);
+    snprintf(c, sizeof c, "echo x >> '%s/bk/journal.aaj'; '%s' --state '%s' data restore '%s/bk' --yes 2>&1", root, cli, st, root);
+    CHECK(run(c) == 1 && strstr(out, "did not check out"));
+    snprintf(c, sizeof c, "'%s' --state '%s/nowhere' data remove --yes 2>&1", cli, root);
+    CHECK(run(c) == 1 && strstr(out, "does not look like"));
+    /* a managed copy with uncommitted work survives removal; a clean one does not */
+    snprintf(c, sizeof c, "cd '%s' && mkdir -p worktrees && for w in dirty clean; do git init -q worktrees/$w && git -C worktrees/$w -c user.name=t -c user.email=t@t commit -q --allow-empty -m i; done && echo w > worktrees/dirty/f", st);
+    CHECK(run(c) == 0);
+    snprintf(c, sizeof c, "'%s' --state '%s' data remove", cli, st);
+    CHECK(run(c) == 0 && strstr(out, "Nothing changed") && strstr(out, "worktrees/dirty"));
+    snprintf(c, sizeof c, "%s/journal.aaj", st); CHECK(stat(c, &sb) == 0);
+    snprintf(c, sizeof c, "'%s' --state '%s' data remove --yes", cli, st);
+    CHECK(run(c) == 0);
+    snprintf(c, sizeof c, "%s/journal.aaj", st); CHECK(stat(c, &sb) != 0);
+    snprintf(c, sizeof c, "%s/worktrees/dirty/f", st); CHECK(stat(c, &sb) == 0);
+    snprintf(c, sizeof c, "%s/worktrees/clean", st); CHECK(stat(c, &sb) != 0);
+    snprintf(c, sizeof c, "rm -rf '%s'.before-restore-*", st); if (system(c)) {}
     snprintf(c, sizeof c, "rm -rf '%s'", root);
     if (system(c)) {}
     return T_DONE();

@@ -73,7 +73,7 @@ else()
   message(STATUS "aer-terminal core not found at ${AA_AER_TERMINAL_DIR}: terminal.screen is unavailable")
 endif()
 
-add_executable(aer-ai src/cli/main.c)
+add_executable(aer-ai src/cli/main.c src/cli/data.c)
 target_link_libraries(aer-ai PRIVATE aa_core)
 add_library(aa_ui STATIC src/ui/ui.c)
 target_link_libraries(aa_ui PUBLIC aa_core)
