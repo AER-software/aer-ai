@@ -2,6 +2,7 @@
  * 0 ok, 1 internal, 2 usage/invalid, 3 not found, 4 denied, 5 conflict, 6 unavailable,
  * 7 timeout, 8 host unreachable. version/help/completion never start the host. */
 #include "data.h"
+#include "update.h"
 #include "aer_ai/aer_ai.h"
 #include "api/cmd.h"
 #include "core/json.h"
@@ -43,6 +44,7 @@ static int usage(void) {
 "Host and integration\n"
 "  host serve [--idle-exit MS] | host list | host stop | host status\n"
 "  data backup DIR | data restore DIR [--yes] | data remove [--yes]   (host stopped; previews first)\n"
+"  update check MANIFEST | update apply MANIFEST [--yes] | update rollback [--yes]   (local package, SHA-256 checked)\n"
 "  mcp serve --stdio            MCP server (Diri-compatible tool names)\n"
 "  call COMMAND [JSON]          any command (see `aer-ai commands`)\n"
 "  commands | completion bash|zsh | version | help\n"
@@ -265,6 +267,7 @@ int main(int argc, char **argv) {
     }
     if (!g_state[0] && aa_default_state_dir(g_state, sizeof g_state)) { fputs("aer-ai: cannot determine a state directory (set AER_AI_STATE)\n", stderr); return 2; }
     if (!strcmp(cmd, "host")) return host_cmd(ac, av);
+    if (!strcmp(cmd, "update")) return aa_update_cmd(ac, av); /* F015: never starts the host */
     if (!strcmp(cmd, "data")) return aa_data_cmd(g_state, ac, av); /* F015: host stopped; holds its lock */
     if (!strcmp(cmd, "mcp")) {
         if (!ac || strcmp(av[0], "serve")) { fputs("usage: aer-ai mcp serve --stdio\n", stderr); return 2; }

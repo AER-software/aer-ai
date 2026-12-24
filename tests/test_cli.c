@@ -105,6 +105,33 @@ int main(void) {
     snprintf(c, sizeof c, "%s/journal.aaj", st); CHECK(stat(c, &sb) != 0);
     snprintf(c, sizeof c, "%s/worktrees/dirty/f", st); CHECK(stat(c, &sb) == 0);
     snprintf(c, sizeof c, "%s/worktrees/clean", st); CHECK(stat(c, &sb) != 0);
+    { /* F015 updates from a local manifest and package, on a copy of this binary */
+        char ub[700], up[700], st2[700]; snprintf(ub, sizeof ub, "%s/bin/aer-ai", root); snprintf(up, sizeof up, "%s/upd", root); snprintf(st2, sizeof st2, "%s/state2", root);
+        snprintf(c, sizeof c, "mkdir -p '%s/bin' '%s' && cp '%s' '%s' && cp '%s' '%s/aer-ai-pkg' && h=$(sha256sum '%s/aer-ai-pkg' 2>/dev/null || shasum -a 256 '%s/aer-ai-pkg') && "
+                 "printf '{\"product\":\"aer-ai\",\"version\":\"9.9.9\",\"file\":\"aer-ai-pkg\",\"sha256\":\"%%s\"}' \"${h%%%% *}\" > '%s/new.json' && "
+                 "printf '{\"product\":\"aer-ai\",\"version\":\"0.0.1\",\"file\":\"aer-ai-pkg\",\"sha256\":\"%%s\"}' \"${h%%%% *}\" > '%s/old.json' && "
+                 "printf '{\"product\":\"aer-ai\",\"version\":\"9.9.9\",\"file\":\"../bin/aer-ai\",\"sha256\":\"%%s\"}' \"${h%%%% *}\" > '%s/esc.json'",
+                 root, up, cli, ub, cli, up, up, up, up, up, up);
+        CHECK(run(c) == 0);
+        snprintf(c, sizeof c, "AER_AI_NO_FSYNC=1 AA_FAKE_AGENT='%s' '%s' --state '%s' doctor >/dev/null && '%s' --state '%s' host stop >/dev/null", fa, ub, st2, ub, st2); CHECK(run(c) == 0);
+        snprintf(c, sizeof c, "'%s' update check '%s/new.json'", ub, up); CHECK(run(c) == 0 && strstr(out, "update is available"));
+        snprintf(c, sizeof c, "'%s' update apply '%s/new.json'", ub, up); CHECK(run(c) == 0 && strstr(out, "Would keep"));
+        snprintf(c, sizeof c, "%s.previous", ub); CHECK(stat(c, &sb) != 0); /* a preview changes nothing */
+        snprintf(c, sizeof c, "'%s' update check '%s/esc.json' 2>&1", ub, up); CHECK(run(c) == 1 && strstr(out, "a name next to it"));
+        snprintf(c, sizeof c, "cp '%s/aer-ai-pkg' '%s/keep' && printf x >> '%s/aer-ai-pkg' && '%s' update apply '%s/new.json' --yes 2>&1; r=$?; mv '%s/keep' '%s/aer-ai-pkg'; exit $r", up, up, up, ub, up, up, up);
+        CHECK(run(c) == 1 && strstr(out, "does not match")); /* a changed package is refused */
+        snprintf(c, sizeof c, "%s.previous", ub); CHECK(stat(c, &sb) != 0);
+        snprintf(c, sizeof c, "printf 'half' > '%s.new' && '%s' update apply '%s/new.json' --yes", ub, ub, up); /* an earlier update stopped half way */
+        CHECK(run(c) == 0 && strstr(out, "Updated to 9.9.9"));
+        snprintf(c, sizeof c, "%s.previous", ub); CHECK(stat(c, &sb) == 0 && (sb.st_mode & 0111));
+        snprintf(c, sizeof c, "%s.new", ub); CHECK(stat(c, &sb) != 0);
+        snprintf(c, sizeof c, "AER_AI_NO_FSYNC=1 AA_FAKE_AGENT='%s' '%s' --state '%s' --json doctor && '%s' --state '%s' host stop >/dev/null", fa, ub, st2, ub, st2); CHECK(run(c) == 0 && strstr(out, "\"fixture\""));
+        snprintf(c, sizeof c, "'%s' update apply '%s/old.json' --yes", ub, up); CHECK(run(c) == 1 && strstr(out, "not newer"));
+        snprintf(c, sizeof c, "'%s' update rollback --yes", ub); CHECK(run(c) == 0 && strstr(out, "Put the previous version back"));
+        snprintf(c, sizeof c, "%s.previous", ub); CHECK(stat(c, &sb) != 0);
+        snprintf(c, sizeof c, "AER_AI_NO_FSYNC=1 AA_FAKE_AGENT='%s' '%s' --state '%s' --json doctor && '%s' --state '%s' host stop >/dev/null", fa, ub, st2, ub, st2); CHECK(run(c) == 0 && strstr(out, "\"fixture\"")); /* the version before reads the same data */
+        snprintf(c, sizeof c, "'%s' update rollback --yes 2>&1", ub); CHECK(run(c) == 1 && strstr(out, "no previous version"));
+    }
     snprintf(c, sizeof c, "rm -rf '%s'.before-restore-*", st); if (system(c)) {}
     snprintf(c, sizeof c, "rm -rf '%s'", root);
     if (system(c)) {}
