@@ -287,8 +287,7 @@ int main(void) {
         if (aer_ai_call(cl, "session.read", q, 10, &o) == AER_AI_OK && o) { const char *p = strstr(o, "\"cwd\":\""); if (p) snprintf(wtp, sizeof wtp, "%.*s", (int)strcspn(p + 7, "\""), p + 7); }
         aer_ai_free(o); o = NULL; CHECK(wtp[0] != 0);
         snprintf(cmd, sizeof cmd, "cd '%s' && echo v2 > a.txt && git -c user.email=t@t -c user.name=t commit -qam v2", wtp); CHECK(system(cmd) == 0);
-        char lk[96]; snprintf(lk, sizeof lk, "aerai://session/%s", sid); CHECK(aa_ui_open_link(u, lk)); draw(u, 1100, 720);
-        CHECK(click(u, "Changes")); draw(u, 1100, 720);
+        char lk[96]; snprintf(lk, sizeof lk, "aerai://session/%s/changes", sid); CHECK(aa_ui_open_link(u, lk)); draw(u, 1100, 720); /* F068: straight to its changes */
         CHECK(find("Run this session's commit in the root folder") != NULL);
         CHECK(click(u, "Test in root")); draw(u, 1100, 720);
         CHECK(find("Testing in the root folder") != NULL);
@@ -421,6 +420,21 @@ int main(void) {
             char want[500]; snprintf(want, sizeof want, "(linked: %s)", p2); bool seen = false;
             for (int i = 0; i < 200 && !seen; i++) { usleep(20000); aa_ui_refresh(u); draw(u, 1100, 720); for (int k = 0; k < nR && !seen; k++) seen = strstr(R[k].s, want) != NULL; }
             CHECK(seen);
+            /* F068 links: a project link opens New on that project; unknown or malformed links do nothing */
+            char *pl = NULL, pid[64] = ""; CHECK(aer_ai_call(cl, "projects.list", "{}", 10, &pl) == AER_AI_OK);
+            { const char *q2 = pl ? strstr(pl, "linkedproj") : NULL; const char *idp = NULL;
+              for (const char *z = pl; z && q2 && (z = strstr(z, "\"id\":\"")) && z < q2; z++) idp = z; /* the id of the object holding linkedproj */
+              if (idp) snprintf(pid, sizeof pid, "%.*s", (int)strcspn(idp + 6, "\""), idp + 6); }
+            aer_ai_free(pl); CHECK(pid[0] != 0);
+            char lk2[160]; snprintf(lk2, sizeof lk2, "aerai://project/%s", pid); CHECK(aa_ui_open_link(u, lk2)); draw(u, 1100, 720);
+            CHECK(find("New session") != NULL);
+            { aa_ui_text(u, "x"); bool hl = false; for (int i = 0; i < nR; i++) if (!strcmp(R[i].s, p2)) hl = true; CHECK(hl); aa_ui_key(u, AA_KEY_BACKSPACE, 0); }
+            CHECK(!aa_ui_open_link(u, "aerai://project/prj_nope") && strstr(aa_ui_status(u), "cannot see"));
+            CHECK(!aa_ui_open_link(u, "aerai://task/tsk_nope") && strstr(aa_ui_status(u), "cannot see"));
+            CHECK(!aa_ui_open_link(u, "aerai://session/a/../b") && strstr(aa_ui_status(u), "does not know"));
+            CHECK(!aa_ui_open_link(u, "aerai://settings?key=x&value=y") && strstr(aa_ui_status(u), "does not know"));
+            CHECK(!aa_ui_open_link(u, "aerai://session/x;rm -rf ~"));
+            aa_ui_key(u, AA_KEY_ESCAPE, 0); draw(u, 1100, 720);
         }
         { /* F008 projects in the palette: typing part of a folder offers a new session there */
             const char *pb = strrchr(proj, '/'); pb = pb ? pb + 1 : proj;

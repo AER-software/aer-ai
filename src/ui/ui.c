@@ -2369,25 +2369,47 @@ void *aa_ui_watch_main(void *arg) {
 
 /* F068 direct links: navigation only. Known shapes are routed; anything else is refused with a
  * status line and changes nothing (a link can never run a command or change a setting). */
+/* the id right after a link prefix: letters, digits, _ and - only; rest points past it */
+static bool link_id(const char *p, char *out, size_t n, const char **rest) {
+    size_t L = strcspn(p, "/?#"); if (!L || L >= n) return false;
+    for (size_t i = 0; i < L; i++) if (!isalnum((unsigned char)p[i]) && p[i] != '_' && p[i] != '-') return false;
+    memcpy(out, p, L); out[L] = 0; *rest = p + L; return true;
+}
+static bool open_session(aa_ui *u, const char *sid, bool changes) {
+    aa_ui_refresh(u);
+    for (int i = 0; i < u->nss; i++) if (!strcmp(u->ss[i].id, sid)) {
+        cpy(u->sel, sizeof u->sel, sid); u->view = V_WORK; u->detail = true; u->tr_scroll = 0;
+        u->changes = changes && u->ss[i].branch[0]; u->steps_on = false; u->term_on = false;
+        aa_ui_refresh(u);
+        return true;
+    }
+    snprintf(u->status, sizeof u->status, "That link points to a session this account cannot see.");
+    return false;
+}
+/* F068 links only navigate: open a session (or its changes), a project's new-session form, or a task's first
+ * session the account can see. Nothing in a link runs a command or changes a setting; anything else is refused. */
 bool aa_ui_open_link(aa_ui *u, const char *link) {
     if (!link) return false;
     if (!strncmp(link, "aerai://pair?", 13)) return aa_ui_pair_link(u, link);
-    static const char pre[] = "aerai://session/";
-    if (!strncmp(link, pre, sizeof pre - 1)) {
-        const char *id = link + sizeof pre - 1; size_t L = strcspn(id, "?#");
-        bool okid = L > 0 && L < sizeof u->sel;
-        for (size_t i = 0; okid && i < L; i++) okid = isalnum((unsigned char)id[i]) || id[i] == '_' || id[i] == '-';
-        if (okid) {
-            char sid[sizeof u->sel]; memcpy(sid, id, L); sid[L] = 0;
-            aa_ui_refresh(u);
-            for (int i = 0; i < u->nss; i++) if (!strcmp(u->ss[i].id, sid)) {
-                cpy(u->sel, sizeof u->sel, sid); u->view = V_WORK; u->detail = true; u->tr_scroll = 0;
-                aa_ui_refresh(u);
-                return true;
-            }
-            snprintf(u->status, sizeof u->status, "That link points to a session this account cannot see.");
-            return false;
-        }
+    char id[96]; const char *rest = "";
+    if (!strncmp(link, "aerai://session/", 16) && link_id(link + 16, id, sizeof id, &rest)) {
+        if (!*rest || *rest == '?' || *rest == '#') return open_session(u, id, false);
+        if (!strcmp(rest, "/changes")) return open_session(u, id, true);
+    } else if (!strncmp(link, "aerai://project/", 16) && link_id(link + 16, id, sizeof id, &rest) && !*rest) {
+        aj *r = call(u, "projects.list", "{}", false); char path[512] = "";
+        for (aj *x = r && aj_get(r, "projects") ? aj_get(r, "projects")->child : NULL; x; x = x->next) if (!strcmp(aj_str(x, "id", ""), id)) cpy(path, sizeof path, aj_str(x, "path", ""));
+        aj_free(r);
+        if (!*path) { snprintf(u->status, sizeof u->status, "That link points to a project this account cannot see."); return false; }
+        u->view = V_NEW; u->nproj = 0; aa_ui_refresh(u);
+        for (int k = 0; k < u->nproj; k++) if (!strcmp(u->projects[k], path)) { u->proj_sel = k; return true; }
+        snprintf(u->status, sizeof u->status, "That link points to a project this account cannot see."); return false;
+    } else if (!strncmp(link, "aerai://task/", 13) && link_id(link + 13, id, sizeof id, &rest) && !*rest) {
+        aa_buf a = {0}; aa_buf_puts(&a, "{\"task_id\":"); jesc(&a, id); aa_buf_putc(&a, '}');
+        aj *r = call(u, "task.status", a.p, false); aa_buf_free(&a); char sid[64] = "";
+        for (aj *x = r && aj_get(r, "repos") ? aj_get(r, "repos")->child : NULL; x && !*sid; x = x->next) cpy(sid, sizeof sid, aj_str(x, "session_id", ""));
+        aj_free(r);
+        if (*sid) return open_session(u, sid, false);
+        snprintf(u->status, sizeof u->status, "That link points to a task this account cannot see."); return false;
     }
     snprintf(u->status, sizeof u->status, "Ignored a link aer ai does not know.");
     return false;

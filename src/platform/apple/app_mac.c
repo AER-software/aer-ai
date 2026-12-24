@@ -101,6 +101,19 @@ static void update_tracking(id self, SEL _c) {
     MSG(void (*)(id, SEL, id), self, S("addTrackingArea:"), ta);
 }
 static BOOL last_window(id self, SEL _c, id app) { (void)self; (void)_c; (void)app; return YES; }
+/* F068 aerai:// links (registered in Info.plist): they only navigate; the UI refuses anything it does not know.
+ * macOS delivers them once the run loop is going, after the window and UI exist. */
+static void open_urls(id self, SEL _c, id app, id urls) {
+    (void)self; (void)_c; (void)app;
+    long n = MSG(long (*)(id, SEL), urls, S("count"));
+    for (long i = 0; i < n && g_ui; i++) {
+        id url = MSG(id (*)(id, SEL, unsigned long), urls, S("objectAtIndex:"), (unsigned long)i);
+        id abs_ = MSG(id (*)(id, SEL), url, S("absoluteString"));
+        const char *t = abs_ ? MSG(const char *(*)(id, SEL), abs_, S("UTF8String")) : NULL;
+        if (t && strlen(t) < 2048) aa_ui_open_link(g_ui, t);
+    }
+    if (g_view) redraw();
+}
 
 static void on_wake_main(void *ctx) { (void)ctx; aa_ui_refresh(g_ui); redraw(); }
 static void on_wake(void *ctx) { dispatch_async_f(dispatch_get_main_queue(), ctx, on_wake_main); }
@@ -134,6 +147,7 @@ int main(int argc, char **argv) {
             double x, y; if (sscanf(argv[++i], "%lf,%lf", &x, &y) == 2) { aa_ui_pointer(u, AA_PTR_DOWN, x, y); aa_ui_pointer(u, AA_PTR_UP, x, y); r = aa_cg_snapshot(u, sw, sh, 2, snap); }
         } else if (!strcmp(argv[i], "--shortcut") && i + 1 < argc) { aa_ui_shortcut(u, argv[++i], AA_MOD_CMD); r = aa_cg_snapshot(u, sw, sh, 2, snap);
         } else if (!strcmp(argv[i], "--type") && i + 1 < argc) { aa_ui_text(u, argv[++i]); r = aa_cg_snapshot(u, sw, sh, 2, snap);
+        } else if (!strcmp(argv[i], "--link") && i + 1 < argc) { aa_ui_open_link(u, argv[++i]); r = aa_cg_snapshot(u, sw, sh, 2, snap);
         }
         if (getenv("AER_AI_DESCRIBE")) { char b[2048]; aa_ui_describe(u, b, sizeof b); puts(b); }
         aa_ui_free(u);
@@ -146,6 +160,7 @@ int main(int argc, char **argv) {
 
     Class del = objc_allocateClassPair((Class)objc_getClass("NSObject"), "AADelegate", 0);
     class_addMethod(del, S("applicationShouldTerminateAfterLastWindowClosed:"), (IMP)last_window, "c@:@");
+    class_addMethod(del, S("application:openURLs:"), (IMP)open_urls, "v@:@@");
     objc_registerClassPair(del);
     MSG(void (*)(id, SEL, id), app, S("setDelegate:"), MSG(id (*)(id, SEL), MSG(id (*)(id, SEL), (id)del, S("alloc")), S("init")));
 
