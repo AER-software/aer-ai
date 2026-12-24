@@ -187,6 +187,7 @@ static void sync_draft(aa_ui *u) {
 }
 static void hunks_clear(aa_ui *u);
 static int out_paths(const aa_ui *u, const char *proj, size_t *at, size_t *len);
+static void pick_project(aa_ui *u, int k);
 static bool hunk_armed(const aa_ui *u, int k);
 static void term_load(aa_ui *u);
 static void term_panel(aa_ui *u, aa_canvas *cv, double x, double y, double w, double h);
@@ -1920,7 +1921,7 @@ static void pal_activate(aa_ui *u, int i) {
         u->view = V_NEW; u->nproj = 0; aa_ui_refresh(u);
         int at = -1; for (int k = 0; k < u->nproj; k++) if (!strcmp(u->projects[k], ref)) at = k;
         if (at < 0) { at = u->nproj < 32 ? u->nproj++ : 31; cpy(u->projects[at], sizeof u->projects[0], ref); }
-        u->proj_sel = at; return;
+        pick_project(u, at); return;
     }
     go_session(u, ref); /* remembers the current session for "Back" */
     if (kind == PK_HIT) { u->focus_seq = seq; u->focus_hl = seq; }
@@ -2369,6 +2370,14 @@ void *aa_ui_watch_main(void *arg) {
 
 /* F068 direct links: navigation only. Known shapes are routed; anything else is refused with a
  * status line and changes nothing (a link can never run a command or change a setting). */
+/* a project chosen from outside the form (a link, the palette) goes to the top of the list, which shows only the
+ * first 8, and is named in full: what Start will use is always on screen */
+static void pick_project(aa_ui *u, int k) {
+    if (k < 0 || k >= u->nproj) return;
+    if (k > 0) { char t[512]; cpy(t, sizeof t, u->projects[k]); memmove(u->projects[1], u->projects[0], (size_t)k * sizeof u->projects[0]); cpy(u->projects[0], sizeof u->projects[0], t); u->link_mask = 0; }
+    u->proj_sel = 0;
+    snprintf(u->status, sizeof u->status, "New session in %.400s", u->projects[0]);
+}
 /* the id right after a link prefix: letters, digits, _ and - only; rest points past it */
 static bool link_id(const char *p, char *out, size_t n, const char **rest) {
     size_t L = strcspn(p, "/?#"); if (!L || L >= n) return false;
@@ -2401,8 +2410,14 @@ bool aa_ui_open_link(aa_ui *u, const char *link) {
         aj_free(r);
         if (!*path) { snprintf(u->status, sizeof u->status, "That link points to a project this account cannot see."); return false; }
         u->view = V_NEW; u->nproj = 0; aa_ui_refresh(u);
-        for (int k = 0; k < u->nproj; k++) if (!strcmp(u->projects[k], path)) { u->proj_sel = k; return true; }
+        for (int k = 0; k < u->nproj; k++) if (!strcmp(u->projects[k], path)) { pick_project(u, k); return true; }
         snprintf(u->status, sizeof u->status, "That link points to a project this account cannot see."); return false;
+    } else if (!strncmp(link, "aerai://workspace/", 18) && link_id(link + 18, id, sizeof id, &rest) && !*rest) { /* a managed worktree: its session */
+        aj *r = call(u, "workspaces.list", "{}", false); bool seen = false;
+        for (aj *x = r && aj_get(r, "workspaces") ? aj_get(r, "workspaces")->child : NULL; x && !seen; x = x->next) seen = !strcmp(aj_str(x, "id", ""), id);
+        aj_free(r);
+        if (seen) return open_session(u, id, false);
+        snprintf(u->status, sizeof u->status, "That link points to a workspace this account cannot see."); return false;
     } else if (!strncmp(link, "aerai://task/", 13) && link_id(link + 13, id, sizeof id, &rest) && !*rest) {
         aa_buf a = {0}; aa_buf_puts(&a, "{\"task_id\":"); jesc(&a, id); aa_buf_putc(&a, '}');
         aj *r = call(u, "task.status", a.p, false); aa_buf_free(&a); char sid[64] = "";

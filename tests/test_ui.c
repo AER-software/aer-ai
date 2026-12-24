@@ -289,6 +289,9 @@ int main(void) {
         snprintf(cmd, sizeof cmd, "cd '%s' && echo v2 > a.txt && git -c user.email=t@t -c user.name=t commit -qam v2", wtp); CHECK(system(cmd) == 0);
         char lk[96]; snprintf(lk, sizeof lk, "aerai://session/%s/changes", sid); CHECK(aa_ui_open_link(u, lk)); draw(u, 1100, 720); /* F068: straight to its changes */
         CHECK(find("Run this session's commit in the root folder") != NULL);
+        { char lw[120]; snprintf(lw, sizeof lw, "aerai://workspace/%s", sid); CHECK(aa_ui_open_link(u, lw)); /* F068: its managed worktree opens its session */
+          CHECK(!aa_ui_open_link(u, "aerai://workspace/s_nope") && strstr(aa_ui_status(u), "cannot see")); draw(u, 1100, 720);
+          CHECK(aa_ui_open_link(u, lk)); draw(u, 1100, 720); }
         CHECK(click(u, "Test in root")); draw(u, 1100, 720);
         CHECK(find("Testing in the root folder") != NULL);
         snprintf(cmd, sizeof cmd, "test \"$(cat '%s/a.txt')\" = v2", rd); CHECK(system(cmd) == 0);
@@ -429,6 +432,18 @@ int main(void) {
             char lk2[160]; snprintf(lk2, sizeof lk2, "aerai://project/%s", pid); CHECK(aa_ui_open_link(u, lk2)); draw(u, 1100, 720);
             CHECK(find("New session") != NULL);
             { aa_ui_text(u, "x"); bool hl = false; for (int i = 0; i < nR; i++) if (!strcmp(R[i].s, p2)) hl = true; CHECK(hl); aa_ui_key(u, AA_KEY_BACKSPACE, 0); }
+            { /* a project past the 8 the form shows is moved into view and named before anything can start there */
+                for (int k = 0; k < 9; k++) { char d[400], q3[500], *po2 = NULL; snprintf(d, sizeof d, "%s/more%d", root, k); mkdir(d, 0700);
+                    snprintf(q3, sizeof q3, "{\"path\":\"%s\"}", d); CHECK(aer_ai_call(cl, "project.open", q3, 10, &po2) == AER_AI_OK); aer_ai_free(po2); }
+                char *pl2 = NULL, oid[64] = ""; CHECK(aer_ai_call(cl, "projects.list", "{}", 10, &pl2) == AER_AI_OK);
+                { char key[400]; snprintf(key, sizeof key, "\"path\":\"%s\"", proj); const char *q2 = pl2 ? strstr(pl2, key) : NULL, *idp = NULL;
+                  for (const char *z = pl2; z && q2 && (z = strstr(z, "\"id\":\"")) && z < q2; z++) idp = z;
+                  if (idp) snprintf(oid, sizeof oid, "%.*s", (int)strcspn(idp + 6, "\""), idp + 6); }
+                aer_ai_free(pl2); CHECK(oid[0] != 0);
+                snprintf(lk2, sizeof lk2, "aerai://project/%s", oid); CHECK(aa_ui_open_link(u, lk2)); draw(u, 1100, 720);
+                bool shown = false; for (int i = 0; i < nR; i++) if (!strcmp(R[i].s, proj)) shown = true;
+                CHECK(shown && strstr(aa_ui_status(u), proj));
+            }
             CHECK(!aa_ui_open_link(u, "aerai://project/prj_nope") && strstr(aa_ui_status(u), "cannot see"));
             CHECK(!aa_ui_open_link(u, "aerai://task/tsk_nope") && strstr(aa_ui_status(u), "cannot see"));
             CHECK(!aa_ui_open_link(u, "aerai://session/a/../b") && strstr(aa_ui_status(u), "does not know"));
