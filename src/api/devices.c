@@ -9,6 +9,7 @@
 #include <ctype.h>
 #include <limits.h>
 #include <sys/stat.h>
+#include <time.h>
 
 static char simout[1 << 20];
 static int simctl(const char *const *tail, int *code) {
@@ -53,13 +54,32 @@ static aj *list_android(void) {
     }
     return out;
 }
-/* the app under test is the one in front: taps and typing reach nothing else */
+/* "<key>X{hash u0 pkg/Activity t9}" -> pkg equals app exactly; any other line shape is not trusted */
+static int rec_pkg(const char *ln, const char *const *keys, const char *app) {
+    while (*ln == ' ' || *ln == '\t') ln++;
+    for (; *keys; keys++) if (!strncmp(ln, *keys, strlen(*keys))) {
+        char h1[40], u0[16], comp[400];
+        if (sscanf(ln + strlen(*keys), "%39s %15s %399s", h1, u0, comp) != 3) return 0;
+        char *sl = strchr(comp, '/'); if (!sl) return 0; *sl = 0;
+        return !strcmp(comp, app) ? 1 : 0;
+    }
+    return -1; /* not a record line */
+}
+/* the app under test is in front: its activity is the resumed one and its window has focus */
 static bool android_front(const char *ser, const char *app) {
-    const char *t[] = { "shell", "dumpsys", "activity", "activities", NULL }; int code = 0;
+    static const char *const act_keys[] = { "topResumedActivity=ActivityRecord{", "mResumedActivity: ActivityRecord{", "ResumedActivity: ActivityRecord{", NULL };
+    static const char *const win_keys[] = { "mCurrentFocus=Window{", NULL };
+    const char *t[] = { "shell", "dumpsys", "activity", "activities", NULL }; int code = 0, r = -1;
     if (adb(ser, t, &code) || code) return false;
-    char want[200]; snprintf(want, sizeof want, " %s/", app);
-    for (char *ln = strtok(simout, "\n"); ln; ln = strtok(NULL, "\n"))
-        if (strstr(ln, "ResumedActivity") && strstr(ln, "ActivityRecord")) return strstr(ln, want) != NULL;
+    for (char *ln = strtok(simout, "\n"); ln && r < 0; ln = strtok(NULL, "\n")) r = rec_pkg(ln, act_keys, app);
+    if (r != 1) return false;
+    const char *t2[] = { "shell", "dumpsys", "window", NULL }; r = -1; /* Android 15 prints mCurrentFocus only here, not under "windows" */
+    if (adb(ser, t2, &code) || code) return false;
+    for (char *ln = strtok(simout, "\n"); ln && r < 0; ln = strtok(NULL, "\n")) r = rec_pkg(ln, win_keys, app);
+    return r == 1; /* shortcut: checked just before the input is sent, so a switch in between can still race; instrumentation bound to the package would close it */
+}
+static bool android_front_wait(const char *ser, const char *app) {
+    for (int i = 0; i < 15; i++) { if (android_front(ser, app)) return true; struct timespec ts = { 0, 200000000 }; nanosleep(&ts, NULL); }
     return false;
 }
 static bool udid_ok(const char *u) { if (!u || strlen(u) != 36) return false; for (; *u; u++) if (!(isxdigit((unsigned char)*u) || *u == '-')) return false; return true; }
@@ -127,8 +147,8 @@ CMD(c_devices_act) {
         else if (!strcmp(act, "terminate")) { aa_buf_puts(&cmd, "am force-stop "); sq(&cmd, app); }
         else if (!strcmp(act, "open_url")) {
             const char *url = sarg(a, "url"); if (!url || strncmp(url, "https://", 8) || strlen(url) > 2000) { aa_buf_free(&cmd); FAIL(E_INVALID, "open_url takes an https URL (it opens on the device)"); }
-            for (const char *q = url; *q; q++) if ((unsigned char)*q < 0x20 || *q == 0x7f) { aa_buf_free(&cmd); FAIL(E_INVALID, "the URL has control characters"); }
-            aa_buf_puts(&cmd, "am start -a android.intent.action.VIEW -d "); sq(&cmd, url);
+            for (const char *q = url; *q; q++) if ((unsigned char)*q <= 0x20 || (unsigned char)*q >= 0x7f) { aa_buf_free(&cmd); FAIL(E_INVALID, "the URL has spaces, control or non-ASCII characters (percent-encode them)"); }
+            aa_buf_puts(&cmd, "am start -W -a android.intent.action.VIEW -p "); sq(&cmd, app); aa_buf_puts(&cmd, " -d "); sq(&cmd, url); /* only the app under test may open it */
         } else if (!strcmp(act, "tap") || !strcmp(act, "type")) {
             if (!android_front(u, app)) { aa_buf_free(&cmd); FAIL(E_CONFLICT, "%s is not in front on the device; launch it first (taps and typing reach only the app under test)", app); }
             if (!strcmp(act, "tap")) {
@@ -143,14 +163,17 @@ CMD(c_devices_act) {
         } else { aa_buf_free(&cmd); FAIL(E_INVALID, "action is launch, terminate, open_url, screenshot, tap or type"); }
         const char *t[] = { "shell", aa_buf_cstr(&cmd), NULL };
         int rc = adb(u, t, &code); aa_buf_free(&cmd);
-        if (rc || code) FAIL(E_UNAVAILABLE, "adb %s failed: %.200s", act, simout);
+        if (rc || code || strstr(simout, "Error:") || strstr(simout, "Exception")) FAIL(E_UNAVAILABLE, "adb %s failed: %.200s", act, simout);
         if (shot) {
+            if (!android_front_wait(u, app)) FAIL(E_CONFLICT, "%s did not come to the front; no screenshot taken", app);
             char dir[PATH_MAX], path[PATH_MAX + 80]; snprintf(dir, sizeof dir, "%s/shots", aa_host_dir(h)); mkdir(dir, 0700);
             snprintf(path, sizeof path, "%s/%s-%lld.png", dir, sid, (long long)aa_now_ms());
             const char *t1[] = { "shell", "screencap -p /data/local/tmp/aer-ai-shot.png", NULL };
             const char *t2[] = { "pull", "/data/local/tmp/aer-ai-shot.png", path, NULL };
             const char *t3[] = { "shell", "rm -f /data/local/tmp/aer-ai-shot.png", NULL };
-            if (adb(u, t1, &code) || code || adb(u, t2, &code) || code) { adb(u, t3, &code); FAIL(E_UNAVAILABLE, "screenshot failed: %.200s", simout); }
+            if (adb(u, t1, &code) || code) { adb(u, t3, &code); FAIL(E_UNAVAILABLE, "screenshot failed: %.200s", simout); }
+            if (!android_front(u, app)) { adb(u, t3, &code); FAIL(E_CONFLICT, "%s left the front while the screenshot was taken; it was deleted", app); }
+            if (adb(u, t2, &code) || code) { adb(u, t3, &code); FAIL(E_UNAVAILABLE, "screenshot failed: %.200s", simout); }
             adb(u, t3, &code);
             jw_kstr(w, "path", path);
         }

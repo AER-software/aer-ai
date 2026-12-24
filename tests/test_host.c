@@ -1937,8 +1937,9 @@ char q2[600];
             FILE *af = fopen(ad, "w");
             fprintf(af, "#!/bin/sh\nfor x in \"$@\"; do printf '[%%s]' \"$x\" >> '%s'; done; echo >> '%s'\n"
                         "case \"$*\" in\n\"devices\") printf 'List of devices attached\\nemulator-5554\\tdevice\\n' ;;\n"
-                        "*dumpsys*) echo \"  topResumedActivity=ActivityRecord{1 u0 $(cat '%s')/.Main t9}\" ;;\n"
-                        "*pull*) printf PNG > \"$5\" ;;\n*) ;;\nesac\n", lg2, lg2, fr);
+                        "*dumpsys*activity*) echo \"    Intent { cmp=com.example.app/.Main }\"; echo \"  topResumedActivity=ActivityRecord{1 u0 $(cat '%s')/.Main t9}\" ;;\n"
+                        "*dumpsys*window*) echo \"  mCurrentFocus=Window{2 u0 $(cat '%s')/.Main}\" ;;\n"
+                        "*pull*) printf PNG > \"$5\" ;;\n*) ;;\nesac\n", lg2, lg2, fr, fr);
             fclose(af); chmod(ad, 0755); setenv("AER_AI_ADB", ad, 1);
             FILE *ff = fopen(fr, "w"); if (ff) { fputs("com.example.app", ff); fclose(ff); }
             r = call(&CLI, "devices.list", "{}"); { const aj *dv = aj_get(aj_get(r, "android"), "devices"); CHECK(dv && dv->len == 1 && !strcmp(aj_str(aj_at(dv, 0), "udid", ""), "emulator-5554")); } aj_free(r);
@@ -1948,16 +1949,20 @@ char q2[600];
             r = call(&CLI, "devices.select", q9); CHECK_STR(errcode(r), "not_found"); aj_free(r); /* not attached */
             unlink(lg2);
             r = call(&ag, "devices.act", "{\"action\":\"launch\"}"); CHECK(ok(r)); aj_free(r);
-            r = call(&ag, "devices.act", "{\"action\":\"open_url\",\"url\":\"https://x.test/a?b=1&c=';rm -rf /'\"}"); CHECK(ok(r)); aj_free(r);
+            r = call(&ag, "devices.act", "{\"action\":\"open_url\",\"url\":\"https://x.test/a?b=1&c=';rm-rf/'\"}"); CHECK(ok(r)); aj_free(r);
+            r = call(&ag, "devices.act", "{\"action\":\"open_url\",\"url\":\"https://x.test/a b\"}"); CHECK_STR(errcode(r), "invalid_argument"); aj_free(r);
             r = call(&ag, "devices.act", "{\"action\":\"tap\",\"x\":120,\"y\":300}"); CHECK(ok(r)); aj_free(r);
             r = call(&ag, "devices.act", "{\"action\":\"type\",\"text\":\"hi there; ls\"}"); CHECK(ok(r)); aj_free(r);
             r = call(&ag, "devices.act", "{\"action\":\"screenshot\"}"); CHECK(ok(r)); { struct stat sst; CHECK(stat(aj_str(r, "path", ""), &sst) == 0); } aj_free(r);
             { char lg[3000] = ""; FILE *lf = fopen(lg2, "r"); if (lf) { size_t nn = fread(lg, 1, sizeof lg - 1, lf); lg[nn] = 0; fclose(lf); }
               CHECK(strstr(lg, "[-s][emulator-5554][shell][monkey -p 'com.example.app' -c android.intent.category.LAUNCHER 1]") != NULL);
-              CHECK(strstr(lg, "[am start -a android.intent.action.VIEW -d 'https://x.test/a?b=1&c='\\'';rm -rf /'\\''']") != NULL); /* one quoted word on the device */
+              CHECK(strstr(lg, "[am start -W -a android.intent.action.VIEW -p 'com.example.app' -d 'https://x.test/a?b=1&c='\\'';rm-rf/'\\''']") != NULL); /* one quoted word on the device */
               CHECK(strstr(lg, "[input tap 120 300]") && strstr(lg, "[input text 'hi%sthere;%sls']")); }
             ff = fopen(fr, "w"); if (ff) { fputs("com.other.mail", ff); fclose(ff); }
-            r = call(&ag, "devices.act", "{\"action\":\"tap\",\"x\":1,\"y\":1}"); CHECK_STR(errcode(r), "conflict"); aj_free(r); /* another app in front */
+            r = call(&ag, "devices.act", "{\"action\":\"tap\",\"x\":1,\"y\":1}"); CHECK_STR(errcode(r), "conflict"); aj_free(r); /* another app in front (an Intent line naming ours does not count) */
+            r = call(&ag, "devices.act", "{\"action\":\"screenshot\"}"); CHECK_STR(errcode(r), "conflict"); aj_free(r); /* never captures another app */
+            ff = fopen(fr, "w"); if (ff) { fputs("com.example.app.evil", ff); fclose(ff); }
+            r = call(&ag, "devices.act", "{\"action\":\"tap\",\"x\":1,\"y\":1}"); CHECK_STR(errcode(r), "conflict"); aj_free(r); /* exact package only */
             r = call(&ag, "devices.act", "{\"action\":\"type\",\"text\":\"caf\\u00e9\"}"); CHECK(!ok(r)); aj_free(r);
             unsetenv("AER_AI_ADB");
         }
@@ -2469,6 +2474,10 @@ char q2[600];
           r = call(&CLI, "session.ask", qq); CHECK_STR(errcode(r), "invalid_argument"); aj_free(r);
           cs = aa_host_coll(H, AC_COLL_SESSIONS); for (size_t i = 0; i < cs->n; i++) if (!strcmp(aj_str(cs->o[i].v, "parent", ""), P)) kids1++;
           CHECK(kids1 == kids0); } /* no child started for @fixture:a either */
+        { /* a named alias from the model settings resolves to its model id */
+          aj *mr = call(&CLI, "models.set", "{\"agent\":\"fixture\",\"id\":\"fixture-large-2026\",\"alias\":\"reviewer\"}"); CHECK(ok(mr)); aj_free(mr);
+          snprintf(qq, sizeof qq, "{\"session_id\":\"%s\",\"prompt\":\"@fixture:reviewer look\",\"dry_run\":true}", P);
+          r = call(&CLI, "session.ask", qq); CHECK(ok(r) && !strcmp(aj_str(aj_at(aj_get(r, "destinations"), 0), "model", ""), "fixture-large-2026")); aj_free(r); }
         snprintf(qq, sizeof qq, "{\"session_id\":\"%s\",\"prompt\":\"@zzz hi\"}", P);
         r = call(&CLI, "session.ask", qq); CHECK_STR(errcode(r), "invalid_argument"); aj_free(r);
         snprintf(qq, sizeof qq, "{\"session_id\":\"%s\",\"prompt\":\"@../../etc/passwd hi @fixture\",\"dry_run\":true}", P);
