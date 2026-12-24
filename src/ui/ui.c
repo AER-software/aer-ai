@@ -28,7 +28,7 @@ static double lum(aa_rgba c) { return 0.2126 * lin(c.r) + 0.7152 * lin(c.g) + 0.
 double aa_contrast(aa_rgba a, aa_rgba b) { double x = lum(a), y = lum(b); if (x < y) { double t = x; x = y; y = t; } return (x + 0.05) / (y + 0.05); }
 
 /* ---------- model ---------- */
-typedef struct { char id[48], title[128], agent[32], state[24], cwd[512], branch[96], mode[8], kind[16]; bool needs; } sess_t;
+typedef struct { char id[48], title[128], agent[32], state[24], cwd[512], branch[96], mode[8], kind[16], surface[12]; bool needs; } sess_t;
 typedef struct {
     char id[48], session[48], kind[16], op[1024], detail[4096], cwd[1024], host[64], by[64], title[128], text[2048];
     char choices[6][64]; int nchoices, rev; bool destructive, cut; int64_t expires, seen_ms;
@@ -38,7 +38,7 @@ typedef struct {
 typedef struct { char key[48], value[96], source[16], choices[160], desc[200]; bool locked, user_ok, boolean; } set_t; /* one setting as the settings view shows it */
 
 enum { V_WORK, V_INBOX, V_NEW, V_PAIR, V_CANVAS, V_SETTINGS, V_AUTO, V_DISC };
-enum { H_WM = 100, H_TAB = 1, H_SESSION, H_ALLOW, H_DENY, H_CHOICE, H_NEW, H_SEND, H_PROJECT, H_AGENT, H_MODE, H_BACK, H_STOP, H_INPUT, H_CHANGES, H_FSTAGE, H_FUNSTAGE, H_REVIEW, H_COMMIT, H_PALBG, H_PALBOX, H_PALROW, H_TILE, H_PANE, H_BULK, H_FOPEN, H_HSTAGE, H_MODEL, H_EFFORT, H_MENTION, H_STEPS, H_STPAGE, H_STFAIL, H_STEP, H_HUNSTAGE, H_HDISCARD, H_GROUP, H_SETCHOICE, H_SETRESET, H_SETEDIT, H_HTOGGLE, H_GHEAD, H_RESOLVE, H_GCONT, H_OPENEXT, H_TERM, H_ROOT, H_PALDATE, H_SCHRUN, H_SCHPAUSE, H_ROUTEON, H_DISCON, H_DISCIMP };
+enum { H_WM = 100, H_TAB = 1, H_SESSION, H_ALLOW, H_DENY, H_CHOICE, H_NEW, H_SEND, H_PROJECT, H_AGENT, H_MODE, H_BACK, H_STOP, H_INPUT, H_CHANGES, H_FSTAGE, H_FUNSTAGE, H_REVIEW, H_COMMIT, H_PALBG, H_PALBOX, H_PALROW, H_TILE, H_PANE, H_BULK, H_FOPEN, H_HSTAGE, H_MODEL, H_EFFORT, H_MENTION, H_STEPS, H_STPAGE, H_STFAIL, H_STEP, H_HUNSTAGE, H_HDISCARD, H_GROUP, H_SETCHOICE, H_SETRESET, H_SETEDIT, H_HTOGGLE, H_GHEAD, H_RESOLVE, H_GCONT, H_OPENEXT, H_TERM, H_ROOT, H_PALDATE, H_SCHRUN, H_SCHPAUSE, H_ROUTEON, H_DISCON, H_DISCIMP, H_SURFACE };
 typedef struct { double x, y, w, h; int kind, idx; char ref[96]; int rev; } hit_t;
 typedef struct { char agent[8], id[96], title[120], cwd[200], imported[48]; int64_t updated; bool busy; } disc_t; /* ref/rev: the object drawn */
 
@@ -208,7 +208,7 @@ void aa_ui_refresh(aa_ui *u) {
             sess_t *x = &u->ss[u->nss++];
             cpy(x->id, sizeof x->id, aj_str(s, "id", "")); cpy(x->title, sizeof x->title, aj_str(s, "title", "")); cpy(x->agent, sizeof x->agent, aj_str(s, "agent", ""));
             cpy(x->state, sizeof x->state, aj_str(s, "state", "")); cpy(x->cwd, sizeof x->cwd, aj_str(s, "cwd", "")); cpy(x->branch, sizeof x->branch, aj_str(s, "branch", ""));
-            cpy(x->mode, sizeof x->mode, aj_str(s, "mode", "")); x->needs = aj_bool(s, "needs_you", false); cpy(x->kind, sizeof x->kind, aj_str(s, "kind", ""));
+            cpy(x->mode, sizeof x->mode, aj_str(s, "mode", "")); x->needs = aj_bool(s, "needs_you", false); cpy(x->kind, sizeof x->kind, aj_str(s, "kind", "")); cpy(x->surface, sizeof x->surface, aj_str(s, "surface", ""));
         }
         aj_free(v);
         if (!u->sel[0] && u->nss && !u->compact) cpy(u->sel, sizeof u->sel, u->ss[0].id);
@@ -218,7 +218,7 @@ void aa_ui_refresh(aa_ui *u) {
                 sess_t *x = &u->ss[u->nss++];
                 cpy(x->id, sizeof x->id, u->sel); cpy(x->title, sizeof x->title, aj_str(s, "title", "")); cpy(x->agent, sizeof x->agent, aj_str(s, "agent", ""));
                 cpy(x->state, sizeof x->state, aj_str(s, "state", "")); cpy(x->cwd, sizeof x->cwd, aj_str(s, "cwd", "")); cpy(x->branch, sizeof x->branch, aj_str(s, "branch", ""));
-                cpy(x->mode, sizeof x->mode, aj_str(s, "mode", "")); x->needs = false; cpy(x->kind, sizeof x->kind, aj_str(s, "kind", ""));
+                cpy(x->mode, sizeof x->mode, aj_str(s, "mode", "")); x->needs = false; cpy(x->kind, sizeof x->kind, aj_str(s, "kind", "")); cpy(x->surface, sizeof x->surface, aj_str(s, "surface", ""));
                 break;
             }
             aj_free(av);
@@ -292,7 +292,8 @@ void aa_ui_refresh(aa_ui *u) {
         aj_free(r);
     }
     if (u->changes && u->hk_path[0]) hunks_load(u); else hunks_clear(u);
-    if (u->term_on && u->sel[0]) term_load(u);
+    bool as_term = false; for (int i = 0; i < u->nss; i++) if (!strcmp(u->ss[i].id, u->sel)) as_term = !strcmp(u->ss[i].surface, "terminal");
+    if ((u->term_on || as_term) && u->sel[0]) term_load(u);
     if (u->view == V_NEW && !u->nproj) {
         aj *p = call(u, "projects.list", "{}", false);
         for (aj *x = p && aj_get(p, "projects") ? aj_get(p, "projects")->child : NULL; x && u->nproj < 32; x = x->next) cpy(u->projects[u->nproj++], 512, aj_str(x, "path", ""));
@@ -987,12 +988,16 @@ static void workspace_main(aa_ui *u, aa_canvas *cv, double x, double y, double w
     double yy = y + 16;
     if (u->compact) { button(u, cv, x + 12, yy, "‹ Sessions", false, H_BACK, 0); yy += (u->touch ? 44 : 28) + 12; }
     bool stoppable = !strcmp(s->state, "running") || !strncmp(s->state, "waiting_", 8) || !strcmp(s->state, "queued") || !strcmp(s->state, "starting");
-    double bl = x + w - pad - (stoppable ? 64 + 8 : 0) - (s->branch[0] ? 86 + 8 : 0) - 64 - (!strcmp(s->kind, "terminal") ? 8 + 86 : 0); /* left edge of the header buttons */
+    bool agent_s = s->agent[0] && strcmp(s->kind, "terminal") && strcmp(s->kind, "shell") && strcmp(s->kind, "browser") && strcmp(s->kind, "note") && strcmp(s->kind, "workspace");
+    bool as_term = agent_s && !strcmp(s->surface, "terminal"); /* F017: the conversation runs in the agent's own terminal */
+    bool sfb = agent_s && (as_term || w >= 640); /* narrow panes keep room for the title; the palette has it too */
+    double bl = x + w - pad - (stoppable ? 64 + 8 : 0) - (s->branch[0] ? 86 + 8 : 0) - 64 - (!strcmp(s->kind, "terminal") ? 8 + 86 : sfb ? 8 + 104 : 0); /* left edge of the header buttons */
     tx_fit(cv, x + pad, yy + cv->ascent, bl - x - pad - 12, s->title[0] ? s->title : s->id, AA_FONT_BOLD, u->th.text);
     if (stoppable) button(u, cv, x + w - pad - 64, yy - 6, "Stop", false, H_STOP, 0);
     if (s->branch[0]) button(u, cv, x + w - pad - (stoppable ? 64 + 8 : 0) - 86, yy - 6, u->changes ? "Transcript" : "Changes", u->changes, H_CHANGES, 0);
     button(u, cv, x + w - pad - (stoppable ? 64 + 8 : 0) - (s->branch[0] ? 86 + 8 : 0) - 64, yy - 6, u->steps_on ? "Chat" : "Steps", u->steps_on, H_STEPS, 0);
     if (!strcmp(s->kind, "terminal")) button(u, cv, x + w - pad - (stoppable ? 64 + 8 : 0) - (s->branch[0] ? 86 + 8 : 0) - 64 - 8 - 86, yy - 6, u->term_on ? "Chat" : "Terminal", u->term_on, H_TERM, 0);
+    else if (sfb) button_ref(u, cv, x + w - pad - (stoppable ? 64 + 8 : 0) - (s->branch[0] ? 86 + 8 : 0) - 64 - 8 - 104, yy - 6, as_term ? "As chat" : "As terminal", as_term, H_SURFACE, 0, s->id, as_term);
     yy += cv->line + 2;
     char sub[700]; snprintf(sub, sizeof sub, "%s · %s · %s%s%s", s->agent, s->mode, state_label(s->state), s->cwd[0] ? " · " : "", s->cwd);
     tx_fit(cv, x + pad, yy + cv->ascent, u->touch ? bl - x - pad - 12 : w - 2 * pad, sub, AA_FONT_UI, u->th.muted); /* touch buttons are tall enough to reach this line */
@@ -1009,7 +1014,7 @@ static void workspace_main(aa_ui *u, aa_canvas *cv, double x, double y, double w
         u->shown_drawn = true;
     }
     if (u->steps_on) steps_panel(u, cv, x + pad, yy + 8, w - 2 * pad, bottom - yy - 8);
-    else if (u->term_on && !strcmp(s->kind, "terminal")) term_panel(u, cv, x + pad, yy + 8, w - 2 * pad, bottom - yy - 8);
+    else if ((u->term_on && !strcmp(s->kind, "terminal")) || (as_term && !u->steps_on && !u->changes)) term_panel(u, cv, x + pad, yy + 8, w - 2 * pad, bottom - yy - 8);
     else if (u->changes && s->branch[0]) changes_panel(u, cv, x + pad, yy + 8, w - 2 * pad, bottom - yy - 8);
     else transcript(u, cv, x + pad, yy + 8, w - 2 * pad, bottom - yy - 8);
 }
@@ -1511,8 +1516,8 @@ static void submit(aa_ui *u) {
 static size_t prev_cp(const char *s, size_t i);
 /* ---------- F008 palette and shortcuts ---------- */
 enum { PK_ACTION, PK_SESSION, PK_HIT, PK_TERM };
-enum { A_NEW, A_INBOX, A_SESSIONS, A_CHANGES, A_BACK, A_STOP, A_RETRY, A_FORK, A_SETTINGS, A_MERGE, A_REBASE, A_AUTO, A_DISC, A__N };
-static const char *const ACTIONS[A__N] = { "New session", "Inbox", "Sessions", "Show changes / transcript", "Back to the previous session", "Stop this session", "Retry the last message", "Fork this session with the composer text", "Settings", "Merge the branch named in the composer into this session", "Rebase this session onto the branch named in the composer", "Automations", "Claude Code and Codex sessions on this computer" };
+enum { A_NEW, A_INBOX, A_SESSIONS, A_CHANGES, A_BACK, A_STOP, A_RETRY, A_FORK, A_SETTINGS, A_MERGE, A_REBASE, A_AUTO, A_DISC, A_SURFACE, A__N };
+static const char *const ACTIONS[A__N] = { "New session", "Inbox", "Sessions", "Show changes / transcript", "Back to the previous session", "Stop this session", "Retry the last message", "Fork this session with the composer text", "Settings", "Merge the branch named in the composer into this session", "Rebase this session onto the branch named in the composer", "Automations", "Claude Code and Codex sessions on this computer", "Show this conversation as terminal / chat" };
 static const char *const BIND_ACTIONS[] = { "palette", "new", "inbox", "changes", NULL };
 static const char *const BIND_DEFAULT[] = { "k", "n", "i", "g", NULL };
 static const char *const RESERVED[] = { "q", "w", "v", "c", "x", "a", "z", NULL }; /* the platform's own Cmd/Ctrl keys */
@@ -1641,6 +1646,7 @@ static void go_session(aa_ui *u, const char *sid0) {
     cpy(u->sel, sizeof u->sel, sid); u->view = V_WORK; u->detail = true; u->tr_scroll = 0; u->changes = false; u->steps_on = false; u->term_on = false; u->find_on = false; review(u, false);
     aa_ui_refresh(u);
 }
+static bool activate(aa_ui *u, const hit_t *t);
 static void run_action(aa_ui *u, int a) {
     switch (a) {
     case A_NEW: u->view = V_NEW; u->nproj = 0; aa_ui_refresh(u); break;
@@ -1665,6 +1671,7 @@ static void run_action(aa_ui *u, int a) {
         break;
     case A_AUTO: u->view = V_AUTO; auto_load(u); break;
     case A_DISC: u->view = V_DISC; disc_load(u); break;
+    case A_SURFACE: { sess_t *ss = sel_sess(u); if (!ss) break; hit_t t = { 0 }; t.kind = H_SURFACE; cpy(t.ref, sizeof t.ref, ss->id); t.rev = !strcmp(ss->surface, "terminal"); activate(u, &t); break; }
     case A_SETTINGS: u->view = V_SETTINGS; u->set_edit = -1; settings_load(u); break;
     case A_FORK: /* F027: a new session in the same folder that starts from a labelled summary of this one */
         if (!u->sel[0]) break;
@@ -1795,6 +1802,13 @@ static bool activate(aa_ui *u, const hit_t *t) {
         aj *r = call(u, rt ? "routes.update" : t->kind == H_SCHRUN ? "schedule.run" : t->rev ? "schedule.resume" : "schedule.pause", a.p, true); aa_buf_free(&a);
         if (r && aj_bool(r, "ok", false) && t->kind == H_SCHRUN) snprintf(u->status, sizeof u->status, "Started a run of %.80s.", u->sch[t->idx].name);
         aj_free(r); auto_load(u); return true; }
+    case H_SURFACE: { /* F017, bound to the session drawn; rev: it was a terminal */
+        if (strcmp(t->ref, u->sel)) return true;
+        aa_buf a = {0}; aa_buf_puts(&a, "{\"session_id\":"); jesc(&a, t->ref); aa_buf_puts(&a, t->rev ? ",\"surface\":\"chat\"}" : ",\"surface\":\"terminal\"}");
+        aj *r = call(u, "session.surface", a.p, true); aa_buf_free(&a);
+        if (r && aj_bool(r, "ok", false) && !aj_bool(r, "switched", false) && aj_get(r, "handoff")) snprintf(u->status, sizeof u->status, "%.300s", aj_str(aj_get(r, "handoff"), "label", "This agent cannot reopen the conversation as a terminal."));
+        u->term_on = false; u->find_on = false; u->steps_on = false; u->changes = false;
+        aj_free(r); aa_ui_refresh(u); return true; }
     case H_DISCON: { /* the person's explicit opt-in */
         aj *r = call(u, "settings.set", "{\"layer\":\"user\",\"key\":\"discovery.external\",\"value\":\"true\"}", true); aj_free(r); disc_load(u); return true; }
     case H_DISCIMP: { /* bound to the session drawn: a reload can reorder the rows */

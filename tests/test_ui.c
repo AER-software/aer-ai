@@ -476,6 +476,20 @@ int main(void) {
         head = false; for (int i = 0; i < nR; i++) if (R[i].x < 260 && strstr(R[i].s, "proj · ")) head = true;
         CHECK(!head);
     }
+#ifdef AA_HAVE_AER_VT
+    { /* F017 one conversation as chat or as the agent's own terminal, switched from the header */
+        char sf[48]; open_sess(proj, "Surface switch", "echo", "", sf); CHECK(wait_state(sf, "succeeded"));
+        aa_ui_refresh(u); draw(u, 1100, 720);
+        CHECK(click(u, "Surface switch")); draw(u, 1100, 720);
+        CHECK(find("As terminal") == NULL); /* a narrow split pane keeps its room for the title */
+        CHECK(aa_ui_shortcut(u, "k", AA_MOD_CMD)); aa_ui_text(u, "as terminal"); aa_ui_key(u, AA_KEY_ENTER, 0); draw(u, 1100, 720);
+        bool seen = false;
+        for (int i = 0; i < 100 && !seen; i++) { usleep(50000); aa_ui_refresh(u); draw(u, 1100, 720); for (int k = 0; k < nR; k++) if (strstr(R[k].s, "fixture terminal: resumed")) seen = true; }
+        CHECK(seen && find("As chat") != NULL); /* the terminal resumed the same conversation */
+        CHECK(click(u, "As chat")); aa_ui_refresh(u); draw(u, 1100, 720);
+        CHECK(find("As chat") == NULL && find("You asked: go") != NULL); /* back to the chat transcript */
+    }
+#endif
     { /* F009 Claude Code and Codex sessions on this computer: off until turned on, import, then open */
         char fp[700]; snprintf(cmd, sizeof cmd, "mkdir -p '%s/fake/.claude/projects/-p' '%s/fake/.codex/sessions/2026/12/01'", root, root); CHECK(system(cmd) == 0);
         snprintf(fp, sizeof fp, "%s/fake/.claude/projects/-p/11111111-old.jsonl", root);

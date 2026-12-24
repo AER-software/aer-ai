@@ -79,7 +79,7 @@ void cmd_write_session(aa_jw *w, aa_host *h, const char *sid, const aj *s) {
     (void)h;
     jw_obj(w);
     jw_kstr(w, "id", sid);
-    static const char *const str_fields[] = { "title", "kind", "agent", "model", "mode", "state", "cwd", "project", "parent", "host", "branch", "last_result", "icon", "native_id", "worktree", "setup_warning", "imported_from", NULL };
+    static const char *const str_fields[] = { "title", "kind", "agent", "model", "mode", "state", "cwd", "project", "parent", "host", "branch", "last_result", "icon", "native_id", "worktree", "setup_warning", "imported_from", "surface", NULL };
     for (int i = 0; str_fields[i]; i++) { const char *v = aj_str(s, str_fields[i], NULL); if (v) jw_kstr(w, str_fields[i], v); }
     static const char *const num_fields[] = { "attempt", "created", "updated", "snoozed_until", "pid", "copied_files", "copied_bytes", "limit_until", "limit_probes", NULL };
     for (int i = 0; num_fields[i]; i++) { aj *v = aj_get(s, num_fields[i]); if (v && v->t == AJ_NUM) jw_kint(w, num_fields[i], (long long)v->num); }
