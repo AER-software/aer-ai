@@ -8,8 +8,7 @@ make sanitize && make verify && packaging/ios/build.sh
 ```
 Linux: `colima start` then build in the `aer-linux` image with openssh-client installed (F092 test) and ~/Aer-terminal mounted read-only as AA_AER_TERMINAL_DIR (F035; see docs/architecture.md).
 Then, in order: measure the remote model on a real Tailscale link (docs/models/remote-protocol.md) → models for other subsystems → move partial rows to verified (each row's "missing" note in
-docs/parity.csv names what is left: native-client drawing, live providers, real agents) (0 pending, 102 partial, 3 blocked, 1 untested-integration, 0 fully verified) → Android (blocked: NDK not installed;
-installing needs the user's approval).
+docs/parity.csv names what is left: native-client drawing, live providers, real agents) (0 pending, 102 partial, 3 blocked, 1 untested-integration, 0 fully verified).
 
 ## Done (verified on this machine)
 - Since c382f9e (all tests pass: macOS clang+ASan/UBSan, gcc-14, Linux aarch64 gcc ASan; test_host 805/0):
@@ -82,6 +81,8 @@ installing needs the user's approval).
   device tokens as digests, scopes, local-only management, Bearer-only API, no-JS web companion with
   CSRF/Origin/CSP/Host checks, separate HTTP connection pool
 - SDK remote transport (aer_ai_connect_remote, aer_ai_pair) with the same address policy
+- Android phone app in C (src/platform/android/app_android.c, NativeActivity, FreeType over system fonts): packaging/android/build.sh;
+  run on an Android 15 emulator paired to a real host (pair, live inbox, answer, send, revoke); screenshots docs/screens/android-*
 - iPhone/iPad app in C (app_ios.c): built with packaging/ios/build.sh; run in iOS 26.5 Simulator
   (iPhone 16 Pro, iPad Pro 11) paired to a real host; screenshots docs/screens/
 - Linux desktop app in C (src/platform/linux): Wayland xdg-shell, software canvas, FreeType;
@@ -95,7 +96,7 @@ installing needs the user's approval).
   ASan+UBSan and gcc-14 -O3 
 
 ## Pending gates / blockers
-- B-NDK: Android NDK missing → Android companion not built (needs approval to install).
+- Android: companion built (NDK 28.2, arm64) and run on an Android 15 emulator; not yet on a physical device or a tablet-size emulator; debug-signed only.
 - Linux: only a container + headless compositor; no interactive desktop session or input test yet.
 - B-DIRI-BIN: no Diri binary → no comparative claims.
 - Real-agent runs (Claude/Codex) not executed: would use the user's accounts.
