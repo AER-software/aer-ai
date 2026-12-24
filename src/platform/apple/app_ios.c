@@ -132,6 +132,31 @@ static void insert_text(id self, SEL _c, id text) {
     redraw();
 }
 static void delete_backward(id self, SEL _c) { (void)self; (void)_c; aa_ui_key(g_ui, AA_KEY_BACKSPACE, 0); redraw(); }
+/* F008 hardware keyboards (iPad, or a keyboard paired with an iPhone): Cmd/Ctrl shortcuts go to the shared
+ * bindings; Escape and the arrows to the UI; everything else goes on to UIKit (typing arrives as insertText:) */
+static bool press_one(id press) {
+    id key = MSG(id (*)(id, SEL), press, S("key")); if (!key) return false; /* iOS 13.4+ */
+    long flags = MSG(long (*)(id, SEL), key, S("modifierFlags"));
+    long code = MSG(long (*)(id, SEL), key, S("keyCode"));
+    int mods = (flags & (1L << 20) ? AA_MOD_CMD : 0) | (flags & (1L << 18) ? AA_MOD_CTRL : 0) | (flags & (1L << 17) ? AA_MOD_SHIFT : 0);
+    if (code == 41) return aa_ui_key(g_ui, AA_KEY_ESCAPE, mods);               /* UIKeyboardHIDUsage values */
+    if (code == 82) return aa_ui_key(g_ui, AA_KEY_UP, mods);
+    if (code == 81) return aa_ui_key(g_ui, AA_KEY_DOWN, mods);
+    if (code == 40 && (mods & (AA_MOD_CMD | AA_MOD_CTRL))) return aa_ui_key(g_ui, AA_KEY_ENTER, mods); /* plain Return arrives as insertText: */
+    if (mods & (AA_MOD_CMD | AA_MOD_CTRL)) {
+        const char *ch = cstr(MSG(id (*)(id, SEL), key, S("charactersIgnoringModifiers")));
+        return ch && ch[0] && aa_ui_shortcut(g_ui, ch, mods);
+    }
+    return false;
+}
+static void presses_began(id self, SEL _c, id presses, id event) {
+    id all = MSG(id (*)(id, SEL), presses, S("allObjects")); long n = MSG(long (*)(id, SEL), all, S("count"));
+    bool used = false;
+    for (long i = 0; i < n; i++) used |= press_one(MSG(id (*)(id, SEL, unsigned long), all, S("objectAtIndex:"), (unsigned long)i));
+    if (used) { redraw(); return; }
+    struct objc_super sup = { self, (Class)objc_getClass("UIView") };
+    ((void (*)(struct objc_super *, SEL, id, id))objc_msgSendSuper)(&sup, _c, presses, event);
+}
 static id ax_label(id self, SEL _c) { (void)self; (void)_c; char b[1024]; aa_ui_describe(g_ui, b, sizeof b); return str(b); }
 static void trait_changed(id self, SEL _c, id prev) {
     (void)prev; struct objc_super sup = { self, (Class)objc_getClass("UIView") };
@@ -220,6 +245,7 @@ int main(int argc, char *argv[]) {
     class_addMethod(vc, S("hasText"), (IMP)has_text, "c@:");
     class_addMethod(vc, S("insertText:"), (IMP)insert_text, "v@:@");
     class_addMethod(vc, S("deleteBackward"), (IMP)delete_backward, "v@:");
+    class_addMethod(vc, S("pressesBegan:withEvent:"), (IMP)presses_began, "v@:@@");
     class_addMethod(vc, S("isAccessibilityElement"), (IMP)yes, "c@:");
     class_addMethod(vc, S("accessibilityLabel"), (IMP)ax_label, "@@:");
     class_addMethod(vc, S("traitCollectionDidChange:"), (IMP)trait_changed, "v@:@");
