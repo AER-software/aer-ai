@@ -38,7 +38,7 @@ typedef struct {
 typedef struct { char key[48], value[96], source[16], choices[160], desc[200]; bool locked, user_ok, boolean; } set_t; /* one setting as the settings view shows it */
 
 enum { V_WORK, V_INBOX, V_NEW, V_PAIR, V_CANVAS, V_SETTINGS, V_AUTO, V_DISC };
-enum { H_WM = 100, H_TAB = 1, H_SESSION, H_ALLOW, H_DENY, H_CHOICE, H_NEW, H_SEND, H_PROJECT, H_AGENT, H_MODE, H_BACK, H_STOP, H_INPUT, H_CHANGES, H_FSTAGE, H_FUNSTAGE, H_REVIEW, H_COMMIT, H_PALBG, H_PALBOX, H_PALROW, H_TILE, H_PANE, H_BULK, H_FOPEN, H_HSTAGE, H_MODEL, H_EFFORT, H_MENTION, H_STEPS, H_STPAGE, H_STFAIL, H_STEP, H_HUNSTAGE, H_HDISCARD, H_GROUP, H_SETCHOICE, H_SETRESET, H_SETEDIT, H_HTOGGLE, H_GHEAD, H_RESOLVE, H_GCONT, H_OPENEXT, H_TERM, H_ROOT, H_PALDATE, H_SCHRUN, H_SCHPAUSE, H_ROUTEON, H_DISCON, H_DISCIMP, H_SURFACE };
+enum { H_WM = 100, H_TAB = 1, H_SESSION, H_ALLOW, H_DENY, H_CHOICE, H_NEW, H_SEND, H_PROJECT, H_AGENT, H_MODE, H_BACK, H_STOP, H_INPUT, H_CHANGES, H_FSTAGE, H_FUNSTAGE, H_REVIEW, H_COMMIT, H_PALBG, H_PALBOX, H_PALROW, H_TILE, H_PANE, H_BULK, H_FOPEN, H_HSTAGE, H_MODEL, H_EFFORT, H_MENTION, H_STEPS, H_STPAGE, H_STFAIL, H_STEP, H_HUNSTAGE, H_HDISCARD, H_GROUP, H_SETCHOICE, H_SETRESET, H_SETEDIT, H_HTOGGLE, H_GHEAD, H_RESOLVE, H_GCONT, H_OPENEXT, H_TERM, H_ROOT, H_PALDATE, H_SCHRUN, H_SCHPAUSE, H_ROUTEON, H_DISCON, H_DISCIMP, H_SURFACE, H_DSPLIT };
 typedef struct { double x, y, w, h; int kind, idx; char ref[96]; int rev; } hit_t;
 typedef struct { char agent[8], id[96], title[120], cwd[200], imported[48]; int64_t updated; bool busy; } disc_t; /* ref/rev: the object drawn */
 
@@ -63,7 +63,7 @@ struct aa_ui {
     hit_t hits[400]; int nhits, hover, pressed;
     int root_lease; /* F054: 0 free, 1 this session tests in the root, 2 another session does */
     char git_op[8]; int64_t abort_armed; /* F063: a merge or rebase in progress; Abort waits for a second click */
-    bool changes; struct { char path[256]; bool staged, unstaged, untracked, conflict; } files[64]; int nfiles; bool files_more;
+    bool changes, dsplit; struct { char path[256]; bool staged, unstaged, untracked, conflict; } files[64]; int nfiles; bool files_more;
     char pv_id[24]; char *pv_diff; bool pv_empty;
     /* F008 palette */
     bool pal; char pq[128]; size_t pql; int psel, npr;
@@ -803,6 +803,34 @@ static void steps_panel(aa_ui *u, aa_canvas *cv, double x, double y, double w, d
     }
     cv->unclip(cv->ctx);
 }
+/* F059 split rows: old on the left, new on the right; a run of deletions is paired row by row with the
+ * additions that follow it, context lines appear on both sides, @@ headers span the width */
+static double split_hunk(aa_ui *u, aa_canvas *cv, double x, double yy, double w, double bottom, const char *t) {
+    enum { MAXL = 400 }; const char *ls[MAXL]; size_t ln[MAXL]; int n = 0;
+    for (const char *l = t; *l && n < MAXL;) { const char *e = strchr(l, '\n'); ls[n] = l; ln[n] = e ? (size_t)(e - l) : strlen(l); n++; l += ln[n - 1] + (e ? 1 : 0); }
+    double half = (w - 12) / 2, rx = x + half + 12;
+    char a[400], b[400];
+    for (int i = 0; i < n && yy < bottom;) {
+        char c = ls[i][0];
+        if (c == '-' || c == '+') {
+            int d0 = i; while (i < n && ls[i][0] == '-') i++;
+            int a0 = i; while (i < n && ls[i][0] == '+') i++;
+            int nd = a0 - d0, na = i - a0, rows = nd > na ? nd : na;
+            for (int r = 0; r < rows && yy < bottom; r++, yy += cv->line) {
+                if (r < nd) { snprintf(a, sizeof a, "%.*s", (int)(ln[d0 + r] < 399 ? ln[d0 + r] : 399), ls[d0 + r]); tx_fit(cv, x, yy + cv->ascent, half, a, AA_FONT_MONO, u->th.red); }
+                if (r < na) { snprintf(b, sizeof b, "%.*s", (int)(ln[a0 + r] < 399 ? ln[a0 + r] : 399), ls[a0 + r]); tx_fit(cv, rx, yy + cv->ascent, half, b, AA_FONT_MONO, u->th.green); }
+                cv->seg(cv->ctx, x + half + 6, yy, x + half + 6, yy + cv->line, 1, u->th.border);
+            }
+            continue;
+        }
+        snprintf(a, sizeof a, "%.*s", (int)(ln[i] < 399 ? ln[i] : 399), ls[i]);
+        if (c == '@') tx_fit(cv, x, yy + cv->ascent, w, a, AA_FONT_MONO, u->th.accent);
+        else { tx_fit(cv, x, yy + cv->ascent, half, a, AA_FONT_MONO, u->th.muted); tx_fit(cv, rx, yy + cv->ascent, half, a, AA_FONT_MONO, u->th.muted);
+               cv->seg(cv->ctx, x + half + 6, yy, x + half + 6, yy + cv->line, 1, u->th.border); }
+        yy += cv->line; i++;
+    }
+    return yy;
+}
 static void changes_panel(aa_ui *u, aa_canvas *cv, double x, double y, double w, double h) {
     cv->clip(cv->ctx, x, y, w, h);
     double yy = y, rh = u->touch ? 44 : 28;
@@ -863,8 +891,11 @@ static void changes_panel(aa_ui *u, aa_canvas *cv, double x, double y, double w,
         if (u->files[i].unstaged || u->files[i].untracked) button(u, cv, x + w - uw - 8 - sw, yy, "Stage", false, H_FSTAGE, i);
         if (u->files[i].staged) button(u, cv, x + w - uw, yy, "Unstage", false, H_FUNSTAGE, i);
         yy += rh + 4;
-        if (open && u->files[i].staged && u->files[i].unstaged) { /* both kinds: switch between the two hunk lists */
-            button(u, cv, x + 20, yy, u->hk_staged ? "Show unstaged hunks" : "Show staged hunks", false, H_HTOGGLE, i);
+        bool both = open && u->files[i].staged && u->files[i].unstaged, wide = w >= 640;
+        if (both || (open && u->nhk && wide)) { /* both kinds: switch between the two hunk lists; wide: unified or side by side */
+            double bx = x + 20;
+            if (both) bx += button(u, cv, bx, yy, u->hk_staged ? "Show unstaged hunks" : "Show staged hunks", false, H_HTOGGLE, i) + 8;
+            if (wide) button(u, cv, bx, yy, u->dsplit ? "Unified" : "Side by side", u->dsplit, H_DSPLIT, 0);
             yy += (u->touch ? 44 : 28) + 6;
         }
         for (int k = 0; open && k < u->nhk && yy < y + h; k++) { /* the diff, one line per row: + green, - red, @@ accent */
@@ -875,6 +906,7 @@ static void changes_panel(aa_ui *u, aa_canvas *cv, double x, double y, double w,
                 bool armed = hunk_armed(u, k); /* destructive: a second click on the same hunk confirms */
                 button_ref(u, cv, x + w - hw, yy + (u->touch ? 44 : 28) + 6, armed ? "Confirm discard" : "Discard", armed, H_HDISCARD, k, u->hk[k].id, 0);
             }
+            if (u->dsplit && w >= 640) { yy = split_hunk(u, cv, x + 20, yy, w - 40 - hw, y + h, u->hk[k].text) + 8; continue; }
             for (const char *l = u->hk[k].text; *l && yy < y + h;) {
                 const char *e = strchr(l, '\n'); size_t n = e ? (size_t)(e - l) : strlen(l);
                 char line[400]; snprintf(line, sizeof line, "%.*s", (int)(n < 399 ? n : 399), l);
@@ -1865,6 +1897,7 @@ static bool activate(aa_ui *u, const hit_t *t) {
         else { cpy(u->hk_path, sizeof u->hk_path, u->files[t->idx].path); u->hk_staged = !u->files[t->idx].unstaged; }
         u->hk_confirm[0] = 0; hunks_load(u);
     } return true;
+    case H_DSPLIT: u->dsplit = !u->dsplit; return true;
     case H_HTOGGLE: u->hk_staged = !u->hk_staged; u->hk_confirm[0] = 0; hunks_load(u); return true;
     case H_HUNSTAGE: case H_HDISCARD: if (t->idx < u->nhk && !strcmp(t->ref, u->hk[t->idx].id)) { /* the hunk drawn under the pointer, not whatever is at that position now */
         if (t->kind == H_HDISCARD && !hunk_armed(u, t->idx)) { cpy(u->hk_confirm, sizeof u->hk_confirm, u->hk[t->idx].id); cpy(u->hk_confirm_sid, sizeof u->hk_confirm_sid, u->sel); cpy(u->hk_confirm_path, sizeof u->hk_confirm_path, u->hk_path); u->hk_confirm_at = now_ms(); return true; }

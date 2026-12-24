@@ -186,6 +186,17 @@ int main(void) {
             CHECK(click(u, "h.txt")); draw(u, 1100, 720);
             int nst = 0; for (int i = 0; i < nR; i++) if (!strcmp(R[i].s, "Stage hunk")) nst++;
             CHECK(nst == 2); CHECK(find("+two") != NULL && find("-28") != NULL);
+            { /* F059 side by side: a deletion and the addition replacing it on one row, old left, new right; context on both sides */
+                CHECK(click(u, "Side by side")); draw(u, 1100, 720);
+                const rec *del = NULL, *add = find("+two"); int ctx3 = 0;
+                for (int i = 0; i < nR; i++) if (!strcmp(R[i].s, "-2")) del = &R[i];
+                for (int i = 0; i < nR; i++) if (!strcmp(R[i].s, " 3")) ctx3++;
+                CHECK(del && add && del->y == add->y && add->x > del->x + 200 && ctx3 == 2 && find("Unified") != NULL);
+                CHECK(click(u, "Unified")); draw(u, 1100, 720);
+                del = NULL; for (int i = 0; i < nR; i++) if (!strcmp(R[i].s, "-2")) del = &R[i];
+                add = find("+two"); CHECK(del && add && add->y > del->y && find("Side by side") != NULL);
+                draw(u, 560, 720); CHECK(find("Side by side") == NULL); draw(u, 1100, 720); /* narrow panes keep the unified diff */
+            }
             /* the first "Stage hunk" drawn */
             const rec *first = NULL; for (int i = 0; i < nR && !first; i++) if (!strcmp(R[i].s, "Stage hunk")) first = &R[i];
             aa_ui_pointer(u, AA_PTR_DOWN, first->x + 3, first->y - 4); aa_ui_pointer(u, AA_PTR_UP, first->x + 3, first->y - 4); draw(u, 1100, 720);
