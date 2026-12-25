@@ -376,6 +376,18 @@ int main(void) {
         CHECK(click_exact(u, "Start all")); draw(u, 1100, 720);
         CHECK(strstr(aa_ui_status(u), "is not listed before it") != NULL); /* check waits for web, listed after it: refused, nothing started */
         CHECK(exact("Project script \"terminal:srv\" is running") == NULL);
+        /* F053: the session's variables, typed as NAME=value pairs; the host checks the names */
+        CHECK(click_exact(u, "Variables")); draw(u, 1100, 720);
+        CHECK(exact("NAME=value NAME2=value") != NULL); /* none yet */
+        aa_ui_text(u, "PATH=/evil"); aa_ui_key(u, AA_KEY_ENTER, 0); draw(u, 1100, 720);
+        CHECK(strstr(aa_ui_status(u), "PATH is not a variable") != NULL && exact("PATH=/evil") != NULL); /* refused, the field stays open */
+        for (int k = 0; k < 10; k++) aa_ui_key(u, AA_KEY_BACKSPACE, 0);
+        aa_ui_text(u, "PORT=4100 MODE=dev"); aa_ui_key(u, AA_KEY_ENTER, 0); draw(u, 1100, 720);
+        CHECK(strstr(aa_ui_status(u), "Saved 2 variables") != NULL && exact("PORT=4100 MODE=dev") == NULL);
+        snprintf(q, sizeof q, "{\"action\":\"env\",\"session_id\":\"%s\"}", sid); CHECK(aer_ai_call(cl, "project.script", q, 10, &o) == AER_AI_OK);
+        CHECK(o && strstr(o, "\"PORT\":\"4100\"") && strstr(o, "\"MODE\":\"dev\"")); aer_ai_free(o); o = NULL;
+        CHECK(click_exact(u, "Variables")); draw(u, 1100, 720); CHECK(exact("PORT=4100 MODE=dev") != NULL); /* reopened with what is set */
+        aa_ui_key(u, AA_KEY_ESCAPE, 0); draw(u, 1100, 720); CHECK(exact("PORT=4100 MODE=dev") == NULL);
     }
     { /* F054 root test mode from Changes: the root folder runs the session's commit, then goes back */
         char rd[400], sid[48], q[700], *o = NULL, wtp[600] = "";

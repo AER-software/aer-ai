@@ -44,7 +44,7 @@ typedef struct {
 typedef struct { char key[48], value[96], source[16], choices[160], desc[200]; bool locked, user_ok, boolean; } set_t; /* one setting as the settings view shows it */
 
 enum { V_WORK, V_INBOX, V_NEW, V_PAIR, V_CANVAS, V_SETTINGS, V_AUTO, V_DISC };
-enum { H_WM = 100, H_TAB = 1, H_SESSION, H_ALLOW, H_DENY, H_CHOICE, H_NEW, H_SEND, H_PROJECT, H_AGENT, H_MODE, H_BACK, H_STOP, H_INPUT, H_CHANGES, H_FSTAGE, H_FUNSTAGE, H_REVIEW, H_COMMIT, H_PALBG, H_PALBOX, H_PALROW, H_TILE, H_PANE, H_PTAB, H_ADDDIR, H_SETUPRETRY, H_SRVOPEN, H_SRVSTOP, H_SRVREL, H_FROW, H_EDSAVE, H_EDCLOSE, H_STARTALL, H_NBLK, H_NCHECK, H_NADD, H_NTYPE, H_SREVIEW, H_STRUST, H_SCLOSE, H_TURN, H_TEDIT, H_TFORK, H_TQUOTE, H_BULK, H_FOPEN, H_HSTAGE, H_MODEL, H_EFFORT, H_MENTION, H_STEPS, H_STPAGE, H_STFAIL, H_STEP, H_HUNSTAGE, H_HDISCARD, H_GROUP, H_SETCHOICE, H_SETRESET, H_SETEDIT, H_HTOGGLE, H_GHEAD, H_RESOLVE, H_GCONT, H_OPENEXT, H_TERM, H_ROOT, H_PALDATE, H_SCHRUN, H_SCHPAUSE, H_ROUTEON, H_DISCON, H_DISCIMP, H_SURFACE, H_DSPLIT, H_HCOLLAPSE, H_SCOPE, H_LINK, H_MOVEBACK };
+enum { H_WM = 100, H_TAB = 1, H_SESSION, H_ALLOW, H_DENY, H_CHOICE, H_NEW, H_SEND, H_PROJECT, H_AGENT, H_MODE, H_BACK, H_STOP, H_INPUT, H_CHANGES, H_FSTAGE, H_FUNSTAGE, H_REVIEW, H_COMMIT, H_PALBG, H_PALBOX, H_PALROW, H_TILE, H_PANE, H_PTAB, H_ADDDIR, H_SETUPRETRY, H_SRVOPEN, H_SRVSTOP, H_SRVREL, H_FROW, H_EDSAVE, H_EDCLOSE, H_STARTALL, H_NBLK, H_NCHECK, H_NADD, H_NTYPE, H_SREVIEW, H_STRUST, H_SCLOSE, H_TURN, H_TEDIT, H_TFORK, H_TQUOTE, H_BULK, H_FOPEN, H_HSTAGE, H_MODEL, H_EFFORT, H_MENTION, H_STEPS, H_STPAGE, H_STFAIL, H_STEP, H_HUNSTAGE, H_HDISCARD, H_GROUP, H_SETCHOICE, H_SETRESET, H_SETEDIT, H_HTOGGLE, H_GHEAD, H_RESOLVE, H_GCONT, H_OPENEXT, H_TERM, H_ROOT, H_PALDATE, H_SCHRUN, H_SCHPAUSE, H_ROUTEON, H_DISCON, H_DISCIMP, H_SURFACE, H_DSPLIT, H_HCOLLAPSE, H_SCOPE, H_LINK, H_MOVEBACK, H_ENV };
 typedef struct { double x, y, w, h; int kind, idx; char ref[96]; int rev; } hit_t;
 typedef struct { char agent[8], id[96], title[120], cwd[200], imported[48]; int64_t updated; bool busy; } disc_t; /* ref/rev: the object drawn */
 
@@ -111,6 +111,7 @@ struct aa_ui {
     int ndisc; bool disc_on; disc_t disc[24]; /* F009 */
     int nsch, nrt, nsrc; struct { char id[48], name[120], desc[200], next[64], last[48]; bool paused; } sch[16];
     struct { char id[48], desc[240]; bool on; } rt[16]; struct { char name[120], kind[16], problem[160]; bool working; } src[16];
+    bool env_on; char env_buf[600], env_sid[48]; /* F053: the workspace-variables field, bound to the session it was opened for */
     int nset, set_edit; char set_buf[200]; double set_scroll; /* set_edit: the row whose value is being typed, -1 none */ set_t set[24];
     int ngcol; bool gcol_loaded; char gcol[16][512]; /* collapsed groups by key ("p:" prefix for a pinned run) */
     int grouped; int ngr; /* 0 in order, 1 by folder, 2 by host, 3 by parent */ struct { char key[512]; bool pinned; int count; } gr[32]; /* F004 the list by folder: runs in list order */
@@ -1406,7 +1407,17 @@ static void workspace_main(aa_ui *u, aa_canvas *cv, double x, double y, double w
     if (u->terms[0]) { /* F053: start every named script, in order, bound to the session drawn */
         tx_fit(cv, x + pad, yy + cv->ascent, w - 2 * pad - 110, u->terms, AA_FONT_UI, u->th.muted);
         button_ref(u, cv, x + w - pad - 90, yy - 6, "Start all", false, H_STARTALL, 0, s->id, 0);
+        if (!u->remote) button_ref(u, cv, x + w - pad - 200, yy - 6, "Variables", false, H_ENV, 0, s->id, 0); /* phones read them; only the host computer changes them */
         yy += (u->touch ? 44 : 28) + 4;
+    }
+    if (u->env_on && !strcmp(u->env_sid, s->id)) { /* one line of NAME=value pairs; Return saves (the host checks names), Escape cancels */
+        double bh = u->touch ? 44 : 28, fw = w - 2 * pad - 90;
+        cv->fill(cv->ctx, x + pad, yy, fw, bh, 6, u->th.raised); cv->stroke(cv->ctx, x + pad + 0.5, yy + 0.5, fw - 1, bh - 1, 6, 1, u->th.accent);
+        const char *v = u->env_buf[0] ? u->env_buf : "NAME=value NAME2=value";
+        tx_fit(cv, x + pad + 10, yy + (bh - cv->line) / 2 + cv->ascent, fw - 20, v, AA_FONT_MONO, u->env_buf[0] ? u->th.text : u->th.muted);
+        if (u->env_buf[0]) { double cx = x + pad + 10 + ms(cv, u->env_buf, AA_FONT_MONO); if (cx > x + pad + fw - 8) cx = x + pad + fw - 8; cv->fill(cv->ctx, cx, yy + 6, 1.5, bh - 12, 0, u->th.accent); }
+        button_ref(u, cv, x + w - pad - 70, yy, "Save", true, H_ENV, 1, s->id, 0);
+        yy += bh + 8;
     }
     for (int i = 0; i < u->nsrv; i++) { /* F053/F055: scripts and servers of this session */
         char lb[96]; cpy_clean(lb, sizeof lb, u->srv[i].label, true);
@@ -1598,6 +1609,24 @@ static void settings_load(aa_ui *u) {
         e->user_ok = false; for (aj *l = aj_get(x, "settable_in") ? aj_get(x, "settable_in")->child : NULL; l; l = l->next) if (l->s && !strcmp(l->s, "user")) e->user_ok = true;
         const char *d = aj_str(x, "default", ""); e->boolean = !strcmp(d, "true") || !strcmp(d, "false");
     }
+    aj_free(r);
+}
+/* F053: "A=1 B=two" -> {"A":"1","B":"two"}, sent with the request q already holding action and session_id */
+/* shortcut: values cannot hold spaces in this one-line field; the CLI (project.script env) takes any text */
+static void env_save(aa_ui *u, aa_buf *q) {
+    aa_buf_puts(q, ",\"vars\":{"); int n = 0;
+    for (const char *p = u->env_buf; *p; ) {
+        while (*p == ' ') p++;
+        size_t L = strcspn(p, " "); if (!L) break;
+        const char *eq = memchr(p, '=', L);
+        if (!eq || eq == p) { snprintf(u->status, sizeof u->status, "Write each variable as NAME=value, separated by spaces."); return; }
+        if (n++) aa_buf_putc(q, ',');
+        aa_json_escape(q, p, (size_t)(eq - p)); aa_buf_putc(q, ':'); aa_json_escape(q, eq + 1, L - (size_t)(eq - p) - 1);
+        p += L;
+    }
+    aa_buf_puts(q, "}}");
+    aj *r = call(u, "project.script", aa_buf_cstr(q), true);
+    if (r && aj_bool(r, "ok", false)) { u->env_on = false; snprintf(u->status, sizeof u->status, n ? "Saved %d variable%s; this session's scripts get them from their next start." : "Variables cleared for this session.", n, n == 1 ? "" : "s"); }
     aj_free(r);
 }
 static void setting_put(aa_ui *u, int i, const char *val) { /* the person's own layer; the host checks the value */
@@ -2711,6 +2740,19 @@ static bool activate(aa_ui *u, const hit_t *t) {
         } else if (r && aj_bool(r, "ok", false)) snprintf(u->status, sizeof u->status, "%s", t->kind == H_SRVOPEN ? "Opened in your browser." : t->kind == H_SRVSTOP ? "Stopped." : "Port released.");
         aj_free(r); aa_ui_refresh(u); return true;
     }
+    case H_ENV: { /* F053: bound to the session drawn */
+        if (strcmp(t->ref, u->sel)) return true;
+        aa_buf q = {0}; aa_buf_puts(&q, "{\"action\":\"env\",\"session_id\":"); jesc(&q, t->ref);
+        if (t->idx == 1) env_save(u, &q); else {
+            aa_buf_putc(&q, '}'); aj *r = call(u, "project.script", aa_buf_cstr(&q), true);
+            if (r && aj_bool(r, "ok", false)) {
+                aa_buf b = {0}; for (const aj *e = aj_get(r, "vars") ? aj_get(r, "vars")->child : NULL; e; e = e->next) if (e->t == AJ_STR) { if (b.n) aa_buf_putc(&b, ' '); aa_buf_printf(&b, "%s=%s", e->key, e->s); }
+                cpy(u->env_buf, sizeof u->env_buf, aa_buf_cstr(&b)); aa_buf_free(&b); cpy(u->env_sid, sizeof u->env_sid, t->ref); u->env_on = true;
+            }
+            aj_free(r);
+        }
+        aa_buf_free(&q); return true;
+    }
     case H_STARTALL: {
         aa_buf q = {0}; aa_buf_puts(&q, "{\"action\":\"start_all\",\"session_id\":"); jesc(&q, t->ref); aa_buf_putc(&q, '}');
         aj *r = call(u, "project.script", aa_buf_cstr(&q), true); aa_buf_free(&q);
@@ -2965,6 +3007,12 @@ bool aa_ui_key(aa_ui *u, aa_key k, int mods) {
         else if (k == AA_KEY_BACKSPACE) { size_t L = strlen(u->fq); if (L) u->fq[prev_cp(u->fq, L)] = 0; }
         return true;
     }
+    if (u->env_on && u->view == V_WORK && !strcmp(u->env_sid, u->sel)) { /* the variables field has the keys */
+        if (k == AA_KEY_ENTER) { aa_buf q = {0}; aa_buf_puts(&q, "{\"action\":\"env\",\"session_id\":"); jesc(&q, u->env_sid); env_save(u, &q); aa_buf_free(&q); }
+        else if (k == AA_KEY_ESCAPE) u->env_on = false;
+        else if (k == AA_KEY_BACKSPACE) { size_t L = strlen(u->env_buf); if (L) u->env_buf[prev_cp(u->env_buf, L)] = 0; }
+        return true;
+    }
     if (u->view == V_SETTINGS && u->set_edit >= 0) { /* the value field has the keys */
         if (k == AA_KEY_ENTER) { int i = u->set_edit; u->set_edit = -1; setting_put(u, i, u->set_buf); }
         else if (k == AA_KEY_ESCAPE) u->set_edit = -1;
@@ -3032,6 +3080,7 @@ bool aa_ui_text(aa_ui *u, const char *t) {
     if (ne_active(u)) { for (size_t i = 0; i < n && u->ne_len + 1 < sizeof u->ne_buf; i++) if ((unsigned char)t[i] >= 0x20 && t[i] != 0x7f) u->ne_buf[u->ne_len++] = t[i]; u->ne_buf[u->ne_len] = 0; u->ne_dirty = true; return true; } /* F070 */
     if (u->pal) { if (u->pql + n < sizeof u->pq) { memcpy(u->pq + u->pql, t, n); u->pql += n; u->pq[u->pql] = 0; pal_update(u); } return true; }
     if (u->find_on && u->term_on && u->view == V_WORK) { size_t L = strlen(u->fq); for (size_t i = 0; i < n && L + 1 < sizeof u->fq; i++) if ((unsigned char)t[i] >= 0x20 && t[i] != 0x7f) u->fq[L++] = t[i]; u->fq[L] = 0; return true; }
+    if (u->env_on && u->view == V_WORK && !strcmp(u->env_sid, u->sel)) { size_t L = strlen(u->env_buf); for (size_t i = 0; i < n && L + 1 < sizeof u->env_buf; i++) if ((unsigned char)t[i] >= 0x20 && t[i] != 0x7f) u->env_buf[L++] = t[i]; u->env_buf[L] = 0; return true; }
     if (u->view == V_SETTINGS && u->set_edit >= 0) { size_t L = strlen(u->set_buf); for (size_t i = 0; i < n && L + 1 < sizeof u->set_buf; i++) if ((unsigned char)t[i] >= 0x20 && t[i] != 0x7f) u->set_buf[L++] = t[i]; u->set_buf[L] = 0; return true; } /* one line, no controls */
     /* number keys answer a question when the composer is empty */
     dec_t *d = shown_decision(u);

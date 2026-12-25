@@ -205,14 +205,15 @@ static void on_resp(fc_t *x, const char *b, size_t n) {
             size_t ln = (size_t)(e - q); if (ln && q[ln - 1] == '\r') ln--;
             if (!ln) break;
             const char *colon = memchr(q, ':', ln); size_t kn = colon ? (size_t)(colon - q) : ln;
-            bool drop = !colon;
-            if (colon && kn == 10 && !strncasecmp(q, "Set-Cookie", 10)) {
+            if (!colon || !kn || sp(q[0]) || sp(q[kn - 1])) { x->rh.n = 0; x->u2c.n = 0; deny(x, 502, "The app sent a malformed response header."); return; } /* one reading for us and the browser */
+            bool drop = false;
+            if (kn == 10 && !strncasecmp(q, "Set-Cookie", 10)) { /* a nameless cookie ("=aad=x") comes back to the host as "aad=x": dropped too */
                 const char *v = colon + 1; while (v < q + ln && sp(*v)) v++;
                 size_t rl = v < q + ln ? (size_t)(q + ln - v) : 0;
-                const char *eq = rl ? memchr(v, '=', rl) : NULL; const char *ne = eq ? eq : q + ln; while (ne > v && sp(ne[-1])) ne--;
-                if (aer_cookie(v, (size_t)(ne - v))) drop = true;
+                const char *eq = rl ? memchr(v, '=', rl) : NULL; const char *ne = eq ? eq : v; while (ne > v && sp(ne[-1])) ne--;
+                if (!eq || ne == v || aer_cookie(v, (size_t)(ne - v))) drop = true;
             }
-            if (colon && !sw && ((kn == 10 && !strncasecmp(q, "Connection", 10)) || (kn == 10 && !strncasecmp(q, "Keep-Alive", 10)))) drop = true;
+            if (!sw && ((kn == 10 && !strncasecmp(q, "Connection", 10)) || (kn == 10 && !strncasecmp(q, "Keep-Alive", 10)))) drop = true;
             if (!drop) { aa_buf_put(&x->u2c, q, ln); aa_buf_puts(&x->u2c, "\r\n"); }
             q = e + 1;
         }

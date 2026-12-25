@@ -436,9 +436,10 @@ int aa_remote_handle(aa_host *h, const char *raw, size_t n, aa_buf *resp, aa_rem
         for (const char *p = ck; p && p < ck + al; ) {
             while (p < ck + al && (*p == ' ' || *p == ';')) p++;
             const char *e = memchr(p, ';', (size_t)(ck + al - p)); if (!e) e = ck + al;
-            if (e - p > 4 && !memcmp(p, "aad=", 4)) { tok = p + 4; tn = (size_t)(e - p - 4); }
+            if (e - p >= 4 && !memcmp(p, "aad=", 4)) { if (tok || tn) { tok = NULL; tn = 1; break; } tok = p + 4; tn = (size_t)(e - p - 4); } /* two aad cookies (one tossed by a page on another port of this host): trust neither */
             p = e;
         }
+        if (!tok) tn = 0;
     }
     const char *did = NULL;
     const aj *dev = tok ? device_for(h, tok, tn, &did) : NULL;

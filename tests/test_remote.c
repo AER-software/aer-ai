@@ -167,6 +167,11 @@ int main(void) {
     CHECK(http("POST", "/act", NULL, NULL, ck, "application/x-www-form-urlencoded", act) == 403); /* CSRF */
     snprintf(act, sizeof act, "t=%s&id=%s&rev=1&a=allow", t, id);
     CHECK(http("POST", "/act", NULL, NULL, ck, "application/x-www-form-urlencoded", act) == 303);
+    { /* a second aad cookie (a page on another port of this host can set one) makes the browser cookie count for nothing */
+        char rq[600]; snprintf(rq, sizeof rq, "GET / HTTP/1.1\r\nHost: 127.0.0.1:%d\r\nCookie: aad=aad_tossed; aad=%s\r\n\r\n", PORT, ck); raw(rq);
+        CHECK(strstr(resp, "Pair this device") != NULL);
+        snprintf(rq, sizeof rq, "GET / HTTP/1.1\r\nHost: 127.0.0.1:%d\r\nCookie: aad=%s\r\n\r\n", PORT, ck); raw(rq);
+        CHECK(strstr(resp, "Pair this device") == NULL); }
     { /* the browser cookie never authenticates the API; cross-site form posts are refused */
         char rq[1200];
         snprintf(rq, sizeof rq, "POST /api/call HTTP/1.1\r\nHost: 127.0.0.1:%d\r\nCookie: aad=%s\r\nContent-Type: text/plain\r\nContent-Length: 22\r\n\r\n{\"cmd\":\"session.list\"}", PORT, ck);
@@ -323,7 +328,8 @@ int main(void) {
         if (dev == 0) { /* a dev server that answers with the request head it got */
             for (;;) { int c = accept(dl, NULL, NULL); if (c < 0) continue; char b[8192]; size_t k = 0; ssize_t r;
                 while (k < sizeof b - 1 && (r = read(c, b + k, sizeof b - 1 - k)) > 0) { k += (size_t)r; b[k] = 0; if (strstr(b, "\r\n\r\n")) break; }
-                char h[300]; int hn = snprintf(h, sizeof h, "HTTP/1.1 200 OK\r\nSet-Cookie: aad=evil; Path=/\r\nSet-Cookie: app=1\r\nContent-Length: %zu\r\nConnection: keep-alive\r\nKeep-Alive: timeout=5\r\n\r\n", k);
+                char h[400]; int hn = snprintf(h, sizeof h, "HTTP/1.1 200 OK\r\nSet-Cookie: aad=evil; Path=/\r\nSet-Cookie: =aad=toss; Path=/\r\nSet-Cookie: \taad =t2\r\nSet-Cookie: bare\r\n%sSet-Cookie: app=1\r\n", strstr(b, "GET /bad ") ? "X-Bad : 1\r\n" : "");
+                hn += snprintf(h + hn, sizeof h - (size_t)hn, "Content-Length: %zu\r\nConnection: keep-alive\r\nKeep-Alive: timeout=5\r\n\r\n", k);
                 if (write(c, h, (size_t)hn) < 0 || write(c, b, k) < 0) {} close(c); }
         }
         close(dl);
@@ -345,7 +351,7 @@ int main(void) {
         const char *bo = body_of();
         CHECK(strstr(bo, "GET /page") && strstr(bo, "Cookie: app=1\r\n") && !strstr(bo, "aad") && !strstr(bo, "aaf"));
         char hh[64]; snprintf(hh, sizeof hh, "Host: 127.0.0.1:%d", dp); CHECK(strstr(bo, hh) && strstr(bo, "Connection: close") && !strstr(bo, "keep-alive"));
-        CHECK(!strstr(resp, "aad=evil") && strstr(resp, "Set-Cookie: app=1")); /* the app cannot set aer's cookie */
+        CHECK(!strstr(resp, "aad=evil") && !strstr(resp, "toss") && !strstr(resp, "t2") && !strstr(resp, "bare") && strstr(resp, "Set-Cookie: app=1")); /* the app cannot set aer's cookie, not even nameless */
         CHECK(!strstr(resp, "keep-alive") && !strstr(resp, "Keep-Alive") && strstr(resp, "Connection: close")); /* the browser opens a new, checked connection next time */
         /* a second request on the same connection never reaches the app (it would skip the checks) */
         snprintf(rq, sizeof rq, "GET /one HTTP/1.1\r\nHost: x\r\nCookie: aaf%d=%s\r\nContent-Length: 0\r\n\r\nGET /two HTTP/1.1\r\nHost: x\r\nCookie: aad=%s\r\n\r\n", lp, ftok, tw);
@@ -353,6 +359,7 @@ int main(void) {
         /* "upgrade" only as a whole token, with Upgrade: websocket; otherwise neither header reaches the app */
         snprintf(rq, sizeof rq, "GET /ws HTTP/1.1\r\nHost: x\r\nCookie: aaf%d=%s\r\nConnection: x-upgrade-y\r\nUpgrade: websocket\r\n\r\n", lp, ftok);
         CHECK(raw(rq) == 200); bo = body_of(); CHECK(strstr(bo, "Connection: close") && !strstr(bo, "Upgrade:"));
+        snprintf(rq, sizeof rq, "GET /bad HTTP/1.1\r\nHost: x\r\nCookie: aaf%d=%s\r\n\r\n", lp, ftok); CHECK(raw(rq) == 502 && !strstr(resp, "aad")); /* a header name with a space: refused whole */
         snprintf(rq, sizeof rq, "POST /up HTTP/1.1\r\nHost: x\r\nCookie: aaf%d=%s\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n", lp, ftok); CHECK(raw(rq) == 411); /* its end must be known */
         snprintf(rq, sizeof rq, "GET / HTTP/1.1\r\nHost: x\r\nCookie: aaf%d=%.31s%c\r\n\r\n", lp, ftok, ftok[31] == '0' ? '1' : '0'); CHECK(raw(rq) == 403); /* a wrong token (last digit always differs) */
         PORT = keep;
