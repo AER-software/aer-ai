@@ -34,7 +34,7 @@ static double lum(aa_rgba c) { return 0.2126 * lin(c.r) + 0.7152 * lin(c.g) + 0.
 double aa_contrast(aa_rgba a, aa_rgba b) { double x = lum(a), y = lum(b); if (x < y) { double t = x; x = y; y = t; } return (x + 0.05) / (y + 0.05); }
 
 /* ---------- model ---------- */
-typedef struct { char id[48], title[128], agent[32], state[24], cwd[512], branch[96], mode[8], kind[16], surface[12], host[48], moved[48], setup[16]; bool needs, migrating, shared; } sess_t;
+typedef struct { char id[48], title[128], agent[32], state[24], cwd[512], branch[96], mode[8], kind[16], surface[12], host[48], moved[48], setup[16], project[48]; bool needs, migrating, shared; } sess_t;
 typedef struct {
     char id[48], session[48], kind[16], op[1024], detail[4096], cwd[1024], host[64], by[64], title[128], text[2048];
     char choices[6][64]; int nchoices, rev; bool destructive, cut; int64_t expires, seen_ms;
@@ -44,7 +44,7 @@ typedef struct {
 typedef struct { char key[48], value[96], source[16], choices[160], desc[200]; bool locked, user_ok, boolean; } set_t; /* one setting as the settings view shows it */
 
 enum { V_WORK, V_INBOX, V_NEW, V_PAIR, V_CANVAS, V_SETTINGS, V_AUTO, V_DISC };
-enum { H_WM = 100, H_TAB = 1, H_SESSION, H_ALLOW, H_DENY, H_CHOICE, H_NEW, H_SEND, H_PROJECT, H_AGENT, H_MODE, H_BACK, H_STOP, H_INPUT, H_CHANGES, H_FSTAGE, H_FUNSTAGE, H_REVIEW, H_COMMIT, H_PALBG, H_PALBOX, H_PALROW, H_TILE, H_PANE, H_PTAB, H_ADDDIR, H_SETUPRETRY, H_SRVOPEN, H_SRVSTOP, H_SRVREL, H_FROW, H_EDSAVE, H_EDCLOSE, H_NBLK, H_NCHECK, H_NADD, H_NTYPE, H_SREVIEW, H_STRUST, H_SCLOSE, H_TURN, H_TEDIT, H_TFORK, H_TQUOTE, H_BULK, H_FOPEN, H_HSTAGE, H_MODEL, H_EFFORT, H_MENTION, H_STEPS, H_STPAGE, H_STFAIL, H_STEP, H_HUNSTAGE, H_HDISCARD, H_GROUP, H_SETCHOICE, H_SETRESET, H_SETEDIT, H_HTOGGLE, H_GHEAD, H_RESOLVE, H_GCONT, H_OPENEXT, H_TERM, H_ROOT, H_PALDATE, H_SCHRUN, H_SCHPAUSE, H_ROUTEON, H_DISCON, H_DISCIMP, H_SURFACE, H_DSPLIT, H_HCOLLAPSE, H_SCOPE, H_LINK, H_MOVEBACK };
+enum { H_WM = 100, H_TAB = 1, H_SESSION, H_ALLOW, H_DENY, H_CHOICE, H_NEW, H_SEND, H_PROJECT, H_AGENT, H_MODE, H_BACK, H_STOP, H_INPUT, H_CHANGES, H_FSTAGE, H_FUNSTAGE, H_REVIEW, H_COMMIT, H_PALBG, H_PALBOX, H_PALROW, H_TILE, H_PANE, H_PTAB, H_ADDDIR, H_SETUPRETRY, H_SRVOPEN, H_SRVSTOP, H_SRVREL, H_FROW, H_EDSAVE, H_EDCLOSE, H_STARTALL, H_NBLK, H_NCHECK, H_NADD, H_NTYPE, H_SREVIEW, H_STRUST, H_SCLOSE, H_TURN, H_TEDIT, H_TFORK, H_TQUOTE, H_BULK, H_FOPEN, H_HSTAGE, H_MODEL, H_EFFORT, H_MENTION, H_STEPS, H_STPAGE, H_STFAIL, H_STEP, H_HUNSTAGE, H_HDISCARD, H_GROUP, H_SETCHOICE, H_SETRESET, H_SETEDIT, H_HTOGGLE, H_GHEAD, H_RESOLVE, H_GCONT, H_OPENEXT, H_TERM, H_ROOT, H_PALDATE, H_SCHRUN, H_SCHPAUSE, H_ROUTEON, H_DISCON, H_DISCIMP, H_SURFACE, H_DSPLIT, H_HCOLLAPSE, H_SCOPE, H_LINK, H_MOVEBACK };
 typedef struct { double x, y, w, h; int kind, idx; char ref[96]; int rev; } hit_t;
 typedef struct { char agent[8], id[96], title[120], cwd[200], imported[48]; int64_t updated; bool busy; } disc_t; /* ref/rev: the object drawn */
 
@@ -86,7 +86,7 @@ struct aa_ui {
     int npn, lfocus; struct { int id, x, y, w, h, nit, act; char kind[16], ref[200], ik[6][16], ir[6][200], body[1600]; } pn[16]; /* body: what a non-chat pane shows */ /* ik/ir: the stack's items (tabs) */
     long long redo_seq; int redo_kind; char redo_sid[48]; /* F027 composer sends an edit (1) or a fork (2) of the message at redo_seq */
     bool pdrag; double pa_x, pa_y, pa_w, pa_h;
-    struct { char label[96], job[24]; int port; bool claim; } srv[8]; int nsrv; /* F053/F055: the selected session's running scripts and listening servers */
+    struct { char label[96], job[24]; int port; bool claim; } srv[8]; int nsrv; char terms[96]; /* F053: the session's project's named scripts, when trusted */ /* F053/F055: the selected session's running scripts and listening servers */
     char here[200]; /* F103: who is in the selected shared session now */
     char cache_dir[512]; bool offline, flushing; /* F101: companion offline cache and queued messages */
     /* F072: a file opened from a Files pane; saved only if still at the version read (the host refuses otherwise) */
@@ -407,7 +407,7 @@ void aa_ui_refresh(aa_ui *u) {
             cpy(x->id, sizeof x->id, aj_str(s, "id", "")); cpy(x->title, sizeof x->title, aj_str(s, "title", "")); cpy(x->agent, sizeof x->agent, aj_str(s, "agent", ""));
             cpy(x->state, sizeof x->state, aj_str(s, "state", "")); cpy(x->cwd, sizeof x->cwd, aj_str(s, "cwd", "")); cpy(x->branch, sizeof x->branch, aj_str(s, "branch", "")); cpy(x->host, sizeof x->host, aj_str(s, "host", "local")); cpy(x->moved, sizeof x->moved, aj_str(s, "moved_to_host", "")); x->migrating = aj_bool(s, "migrating", false);
             cpy(x->mode, sizeof x->mode, aj_str(s, "mode", "")); x->needs = aj_bool(s, "needs_you", false); cpy(x->kind, sizeof x->kind, aj_str(s, "kind", "")); cpy(x->surface, sizeof x->surface, aj_str(s, "surface", ""));
-            cpy(x->setup, sizeof x->setup, aj_str(s, "setup_state", "")); x->shared = aj_bool(s, "shared", false);
+            cpy(x->setup, sizeof x->setup, aj_str(s, "setup_state", "")); cpy(x->project, sizeof x->project, aj_str(s, "project", "")); x->shared = aj_bool(s, "shared", false);
         }
         aj_free(v);
         if (!u->sel[0] && u->nss && !u->compact) cpy(u->sel, sizeof u->sel, u->ss[0].id);
@@ -498,10 +498,24 @@ void aa_ui_refresh(aa_ui *u) {
         aj_free(r);
     }
     if (u->sel[0] && u->view == V_WORK) { /* F053/F055 */
+        u->terms[0] = 0;
+        const sess_t *ss = NULL; for (int k = 0; k < u->nss; k++) if (!strcmp(u->ss[k].id, u->sel)) ss = &u->ss[k];
+        if (ss) { /* F053: offer Start all when the project names terminals and its scripts are trusted */
+            aj *pr = call(u, "projects.list", "{}", false);
+            for (aj *x = pr && aj_get(pr, "projects") ? aj_get(pr, "projects")->child : NULL; x; x = x->next) {
+                const char *xp = aj_str(x, "path", ""); /* a session names its project by id or by folder */
+                if ((strcmp(aj_str(x, "id", ""), ss->project) && strcmp(xp, ss->project) && strcmp(xp, ss->cwd)) || !*aj_str(x, "config_hash", "") || strcmp(aj_str(x, "config_hash", ""), aj_str(x, "trusted_hash", ""))) continue;
+                aa_buf b = {0}; int n = 0;
+                for (const aj *t = aj_get(aj_get(x, "config"), "terminals") ? aj_get(aj_get(x, "config"), "terminals")->child : NULL; t; t = t->next) { if (n++) aa_buf_puts(&b, ", "); aa_buf_puts(&b, aj_str(t, "name", "")); }
+                if (n) { char raw[120]; snprintf(raw, sizeof raw, "Project scripts: %s", aa_buf_cstr(&b)); cpy_clean(u->terms, sizeof u->terms, raw, true); }
+                aa_buf_free(&b);
+            }
+            aj_free(pr);
+        }
         aj *r = call(u, "project.script", "{\"action\":\"list\"}", false);
         for (aj *j = r && aj_get(r, "jobs") ? aj_get(r, "jobs")->child : NULL; j && u->nsrv < 8; j = j->next)
-            if (!strcmp(aj_str(j, "session_id", ""), u->sel) && !strcmp(aj_str(j, "state", ""), "running")) {
-                snprintf(u->srv[u->nsrv].label, sizeof u->srv[0].label, "Project script \"%.24s\" is running", aj_str(j, "script", ""));
+            if (!strcmp(aj_str(j, "session_id", ""), u->sel) && (!strcmp(aj_str(j, "state", ""), "running") || !strcmp(aj_str(j, "state", ""), "waiting"))) {
+                snprintf(u->srv[u->nsrv].label, sizeof u->srv[0].label, !strcmp(aj_str(j, "state", ""), "waiting") ? "Project script \"%.24s\" waits for the one before it" : "Project script \"%.24s\" is running", aj_str(j, "script", ""));
                 cpy(u->srv[u->nsrv].job, sizeof u->srv[0].job, aj_str(j, "job_id", "")); u->srv[u->nsrv].port = 0; u->srv[u->nsrv++].claim = false;
             }
         aj_free(r);
@@ -1388,6 +1402,11 @@ static void workspace_main(aa_ui *u, aa_canvas *cv, double x, double y, double w
         yy += (u->touch ? 44 : 28) + 8;
     }
     if (u->here[0]) { tx_fit(cv, x + pad, yy + cv->ascent, w - 2 * pad, u->here, AA_FONT_UI, u->th.muted); yy += cv->line + 8; }
+    if (u->terms[0]) { /* F053: start every named script, in order, bound to the session drawn */
+        tx_fit(cv, x + pad, yy + cv->ascent, w - 2 * pad - 110, u->terms, AA_FONT_UI, u->th.muted);
+        button_ref(u, cv, x + w - pad - 90, yy - 6, "Start all", false, H_STARTALL, 0, s->id, 0);
+        yy += (u->touch ? 44 : 28) + 4;
+    }
     for (int i = 0; i < u->nsrv; i++) { /* F053/F055: scripts and servers of this session */
         char lb[96]; cpy_clean(lb, sizeof lb, u->srv[i].label, true);
         tx_fit(cv, x + pad, yy + cv->ascent, w - 2 * pad - 200, lb, AA_FONT_UI, u->th.text);
@@ -2686,6 +2705,12 @@ static bool activate(aa_ui *u, const hit_t *t) {
         if (t->kind == H_SRVSTOP) { aa_buf b = {0}; aa_buf_puts(&b, "{\"action\":\"cancel\",\"job_id\":"); jesc(&b, t->ref); aa_buf_putc(&b, '}'); r = call(u, "project.script", aa_buf_cstr(&b), true); aa_buf_free(&b); }
         else { snprintf(q, sizeof q, "{\"port\":%d}", t->rev); r = call(u, t->kind == H_SRVOPEN ? "open.preview" : "ports.release", q, true); }
         if (r && aj_bool(r, "ok", false)) snprintf(u->status, sizeof u->status, "%s", t->kind == H_SRVOPEN ? "Opened in your browser." : t->kind == H_SRVSTOP ? "Stopped." : "Port released.");
+        aj_free(r); aa_ui_refresh(u); return true;
+    }
+    case H_STARTALL: {
+        aa_buf q = {0}; aa_buf_puts(&q, "{\"action\":\"start_all\",\"session_id\":"); jesc(&q, t->ref); aa_buf_putc(&q, '}');
+        aj *r = call(u, "project.script", aa_buf_cstr(&q), true); aa_buf_free(&q);
+        if (r && aj_bool(r, "ok", false)) snprintf(u->status, sizeof u->status, "Started; scripts that wait start when the one before succeeds.");
         aj_free(r); aa_ui_refresh(u); return true;
     }
     case H_SETUPRETRY: { /* F052: bound to the session drawn */

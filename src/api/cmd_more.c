@@ -113,10 +113,21 @@ CMD(c_project_open) {
     return 0;
 }
 CMD(c_projects_list) {
-    (void)a; (void)c; (void)err;
+    (void)a; (void)err;
     aa_coll *ps = aa_host_coll(h, AC_COLL_PROJECTS);
     jw_key(w, "projects"); jw_arr(w);
-    for (size_t i = ps->n; i-- > 0;) { jw_obj(w); jw_kstr(w, "id", ps->o[i].id); for (aj *x = ps->o[i].v->child; x; x = x->next) { jw_key(w, x->key); jw_value(w, x); } jw_end_obj(w); }
+    for (size_t i = ps->n; i-- > 0;) {
+        jw_obj(w); jw_kstr(w, "id", ps->o[i].id);
+        for (aj *x = ps->o[i].v->child; x; x = x->next) {
+            if (!strcmp(x->key, "overrides")) { /* F053: each person sees only their own script overrides */
+                const aj *mine = c && c->principal && !c->session_id ? aj_get(x, c->principal) : NULL;
+                if (mine) { jw_key(w, "my_overrides"); jw_value(w, mine); }
+                continue;
+            }
+            jw_key(w, x->key); jw_value(w, x);
+        }
+        jw_end_obj(w);
+    }
     jw_end_arr(w);
     return 0;
 }

@@ -3119,6 +3119,18 @@ char q2[600];
             snprintf(q3, sizeof q3, "{\"project_id\":\"%s\",\"script\":\"run\"}", p53); r = call(&other, "project.script", q3); snprintf(jr3, sizeof jr3, "%s", aj_str(aj_get(r, "job"), "job_id", "")); aj_free(r);
             JW2(jr3, js3); snprintf(q3, sizeof q3, "grep -q '^team' '%s/who.txt'", p3); CHECK(system(q3) == 0); }
           snprintf(q3, sizeof q3, "{\"action\":\"override\",\"project_id\":\"%s\",\"script\":\"run\",\"body\":\"\"}", p53); r = call(&CLI, "project.script", q3); CHECK(ok(r) && !aj_bool(r, "overridden", true)); aj_free(r);
+          { /* review fix: stopping the session drops what start_all left waiting there */
+            snprintf(q3, sizeof q3, "cat > '%s/.paradev/config.json' <<'EOF'\n{\"terminals\":[{\"name\":\"a\",\"command\":\"sleep 30\"},{\"name\":\"b\",\"command\":\"echo ran > b.txt\",\"after\":\"a\"}]}\nEOF", p3); CHECK(system(q3) == 0);
+            snprintf(q3, sizeof q3, "{\"project_id\":\"%s\",\"dry_run\":false}", p53); r = call(&CLI, "project.import", q3); snprintf(h53, sizeof h53, "%s", aj_str(r, "config_hash", "")); aj_free(r);
+            snprintf(q3, sizeof q3, "{\"project_id\":\"%s\",\"config_hash\":\"%s\"}", p53, h53); r = call(&CLI, "project.trust", q3); aj_free(r);
+            char s53[48]; snprintf(q3, sizeof q3, "{\"cwd\":\"%s\",\"agent\":\"fixture\",\"title\":\"s53\"}", p3); open_sess(q3, s53);
+            snprintf(q3, sizeof q3, "{\"action\":\"start_all\",\"project_id\":\"%s\",\"session_id\":\"%s\"}", p53, s53); r = call(&CLI, "project.script", q3);
+            char ja[40], jb[40]; snprintf(ja, sizeof ja, "%s", aj_str(aj_at(aj_get(r, "jobs"), 0), "job_id", "")); snprintf(jb, sizeof jb, "%s", aj_str(aj_at(aj_get(r, "jobs"), 1), "job_id", "")); aj_free(r);
+            snprintf(q3, sizeof q3, "{\"session_id\":\"%s\"}", s53); r = call(&CLI, "session.stop", q3); aj_free(r);
+            snprintf(q3, sizeof q3, "{\"action\":\"status\",\"job_id\":\"%s\"}", jb); r = call(&CLI, "project.script", q3); CHECK_STR(aj_str(aj_get(r, "job"), "state", ""), "cancelled"); aj_free(r);
+            snprintf(q3, sizeof q3, "{\"action\":\"cancel\",\"job_id\":\"%s\"}", ja); r = call(&CLI, "project.script", q3); aj_free(r);
+            for (int i = 0; i < 6; i++) aa_host_step(H, 50);
+            snprintf(q3, sizeof q3, "! test -f '%s/b.txt'", p3); CHECK(system(q3) == 0); }
 #undef JW2
         }
 #undef JOB_WAIT

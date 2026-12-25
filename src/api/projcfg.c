@@ -238,6 +238,7 @@ static void setup_done(job_t *j) {
     if (ok && wait && *prompt && !closed) { aa_buf e = {0}; if (aa_host_start_run(h, sid, prompt, &e)) { aj *ev2 = aj_new(AJ_OBJ); aj_set_str(ev2, "k", "error"); aj_set_str(ev2, "t", aa_buf_cstr(&e)); aa_host_event(h, sid, ev2); } aa_buf_free(&e); }
 }
 bool cmd_setup_cancel(aa_host *h, const char *sid) {
+    for (int i = 0; sid && i < MAX_JOBS; i++) if (g_j[i].used && g_j[i].waiting && !strcmp(g_j[i].sid, sid)) { g_j[i].waiting = false; g_j[i].cancelled = true; g_j[i].code = -1; g_j[i].end = aa_mono_ms(); } /* F053: stop/close drops what start_all left waiting */
     aj *s = obj_get(h, AC_COLL_SESSIONS, sid); job_t *j = s ? job_find(aj_str(s, "setup_job", "")) : NULL;
     if (!j || !j->running) return false;
     g_jh = h; j->cancelled = true; aa_proc_stop(&j->proc, 300, 300); job_reap(j); /* setup_done: cancelled, nothing sent */
@@ -286,6 +287,8 @@ void cmd_jobs_tick(aa_host *h) {
         if (d && (d->running || d->waiting)) continue;
         j->waiting = false; j->end = aa_mono_ms();
         if (!d || d->cancelled || d->code != 0) { j->cancelled = true; j->code = -1; continue; } /* what it waited for did not succeed: not started */
+        if (*j->sid) { const aj *s = obj_get(h, AC_COLL_SESSIONS, j->sid); /* the session must still be open when its turn comes */
+            if (!s || aj_bool(s, "closed", false) || aj_bool(s, "archived", false)) { j->cancelled = true; j->code = -1; continue; } }
         aa_caller dc = { .kind = j->ck, .client_id = j->cc, .session_id = *j->cs ? j->cs : NULL, .principal = j->cp, .org = j->co };
         aj *a = aj_new(AJ_OBJ); aj_set_str(a, "action", "start"); aj_set_str(a, "script", j->script); aj_set_str(a, "project_id", j->pid_proj);
         if (*j->sid) aj_set_str(a, "session_id", j->sid);
@@ -354,6 +357,8 @@ CMD(c_project_script) {
         if (sid && (!s || !cmd_visible(h, c, s))) FAIL(E_NOT_FOUND, "session not found");
         const char *pq = person(c) && sarg(a, "project_id") ? sarg(a, "project_id") : s ? aj_str(s, "project", NULL) : NULL;
         aj *p = pq ? obj_get(h, AC_COLL_PROJECTS, pq) : NULL;
+        if (!p && s) { aa_coll *ps = aa_host_coll(h, AC_COLL_PROJECTS); const char *sc = aj_str(s, "repo_root", aj_str(s, "cwd", "")); /* as start does: the project at the session's folder */
+            for (size_t i = 0; i < ps->n && !p; i++) if (!strcmp(aj_str(ps->o[i].v, "path", ""), sc)) { p = ps->o[i].v; pq = ps->o[i].id; } }
         if (!p) FAIL(E_NOT_FOUND, "project not found");
         const aj *ts = aj_get(aj_get(p, "config"), "terminals");
         if (!ts || !ts->len) FAIL(E_NOT_FOUND, "the project names no terminals to start");

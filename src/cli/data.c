@@ -125,7 +125,7 @@ static int rm_tree(const char *p) { /* nftw refuses a plain file on Darwin */
  * so something revoked after the backup stays revoked. The one list of it (new kinds of authority go here):
  * whole collections, trust fields of projects, settings entries by id prefix, and a page's link digest. */
 static const aa_coll_id AUTH[] = { AC_COLL_DEVICES, AC_COLL_GRANTS, AC_COLL_SOURCES, AC_COLL_ROUTES, AC_COLL_HOSTS, AC_COLL_ORG };
-static const char *const PROJ_TRUST[] = { "trusted_hash", "agent_config_trusted", "agent_config_hash", "project_config_trusted" };
+static const char *const PROJ_TRUST[] = { "trusted_hash", "agent_config_trusted", "agent_config_hash", "project_config_trusted", "overrides" }; /* overrides: script bodies a person set here; a backup cannot bring its own */
 static const char *const SET_AUTH[] = { "abrowser:allow:", "desktop", "org_policy" };
 static bool set_auth(const char *id) { for (size_t k = 0; k < sizeof SET_AUTH / sizeof *SET_AUTH; k++) if (!strncmp(id, SET_AUTH[k], strlen(SET_AUTH[k]))) return true; return false; }
 static aj *auth_take(aa_host *h) {

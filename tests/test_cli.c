@@ -70,9 +70,15 @@ int main(void) {
     snprintf(c, sizeof c, "AER_AI_NO_FSYNC=1 '%s' --state '%s' call sources.connect '{\"kind\":\"folder\",\"path\":\"%s\"}'", cli, st, root);
     CHECK(run(c) == 0);
     char src_id[64] = ""; { const char *q = strstr(out, "\"source_id\":\""); if (q) sscanf(q + 13, "%63[^\"]", src_id); } CHECK(src_id[0] != 0);
+    /* F053: a script override cleared after the backup must not come back with the restore */
+    snprintf(c, sizeof c, "AER_AI_NO_FSYNC=1 '%s' --state '%s' call project.open '{\"path\":\"%s\"}'", cli, st, root); CHECK(run(c) == 0);
+    char prj[64] = ""; { const char *q = strstr(out, "\"project_id\":\""); if (q) sscanf(q + 14, "%63[^\"]", prj); } CHECK(prj[0] != 0);
+    snprintf(c, sizeof c, "AER_AI_NO_FSYNC=1 '%s' --state '%s' call project.script '{\"action\":\"override\",\"project_id\":\"%s\",\"script\":\"run\",\"body\":\"echo old-override\"}'", cli, st, prj);
+    CHECK(run(c) == 0 && strstr(out, "\"overridden\":true"));
     snprintf(c, sizeof c, "'%s' --state '%s' host stop >/dev/null; sleep 1; '%s' --state '%s' data backup '%s/bk'", cli, st, cli, st, root);
     CHECK(run(c) == 0 && strstr(out, "Backed up"));
     /* revoked after the backup: a restore must not bring it back */
+    snprintf(c, sizeof c, "AER_AI_NO_FSYNC=1 '%s' --state '%s' call project.script '{\"action\":\"override\",\"project_id\":\"%s\",\"script\":\"run\",\"body\":\"\"}'", cli, st, prj); CHECK(run(c) == 0);
     snprintf(c, sizeof c, "AER_AI_NO_FSYNC=1 '%s' --state '%s' call sources.disconnect '{\"source_id\":\"%s\"}' && '%s' --state '%s' host stop >/dev/null; sleep 1", cli, st, src_id, cli, st);
     CHECK(run(c) == 0);
     snprintf(c, sizeof c, "%s/bk/MANIFEST", root); CHECK(stat(c, &sb) == 0);
@@ -82,6 +88,8 @@ int main(void) {
     CHECK(run(c) == 0 && strstr(out, "previous files are in") && strstr(out, "stay as they are now"));
     snprintf(c, sizeof c, "AER_AI_NO_FSYNC=1 '%s' --state '%s' call sources.list; '%s' --state '%s' host stop >/dev/null; sleep 1", cli, st, cli, st);
     CHECK(run(c) == 0 && !strstr(out, src_id));
+    snprintf(c, sizeof c, "AER_AI_NO_FSYNC=1 '%s' --state '%s' call projects.list; '%s' --state '%s' host stop >/dev/null; sleep 1", cli, st, cli, st);
+    CHECK(run(c) == 0 && strstr(out, prj) && !strstr(out, "old-override"));
     snprintf(c, sizeof c, "ls -d '%s'.before-restore-* >/dev/null", st); CHECK(run(c) == 0);
     /* a restore that stopped mid-swap: the host refuses to start; restoring again finishes it from the copy made before */
     snprintf(c, sizeof c, "A=$(ls -d '%s'.before-restore-* | head -1) && printf '%%s\\n' \"$A\" > '%s/RESTORING' && AER_AI_NO_FSYNC=1 '%s' --state '%s' host serve --idle-exit 100 2>&1; true", st, st, cli, st);

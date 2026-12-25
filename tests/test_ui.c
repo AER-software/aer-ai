@@ -358,8 +358,8 @@ int main(void) {
     { /* F053: a session's running project script shows in it with Stop, which cancels that job */
         char pj[400], cf[500], sid[48], q[700], *o = NULL, pid[48] = "", hash[72] = "";
         snprintf(pj, sizeof pj, "%s/jobproj", root); snprintf(cf, sizeof cf, "%s/.paradev", pj);
-        CHECK(mkdir(pj, 0700) == 0 && mkdir(cf, 0700) == 0); snprintf(cf, sizeof cf, "%s/.paradev/config.toml", pj);
-        FILE *f = fopen(cf, "w"); CHECK(f != NULL); if (f) { fputs("run = \"sleep 30\"\n", f); fclose(f); }
+        CHECK(mkdir(pj, 0700) == 0 && mkdir(cf, 0700) == 0); snprintf(cf, sizeof cf, "%s/.paradev/config.json", pj);
+        FILE *f = fopen(cf, "w"); CHECK(f != NULL); if (f) { fputs("{\"run\":\"sleep 30\",\"terminals\":[{\"name\":\"srv\",\"command\":\"sleep 30\"},{\"name\":\"check\",\"command\":\"true\",\"after\":\"web\"},{\"name\":\"web\",\"command\":\"sleep 30\"}]}", f); fclose(f); }
         snprintf(q, sizeof q, "{\"path\":\"%s\"}", pj); CHECK(aer_ai_call(cl, "project.open", q, 10, &o) == AER_AI_OK);
         { const char *p = o ? strstr(o, "\"project_id\":\"") : NULL; if (p) snprintf(pid, sizeof pid, "%.*s", (int)strcspn(p + 14, "\""), p + 14); } aer_ai_free(o); o = NULL;
         snprintf(q, sizeof q, "{\"project_id\":\"%s\",\"dry_run\":false}", pid); CHECK(aer_ai_call(cl, "project.import", q, 10, &o) == AER_AI_OK);
@@ -371,6 +371,11 @@ int main(void) {
         CHECK(exact("Project script \"run\" is running") != NULL);
         CHECK(click_exact(u, "Stop")); draw(u, 1100, 720);
         CHECK(exact("Project script \"run\" is running") == NULL && strstr(aa_ui_status(u), "Stopped") != NULL);
+        /* F053: the trusted project's named scripts start together; the session's list shows each */
+        CHECK(exact("Project scripts: srv, check, web") != NULL);
+        CHECK(click_exact(u, "Start all")); draw(u, 1100, 720);
+        CHECK(strstr(aa_ui_status(u), "is not listed before it") != NULL); /* check waits for web, listed after it: refused, nothing started */
+        CHECK(exact("Project script \"terminal:srv\" is running") == NULL);
     }
     { /* F054 root test mode from Changes: the root folder runs the session's commit, then goes back */
         char rd[400], sid[48], q[700], *o = NULL, wtp[600] = "";
