@@ -349,6 +349,10 @@ int main(void) {
         CHECK(exact(want) != NULL && exact("Open") != NULL);
         CHECK(click_exact(u, "Release")); draw(u, 1100, 720);
         CHECK(exact(want) == NULL && strstr(aa_ui_status(u), "released") != NULL);
+        /* F103: a shared session says who is in it now; a member who has not looked is not listed */
+        snprintf(q, sizeof q, "{\"session_id\":\"%s\",\"principal\":\"ana\",\"role\":\"observer\"}", sid); CHECK(aer_ai_call(cl, "session.share", q, 10, &o) == AER_AI_OK); aer_ai_free(o); o = NULL;
+        aa_ui_refresh(u); draw(u, 1100, 720); aa_ui_refresh(u); draw(u, 1100, 720);
+        { const rec *hr = find("Shared with 1 · here now: "); CHECK(hr != NULL && !strstr(hr->s, "ana") && !strstr(hr->s, "nobody")); }
         if (l >= 0) close(l);
     }
     { /* F053: a session's running project script shows in it with Stop, which cancels that job */

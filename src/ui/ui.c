@@ -28,7 +28,7 @@ static double lum(aa_rgba c) { return 0.2126 * lin(c.r) + 0.7152 * lin(c.g) + 0.
 double aa_contrast(aa_rgba a, aa_rgba b) { double x = lum(a), y = lum(b); if (x < y) { double t = x; x = y; y = t; } return (x + 0.05) / (y + 0.05); }
 
 /* ---------- model ---------- */
-typedef struct { char id[48], title[128], agent[32], state[24], cwd[512], branch[96], mode[8], kind[16], surface[12], host[48], moved[48], setup[16]; bool needs, migrating; } sess_t;
+typedef struct { char id[48], title[128], agent[32], state[24], cwd[512], branch[96], mode[8], kind[16], surface[12], host[48], moved[48], setup[16]; bool needs, migrating, shared; } sess_t;
 typedef struct {
     char id[48], session[48], kind[16], op[1024], detail[4096], cwd[1024], host[64], by[64], title[128], text[2048];
     char choices[6][64]; int nchoices, rev; bool destructive, cut; int64_t expires, seen_ms;
@@ -80,7 +80,8 @@ struct aa_ui {
     int npn, lfocus; struct { int id, x, y, w, h, nit, act; char kind[16], ref[200], ik[6][16], ir[6][200], body[1600]; } pn[16]; /* body: what a non-chat pane shows */ /* ik/ir: the stack's items (tabs) */
     long long redo_seq; int redo_kind; char redo_sid[48]; /* F027 composer sends an edit (1) or a fork (2) of the message at redo_seq */
     bool pdrag; double pa_x, pa_y, pa_w, pa_h;
-    struct { char label[96], job[24]; int port; bool claim; } srv[8]; int nsrv; /* F053/F055: the selected session's running scripts and listening servers */
+    struct { char label[96], job[24]; int port; bool claim; } srv[8]; int nsrv;
+    char here[200]; /* F103: who is in the selected shared session now */ /* F053/F055: the selected session's running scripts and listening servers */
     char proj_id[32][48]; signed char proj_cfg[32]; /* F052: 0 no scripts, 1 imported not trusted, 2 trusted, 3 found not imported */
     bool sc_open, sc_dry, sc_cut, sc_full; char sc_hash[72], sc_src[64], sc_body[16384]; /* the scripts under review, exactly as they would be trusted */
     bool path_mode; char stash[4096]; /* F050: the composer takes a folder path; the task typed so far waits in stash */
@@ -264,7 +265,7 @@ void aa_ui_refresh(aa_ui *u) {
             cpy(x->id, sizeof x->id, aj_str(s, "id", "")); cpy(x->title, sizeof x->title, aj_str(s, "title", "")); cpy(x->agent, sizeof x->agent, aj_str(s, "agent", ""));
             cpy(x->state, sizeof x->state, aj_str(s, "state", "")); cpy(x->cwd, sizeof x->cwd, aj_str(s, "cwd", "")); cpy(x->branch, sizeof x->branch, aj_str(s, "branch", "")); cpy(x->host, sizeof x->host, aj_str(s, "host", "local")); cpy(x->moved, sizeof x->moved, aj_str(s, "moved_to_host", "")); x->migrating = aj_bool(s, "migrating", false);
             cpy(x->mode, sizeof x->mode, aj_str(s, "mode", "")); x->needs = aj_bool(s, "needs_you", false); cpy(x->kind, sizeof x->kind, aj_str(s, "kind", "")); cpy(x->surface, sizeof x->surface, aj_str(s, "surface", ""));
-            cpy(x->setup, sizeof x->setup, aj_str(s, "setup_state", ""));
+            cpy(x->setup, sizeof x->setup, aj_str(s, "setup_state", "")); x->shared = aj_bool(s, "shared", false);
         }
         aj_free(v);
         if (!u->sel[0] && u->nss && !u->compact) cpy(u->sel, sizeof u->sel, u->ss[0].id);
@@ -340,7 +341,20 @@ void aa_ui_refresh(aa_ui *u) {
     if (u->changes && u->hk_path[0]) hunks_load(u); else hunks_clear(u);
     bool as_term = false; for (int i = 0; i < u->nss; i++) if (!strcmp(u->ss[i].id, u->sel)) as_term = !strcmp(u->ss[i].surface, "terminal");
     if ((u->term_on || as_term) && u->sel[0]) term_load(u);
-    u->nsrv = 0;
+    u->nsrv = 0; u->here[0] = 0;
+    bool shared = false; for (int i = 0; i < u->nss; i++) if (!strcmp(u->ss[i].id, u->sel)) shared = u->ss[i].shared;
+    if (shared && u->view == V_WORK) { /* F103 presence */
+        aa_buf q = {0}; aa_buf_puts(&q, "{\"session_id\":"); jesc(&q, u->sel); aa_buf_putc(&q, '}');
+        aj *r = call(u, "session.members", aa_buf_cstr(&q), false); aa_buf_free(&q);
+        if (r && aj_bool(r, "ok", false)) {
+            aa_buf b = {0}; int n = 0, here = 0;
+            if (aj_bool(r, "owner_here", false)) { aa_buf_puts(&b, aj_str(r, "owner", "")); here++; }
+            for (aj *m = aj_get(r, "members") ? aj_get(r, "members")->child : NULL; m; m = m->next) { n++; if (aj_bool(m, "here", false)) { if (here++) aa_buf_puts(&b, ", "); aa_buf_puts(&b, aj_str(m, "principal", "")); } }
+            char raw[200]; snprintf(raw, sizeof raw, "Shared with %d · here now: %s", n, here ? aa_buf_cstr(&b) : "nobody");
+            cpy_clean(u->here, sizeof u->here, raw, true); aa_buf_free(&b);
+        }
+        aj_free(r);
+    }
     if (u->sel[0] && u->view == V_WORK) { /* F053/F055 */
         aj *r = call(u, "project.script", "{\"action\":\"list\"}", false);
         for (aj *j = r && aj_get(r, "jobs") ? aj_get(r, "jobs")->child : NULL; j && u->nsrv < 8; j = j->next)
@@ -1225,6 +1239,7 @@ static void workspace_main(aa_ui *u, aa_canvas *cv, double x, double y, double w
         if (strcmp(s->setup, "running")) button_ref(u, cv, x + w - pad - 130, yy - 6, strcmp(s->setup, "needs_person") ? "Retry setup" : "Run setup", false, H_SETUPRETRY, 0, s->id, 0);
         yy += (u->touch ? 44 : 28) + 8;
     }
+    if (u->here[0]) { tx_fit(cv, x + pad, yy + cv->ascent, w - 2 * pad, u->here, AA_FONT_UI, u->th.muted); yy += cv->line + 8; }
     for (int i = 0; i < u->nsrv; i++) { /* F053/F055: scripts and servers of this session */
         char lb[96]; cpy_clean(lb, sizeof lb, u->srv[i].label, true);
         tx_fit(cv, x + pad, yy + cv->ascent, w - 2 * pad - 200, lb, AA_FONT_UI, u->th.text);

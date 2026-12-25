@@ -89,6 +89,7 @@ void cmd_write_session(aa_jw *w, aa_host *h, const char *sid, const aj *s) {
     if (aj_get(s, "usage")) { jw_key(w, "usage"); jw_value(w, aj_get(s, "usage")); }
     if (aj_get(s, "moved_to")) jw_kstr(w, "moved_to_host", aj_str(aj_get(s, "moved_to"), "host", "")); /* F096: it runs there; it can be brought back */
     if (*aj_str(s, "migrating", "")) jw_kbool(w, "migrating", true);
+    { const aj *mb = aj_get(s, "members"); if (mb && mb->len) jw_kbool(w, "shared", true); } /* F103: the app asks who is here only then */
     aj *q = aj_get(s, "queue"); jw_kint(w, "queued", q ? (long long)q->len : 0);
     const char *st = aj_str(s, "state", "");
     jw_kbool(w, "needs_you", !strncmp(st, "waiting_", 8) || !strcmp(st, "uncertain") || !strcmp(st, "interrupted"));
