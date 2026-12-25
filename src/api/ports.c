@@ -13,8 +13,14 @@
 #include <limits.h>
 
 #define MAX_CLAIMS 256
-#define RANGE_LO 41000
-#define RANGE_HI 41999
+static int RANGE_LO = 41000, RANGE_HI = 41999; /* F055: from the settings ports.range_start and ports.range_size at each claim */
+static void read_range(aa_host *h) {
+    char v[16]; long lo = strtol(cmd_setting(h, NULL, "ports.range_start", v, sizeof v), NULL, 10), n = strtol(cmd_setting(h, NULL, "ports.range_size", v, sizeof v), NULL, 10);
+    if (lo < 1024 || lo > 65000) lo = 41000;
+    if (n < 20 || n > 10000) n = 1000;
+    if (lo + n - 1 > 65535) n = 65536 - lo;
+    RANGE_LO = (int)lo; RANGE_HI = (int)(lo + n - 1);
+}
 typedef struct { int port; char owner[48], name[48], session[48]; } claim_t;
 static claim_t g_c[MAX_CLAIMS];
 static aa_host *g_ph;
@@ -41,7 +47,7 @@ static bool free_block(int p, int n) { for (int i = 0; i < n; i++) if (p + i > R
 
 /* claim n consecutive ports for owner; want = 0 picks any. Returns the first port, or -1 with err set. */
 int cmd_port_claim(aa_host *h, const char *owner, const char *name, const char *session, int want, int n, bool insist, aa_buf *err) {
-    reset_if_new(h);
+    reset_if_new(h); read_range(h);
     if (n < 1 || n > 20) n = 1;
     int got = -1;
     if (want > 0) {

@@ -304,9 +304,13 @@ bool cmd_jobs_active(void) { for (int i = 0; i < MAX_JOBS; i++) if (g_j[i].used 
 static bool env_name_ok(const char *k) {
     if (!*k || !((*k >= 'A' && *k <= 'Z') || *k == '_')) return false;
     for (const char *p = k; *p; p++) if (!((*p >= 'A' && *p <= 'Z') || (*p >= '0' && *p <= '9') || *p == '_')) return false;
-    static const char *const deny[] = { "PATH", "HOME", "SHELL", "USER", "IFS", "ENV", "BASH_ENV", "ZDOTDIR", NULL }; /* ZDOTDIR: zsh reads startup files from it */
+    /* names that make a shell or an interpreter load or run other code */
+    static const char *const deny[] = { "PATH", "HOME", "SHELL", "USER", "IFS", "ENV", "BASH_ENV", "ZDOTDIR", "SHELLOPTS", "BASHOPTS", "PS4", "PROMPT_COMMAND", "CDPATH",
+        "NODE_OPTIONS", "NODE_PATH", "RUBYOPT", "RUBYLIB", "JAVA_TOOL_OPTIONS", "_JAVA_OPTIONS", "JDK_JAVA_OPTIONS", "PERLLIB", "LUA_INIT", "LUA_PATH", "LUA_CPATH", NULL };
     for (int i = 0; deny[i]; i++) if (!strcmp(k, deny[i])) return false;
-    return strncmp(k, "AER_", 4) && strncmp(k, "LD_", 3) && strncmp(k, "DYLD_", 5) && strncmp(k, "GIT_", 4);
+    static const char *const pre[] = { "AER_", "LD_", "DYLD_", "GIT_", "PYTHON", "PERL5", "NPM_CONFIG_", "CONDUCTOR_", "ORCA_", "SUPERSET_", NULL };
+    for (int i = 0; pre[i]; i++) if (!strncmp(k, pre[i], strlen(pre[i]))) return false;
+    return true;
 }
 static void write_job(aa_jw *w, const job_t *j) {
     jw_obj(w); jw_kstr(w, "job_id", j->id); jw_kstr(w, "script", j->script); jw_kstr(w, "project_id", j->pid_proj);
@@ -358,6 +362,7 @@ CMD(c_project_script) {
         if (!person(c)) FAIL(E_DENIED, "workspace variables are set by people");
         const char *role = cmd_role(h, c, s); if (role && !strcmp(role, "observer")) FAIL(E_DENIED, "observers cannot change workspace variables");
         const aj *vars = aj_get(a, "vars");
+        if (vars && !person_local(c)) FAIL(E_DENIED, "workspace variables are changed by a person at the host computer (they change what trusted scripts run)");
         if (vars) {
             if (vars->t != AJ_OBJ || vars->len > 32) FAIL(E_INVALID, "vars is an object of at most 32 names");
             for (const aj *e = vars->child; e; e = e->next) {

@@ -2437,6 +2437,17 @@ char q2[600];
         { aj *s = obj_get_s(H, L4); CHECK(aj_bool(s, "sign_in_needed", false) && aj_num(s, "limit_until", 1) == 0); }
         CHECK(transcript_has(L4, "Not retried") && transcript_has(L4, "\"sign_in\":true"));
     }
+    { /* F055 range: the person's settings move and size the range aer hands out */
+        aj *r = call(&CLI, "settings.set", "{\"layer\":\"user\",\"key\":\"ports.range_start\",\"value\":\"45500\"}"); CHECK(ok(r)); aj_free(r);
+        r = call(&CLI, "settings.set", "{\"layer\":\"user\",\"key\":\"ports.range_size\",\"value\":\"20\"}"); CHECK(ok(r)); aj_free(r);
+        r = call(&CLI, "settings.set", "{\"layer\":\"user\",\"key\":\"ports.range_start\",\"value\":\"80\"}"); CHECK_STR(errcode(r), "invalid_argument"); aj_free(r); /* below 1024: refused */
+        r = call(&CLI, "ports.claim", "{\"name\":\"rng\",\"count\":20}"); CHECK(ok(r)); int rp = (int)aj_num(r, "port", 0); aj_free(r);
+        CHECK(rp == 45500);
+        r = call(&CLI, "ports.claim", "{\"name\":\"rng2\"}"); CHECK(!ok(r) && strstr(aj_str(aj_get(r, "error"), "message", ""), "45500-45519")); aj_free(r); /* the range is full */
+        char qr[64]; for (int i = 0; i < 20; i++) { snprintf(qr, sizeof qr, "{\"port\":%d}", rp + i); r = call(&CLI, "ports.release", qr); aj_free(r); }
+        r = call(&CLI, "settings.revert", "{\"layer\":\"user\",\"key\":\"ports.range_start\"}"); aj_free(r);
+        r = call(&CLI, "settings.revert", "{\"layer\":\"user\",\"key\":\"ports.range_size\"}"); aj_free(r);
+    }
     { /* F055 ports: two servers asking for one port get two ports or an explanation; outside programs are left alone */
         aj *r = call(&CLI, "ports.claim", "{\"name\":\"web\"}"); CHECK(ok(r)); int p1 = (int)aj_num(r, "port", 0); aj_free(r);
         CHECK(p1 >= 41000 && p1 <= 41999);
@@ -3142,6 +3153,11 @@ char q2[600];
             snprintf(q3, sizeof q3, "{\"action\":\"env\",\"session_id\":\"%s\",\"vars\":{\"OUTF\":\"%s/b.txt\"}}", sb, p3); r = call(&CLI, "project.script", q3); CHECK(ok(r)); aj_free(r);
             snprintf(q3, sizeof q3, "{\"action\":\"env\",\"session_id\":\"%s\",\"vars\":{\"LD_PRELOAD\":\"/x.so\"}}", sa); r = call(&CLI, "project.script", q3); CHECK_STR(errcode(r), "invalid_argument"); aj_free(r);
             snprintf(q3, sizeof q3, "{\"action\":\"env\",\"session_id\":\"%s\",\"vars\":{\"ZDOTDIR\":\"/tmp\"}}", sa); r = call(&CLI, "project.script", q3); CHECK_STR(errcode(r), "invalid_argument"); aj_free(r);
+            snprintf(q3, sizeof q3, "{\"action\":\"env\",\"session_id\":\"%s\",\"vars\":{\"NODE_OPTIONS\":\"--require /x\"}}", sa); r = call(&CLI, "project.script", q3); CHECK_STR(errcode(r), "invalid_argument"); aj_free(r);
+            snprintf(q3, sizeof q3, "{\"action\":\"env\",\"session_id\":\"%s\",\"vars\":{\"PYTHONSTARTUP\":\"/x\"}}", sa); r = call(&CLI, "project.script", q3); CHECK_STR(errcode(r), "invalid_argument"); aj_free(r);
+            { aa_caller mob = { "mobile", "dev1", NULL, "local-user", "" }; /* a paired phone may read them, not change them */
+              snprintf(q3, sizeof q3, "{\"action\":\"env\",\"session_id\":\"%s\",\"vars\":{\"FOO\":\"phone\"}}", sa); r = call(&mob, "project.script", q3); CHECK_STR(errcode(r), "permission_denied"); aj_free(r);
+              snprintf(q3, sizeof q3, "{\"action\":\"env\",\"session_id\":\"%s\"}", sa); r = call(&mob, "project.script", q3); CHECK(ok(r) && !strcmp(aj_str(aj_get(r, "vars"), "FOO", ""), "from-a")); aj_free(r); }
             { aa_caller ag = { "agent", "agent", sa, "local-user", "" }; snprintf(q3, sizeof q3, "{\"action\":\"env\",\"session_id\":\"%s\",\"vars\":{\"FOO\":\"agent\"}}", sa);
               r = call(&ag, "project.script", q3); CHECK_STR(errcode(r), "permission_denied"); aj_free(r); }
             snprintf(q3, sizeof q3, "{\"script\":\"run\",\"session_id\":\"%s\"}", sa); r = call(&CLI, "project.script", q3); snprintf(ja, sizeof ja, "%s", aj_str(aj_get(r, "job"), "job_id", "")); aj_free(r);
