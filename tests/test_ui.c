@@ -823,6 +823,16 @@ int main(void) {
             { const rec *tr = NULL; for (int i = 0; i < nR; i++) if (!strcmp(R[i].s, "ship it")) tr = &R[i];
               CHECK(tr != NULL); if (tr) { aa_ui_pointer(u, AA_PTR_DOWN, tr->x - 14, tr->y - 4); aa_ui_pointer(u, AA_PTR_UP, tr->x - 14, tr->y - 4); } }
             CHECK(aer_ai_call(cl, "notes.read", q2, 10, &o) == AER_AI_OK); CHECK(o && strstr(o, "\"text\":\"ship it\",\"rev\":") && strstr(o, "\"checked\":true")); aer_ai_free(o); o = NULL;
+            { /* review fix: a block deleted above the one being edited must not shift the edit onto its neighbour */
+              CHECK(click_exact(u, "ship it")); draw(u, 1100, 720);
+              const char *bi = NULL; CHECK(aer_ai_call(cl, "notes.read", q2, 10, &o) == AER_AI_OK); bi = o ? strstr(o, "\"id\":\"blk_") : NULL; /* the first block */
+              char b0[48]; snprintf(b0, sizeof b0, "%.*s", bi ? (int)strcspn(bi + 6, "\"") : 0, bi ? bi + 6 : ""); aer_ai_free(o); o = NULL;
+              char q3[300]; snprintf(q3, sizeof q3, "{\"note_id\":\"%s\",\"block_id\":\"%s\"}", nid, b0); CHECK(aer_ai_call(cl, "notes.delete_block", q3, 10, &o) == AER_AI_OK); aer_ai_free(o); o = NULL;
+              aa_ui_refresh(u); draw(u, 1100, 720);
+              aa_ui_text(u, " now"); aa_ui_key(u, AA_KEY_ENTER, 0); draw(u, 1100, 720);
+              CHECK(aer_ai_call(cl, "notes.read", q2, 10, &o) == AER_AI_OK);
+              CHECK(o && strstr(o, "\"type\":\"todo_item\",\"text\":\"ship it now\"") && strstr(o, "\"text\":\"Big\"")); /* the to-do changed, the heading kept */
+              aer_ai_free(o); o = NULL; }
             CHECK(aer_ai_call(cl, "layout.edit", "{\"name\":\"main\",\"op\":\"undo\"}", 10, &o) == AER_AI_OK); aer_ai_free(o); o = NULL;
             aa_ui_refresh(u); draw(u, 1100, 720);
         }
