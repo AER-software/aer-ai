@@ -508,8 +508,26 @@ CMD(c_session_follow) {
 }
 
 static int send_core(ARGS);
-/* F025: attachments are checked and expanded before anything is sent; dry_run shows where they go */
+static int send_checked(ARGS);
+/* F101: a message carrying client_msg_id is taken once per session: a companion that could not tell
+ * whether its send arrived (the connection broke) sends it again, and the copy is answered, not run */
 CMD(c_session_send) {
+    const char *cm = sarg(a, "client_msg_id"), *sid = sarg(a, "session_id");
+    if (cm && (strlen(cm) < 8 || strlen(cm) > 64)) FAIL(E_INVALID, "client_msg_id is 8-64 characters");
+    aj *s0 = cm && sid ? controlled_session(h, c, sid) : NULL;
+    for (const aj *x = s0 && aj_get(s0, "client_ids") ? aj_get(s0, "client_ids")->child : NULL; x; x = x->next)
+        if (x->s && !strcmp(x->s, cm)) { jw_kbool(w, "duplicate", true); jw_kstr(w, "note", "this message was already received; it was not sent again"); return 0; }
+    int r = send_checked(h, c, a, w, err);
+    if (!r && cm && !aj_bool(a, "dry_run", false) && obj_get(h, AC_COLL_SESSIONS, sid)) { /* the last 64 ids */
+        aj *ns = obj_copy(h, AC_COLL_SESSIONS, sid); aj *ids = aj_new(AJ_ARR); const aj *old = aj_get(ns, "client_ids");
+        size_t n = old ? old->len : 0, k = 0;
+        for (const aj *x = old ? old->child : NULL; x; x = x->next, k++) if (n - k < 64 && x->s) aj_push(ids, aj_new_str(x->s));
+        aj_push(ids, aj_new_str(cm)); aj_set(ns, "client_ids", ids); aa_host_put(h, AC_COLL_SESSIONS, sid, ns);
+    }
+    return r;
+}
+/* F025: attachments are checked and expanded before anything is sent; dry_run shows where they go */
+static int send_checked(ARGS) {
     const aj *att = aj_get(a, "attachments");
     if (!att && !aj_bool(a, "dry_run", false)) return send_core(h, c, a, w, err);
     const char *sid = sarg(a, "session_id");

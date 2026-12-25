@@ -19,6 +19,9 @@
 #include <dirent.h>
 #include <fcntl.h>
 #include <sys/stat.h>
+#if !defined(__APPLE__)
+#include <sys/random.h>
+#endif
 
 /* ---------- theme ---------- */
 static aa_rgba hex(unsigned v) { return (aa_rgba){ ((v >> 16) & 255) / 255.0, ((v >> 8) & 255) / 255.0, (v & 255) / 255.0, 1.0 }; }
@@ -158,6 +161,8 @@ static void cache_path(const aa_ui *u, const char *cmd, const char *args, char *
     for (const char *p = cmd; *p; p++) { h ^= (unsigned char)*p; h *= 1099511628211ull; }
     h ^= 0; h *= 1099511628211ull;
     for (const char *p = args ? args : ""; *p; p++) { h ^= (unsigned char)*p; h *= 1099511628211ull; }
+    h ^= 1; h *= 1099511628211ull;
+    for (const char *p = u->url; *p; p++) { h ^= (unsigned char)*p; h *= 1099511628211ull; } /* bound to the paired host */
     snprintf(out, n, "%s/c_%016llx.json", u->cache_dir, (unsigned long long)h);
 }
 static bool write_whole(const char *path, const char *data, size_t n, bool append) {
@@ -174,14 +179,18 @@ static char *read_whole(const char *path, size_t cap) {
     while (b && n < cap && (k = read(fd, b + n, cap - n)) > 0) n += (size_t)k;
     close(fd); if (b) b[n] = 0; return b;
 }
+static void outbox_path(const aa_ui *u, char *out, size_t n) { /* one queue per paired host: never sent to another */
+    uint64_t h = 1469598103934665603ull; for (const char *p = u->url; *p; p++) { h ^= (unsigned char)*p; h *= 1099511628211ull; }
+    snprintf(out, n, "%s/outbox_%016llx.jsonl", u->cache_dir, (unsigned long long)h);
+}
 static void cache_wipe(aa_ui *u) {
     if (!u->cache_dir[0]) return;
     DIR *d = opendir(u->cache_dir); struct dirent *e;
-    while (d && (e = readdir(d)) != NULL) if (!strncmp(e->d_name, "c_", 2) || !strcmp(e->d_name, "outbox.jsonl")) { char p[800]; snprintf(p, sizeof p, "%s/%s", u->cache_dir, e->d_name); unlink(p); }
+    while (d && (e = readdir(d)) != NULL) if (!strncmp(e->d_name, "c_", 2) || !strncmp(e->d_name, "outbox", 6)) { /* with any .tmp left by an interrupted write */ char p[800]; snprintf(p, sizeof p, "%s/%s", u->cache_dir, e->d_name); unlink(p); }
     if (d) closedir(d);
 }
 static void outbox_flush(aa_ui *u) { /* in order; stops at the first that cannot reach the host; a refused one is dropped and said */
-    char ob[600]; snprintf(ob, sizeof ob, "%s/outbox.jsonl", u->cache_dir);
+    char ob[600]; outbox_path(u, ob, sizeof ob);
     char *all = read_whole(ob, 1 << 20); if (!all || !*all) { free(all); return; }
     u->flushing = true;
     char *p = all; int sent = 0, refused = 0;
@@ -190,22 +199,43 @@ static void outbox_flush(aa_ui *u) { /* in order; stops at the first that cannot
         if (*p) { aj *r = call_live(u, "session.send", p, false); if (!r) { if (nl) *nl = '\n'; break; } if (aj_bool(r, "ok", false)) sent++; else refused++; aj_free(r); }
         p = nl ? nl + 1 : p + strlen(p);
     }
+    if (u->view == V_PAIR || !u->token[0]) { u->flushing = false; free(all); return; } /* removed while sending: cache_wipe already ran; write nothing back */
     if (*p) write_whole(ob, p, strlen(p), false); else unlink(ob);
     if (sent || refused) snprintf(u->status, sizeof u->status, refused ? "Back online: %d queued message(s) sent, %d refused by the host." : "Back online: %d queued message(s) sent.", sent, refused);
     u->flushing = false; free(all);
 }
 static void offline_status(aa_ui *u) {
-    char ob[600]; snprintf(ob, sizeof ob, "%s/outbox.jsonl", u->cache_dir); char *all = read_whole(ob, 1 << 20); int n = 0;
+    char ob[600]; outbox_path(u, ob, sizeof ob); char *all = read_whole(ob, 1 << 20); int n = 0;
     for (const char *p = all; p && *p; p++) n += *p == '\n';
     free(all);
     if (n) snprintf(u->status, sizeof u->status, "Offline: showing what this device last saw; %d message(s) wait on this device and go when the host is back.", n);
     else snprintf(u->status, sizeof u->status, "Offline: showing what this device last saw. Messages you send wait until the host is back.");
 }
+static int ui_random(unsigned char *p, size_t n) { /* the OS generator; the UI core links without the host's crypto library (phones) */
+#if defined(__APPLE__)
+    arc4random_buf(p, n); return 0;
+#else
+    while (n) { ssize_t k = getrandom(p, n, 0); if (k <= 0) return -1; p += k; n -= (size_t)k; }
+    return 0;
+#endif
+}
 static aj *call(aa_ui *u, const char *cmd, const char *args, bool report) {
     if (!u->cache_dir[0]) return call_live(u, cmd, args, report);
+    char idargs[1 << 16]; /* a send carries an id from its first try, so a retry after an unclear failure is taken once (the host drops the copy) */
+    if (!strcmp(cmd, "session.send") && args && strlen(args) + 64 < sizeof idargs && !strstr(args, "\"client_msg_id\"")) {
+        const char *e; aj *o = aj_parse(args, strlen(args), &e); unsigned char rb[12]; char id[32];
+        if (o && o->t == AJ_OBJ && !ui_random(rb, sizeof rb)) {
+            for (int i = 0; i < 12; i++) snprintf(id + 2 * i, 3, "%02x", rb[i]);
+            aj_set_str(o, "client_msg_id", id); char *d = aj_dump(o);
+            if (d && strlen(d) < sizeof idargs) { memcpy(idargs, d, strlen(d) + 1); args = idargs; }
+            free(d);
+        }
+        aj_free(o);
+    }
     aj *v = call_live(u, cmd, args, report);
     if (v) {
         if (!u->flushing) { u->offline = false; outbox_flush(u); } /* back: what waited goes first */
+        if (u->view == V_PAIR || !u->token[0]) { aj_free(v); return NULL; } /* removed meanwhile: nothing is kept */
         if (cacheable(cmd) && aj_bool(v, "ok", false)) { char *d = aj_dump(v); char cp[600]; cache_path(u, cmd, args, cp, sizeof cp); if (d && strlen(d) < (4u << 20)) write_whole(cp, d, strlen(d), false); free(d); }
         return v;
     }
@@ -216,9 +246,9 @@ static aj *call(aa_ui *u, const char *cmd, const char *args, bool report) {
         if (c) { u->offline = true; offline_status(u); return c; }
     }
     if (!strcmp(cmd, "session.send") && args && !strchr(args, '\n')) { /* JSON from jesc has no raw newlines: one per line */
-        char ob[600]; snprintf(ob, sizeof ob, "%s/outbox.jsonl", u->cache_dir); aa_buf b = {0}; aa_buf_puts(&b, args); aa_buf_putc(&b, '\n');
+        char ob[600]; outbox_path(u, ob, sizeof ob); aa_buf b = {0}; aa_buf_puts(&b, args); aa_buf_putc(&b, '\n');
         bool ok = write_whole(ob, aa_buf_cstr(&b), b.n, true); aa_buf_free(&b);
-        if (ok) { u->offline = true; offline_status(u); const char *e; return aj_parse("{\"ok\":true,\"queued_offline\":true}", 36, &e); }
+        if (ok) { u->offline = true; offline_status(u); const char *e; static const char q[] = "{\"ok\":true,\"queued_offline\":true}"; return aj_parse(q, sizeof q - 1, &e); }
     }
     if (u->offline) offline_status(u); /* the reason stays on screen, not each failed read */
     return NULL;
@@ -228,6 +258,7 @@ void aa_ui_set_cache_dir(aa_ui *u, const char *dir) {
     mkdir(dir, 0700); struct stat st;
     if (lstat(dir, &st) || !S_ISDIR(st.st_mode)) return; /* a link or a file there: no cache */
     snprintf(u->cache_dir, sizeof u->cache_dir, "%s", dir);
+    if (!u->token[0]) cache_wipe(u); /* not paired: whatever is there belonged to an earlier pairing */
 }
 bool aa_ui_offline(const aa_ui *u) { return u && u->offline; }
 static void jesc(aa_buf *b, const char *s) { aa_json_escape(b, s ? s : "", strlen(s ? s : "")); }
@@ -1723,6 +1754,7 @@ static void do_pair(aa_ui *u) {
                  s == AER_AI_E_UNAVAILABLE ? "Too many wrong codes; wait a minute." : "Cannot reach %s.", url);
         aer_ai_free(tok); return;
     }
+    cache_wipe(u); /* a new pairing starts with nothing from before */
     cpy(u->url, sizeof u->url, url); cpy(u->token, sizeof u->token, tok);
     if (u->on_paired) u->on_paired(u->pctx, u->url, u->token);
     memset(tok, 0, strlen(tok)); aer_ai_free(tok);

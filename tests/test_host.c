@@ -119,6 +119,22 @@ int main(void) {
     CHECK(sh(cmd) == 0);
     aa_host_opts o = { .durable = false, .capacity = 4, .fixture_only = true };
     const char *err;
+    { /* F015 state format: recorded; a newer or unreadable one is refused with nothing touched; a state from before the marker reads as format 1 */
+        char fs[600], fp[700], b[32] = ""; snprintf(fs, sizeof fs, "%s/fmt", root); snprintf(fp, sizeof fp, "%s/FORMAT", fs);
+        aa_host *f = aa_host_open(fs, &o, &err); CHECK(f != NULL);
+        if (f) { aj *x = aj_new(AJ_OBJ); aj_set_str(x, "title", "kept"); aa_host_put(f, AC_COLL_SESSIONS, "s_fmt", x); aa_host_close(f); }
+        FILE *ff = fopen(fp, "r"); if (ff) { if (!fgets(b, sizeof b, ff)) b[0] = 0; fclose(ff); } CHECK_STR(b, "1\n");
+        struct stat j0, j1; char jp[700]; snprintf(jp, sizeof jp, "%s/journal.aaj", fs); CHECK(stat(jp, &j0) == 0);
+        ff = fopen(fp, "w"); if (ff) { fputs("2\n", ff); fclose(ff); }
+        err = NULL; f = aa_host_open(fs, &o, &err); CHECK(f == NULL && err && strstr(err, "newer aer ai"));
+        CHECK(stat(jp, &j1) == 0 && j1.st_size == j0.st_size && j1.st_mtime == j0.st_mtime); /* untouched */
+        ff = fopen(fp, "w"); if (ff) { fputs("two\n", ff); fclose(ff); }
+        err = NULL; f = aa_host_open(fs, &o, &err); CHECK(f == NULL && err && strstr(err, "unreadable"));
+        unlink(fp); /* a state made before the marker */
+        f = aa_host_open(fs, &o, &err); CHECK(f != NULL);
+        if (f) { CHECK(aa_coll_get(aa_host_coll(f, AC_COLL_SESSIONS), "s_fmt") != NULL); aa_host_close(f); }
+        b[0] = 0; ff = fopen(fp, "r"); if (ff) { if (!fgets(b, sizeof b, ff)) b[0] = 0; fclose(ff); } CHECK_STR(b, "1\n");
+    }
     H = aa_host_open(state, &o, &err);
     CHECK(H != NULL);
     if (!H) return T_DONE();
@@ -1833,6 +1849,13 @@ char q2[600];
           r = call(&ana, "session.follow", qf); { char *dd = aj_dump(r); CHECK(ok(r) && !strstr(dd, "sk-ant-api03") && strstr(dd, "hidden from observers")); free(dd); } aj_free(r);
           r = call(&bo, "session.follow", qf); { char *dd = aj_dump(r); CHECK(ok(r) && strstr(dd, "sk-ant-api03")); free(dd); } aj_free(r);
           r = call(&dee, "session.follow", qf); CHECK(!ok(r)); aj_free(r);
+          { /* F101: a message with a client id is taken once; the copy a companion resends after an unclear failure is answered, not run */
+            char qm[600], DS[48]; snprintf(qm, sizeof qm, "{\"cwd\":\"%s\",\"agent\":\"fixture\",\"fixture_scenario\":\"echo\",\"worktree\":false}", proj); open_sess(qm, DS);
+            snprintf(qm, sizeof qm, "{\"session_id\":\"%s\",\"prompt\":\"once only please\",\"client_msg_id\":\"cm_0123456789ab\"}", DS);
+            r = call(&CLI, "session.send", qm); CHECK(ok(r) && !aj_bool(r, "duplicate", false)); aj_free(r);
+            r = call(&CLI, "session.send", qm); CHECK(ok(r) && aj_bool(r, "duplicate", false)); aj_free(r);
+            snprintf(qm, sizeof qm, "{\"session_id\":\"%s\",\"prompt\":\"x\",\"client_msg_id\":\"short\"}", DS); r = call(&CLI, "session.send", qm); CHECK_STR(errcode(r), "invalid_argument"); aj_free(r);
+            CHECK(pump_until(DS, "succeeded")); }
           { /* hiding reads what the JSON says once decoded: escapes do not hide a key; text that does not parse is hidden */
             const char *esc = "{\"k\":\"text\",\"t\":\"key sk\\u002dant-api03-AbCdEf0123\"}";
             CHECK(!cmd_secretish(esc) && cmd_json_secretish(esc));

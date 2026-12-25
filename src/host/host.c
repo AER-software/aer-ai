@@ -383,6 +383,32 @@ static void recover(aa_host *h) {
     }
 }
 
+/* F015 state format: FORMAT holds the number this state was last written as. A newer number is
+ * refused before anything is touched (an older aer ai, e.g. after `aer-ai update rollback`, must not
+ * rewrite what it does not understand); an older one is brought forward step by step after the
+ * replay, then FORMAT is rewritten whole. A missing FORMAT is format 1 (states made before the marker). */
+#define AA_STATE_FORMAT 1
+static int read_format(const char *dir) {
+    char fp[PATH_MAX]; snprintf(fp, sizeof fp, "%s/FORMAT", dir);
+    int fd = open(fp, O_RDONLY | O_CLOEXEC | O_NOFOLLOW); if (fd < 0) return errno == ENOENT ? 1 : -1;
+    char b[16] = { 0 }; ssize_t n = read(fd, b, sizeof b - 1); close(fd);
+    if (n <= 0) return -1;
+    char *e; long v = strtol(b, &e, 10);
+    if (e == b || (*e && *e != '\n') || v < 1 || v > 1000) return -1;
+    return (int)v;
+}
+static int write_format(const char *dir, int v) {
+    char fp[PATH_MAX], tp[PATH_MAX], b[16]; snprintf(fp, sizeof fp, "%s/FORMAT", dir); snprintf(tp, sizeof tp, "%s/FORMAT.tmp", dir);
+    int n = snprintf(b, sizeof b, "%d\n", v);
+    int fd = open(tp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC | O_NOFOLLOW, 0600); if (fd < 0) return -1;
+    bool ok = write(fd, b, (size_t)n) == n && fsync(fd) == 0; close(fd);
+    if (!ok || rename(tp, fp)) { unlink(tp); return -1; }
+    return 0;
+}
+/* steps[k] brings format k+1 to k+2 on the loaded collections (writes go through the journal like any other change) */
+typedef void (*migrate_fn)(aa_host *h);
+static const migrate_fn MIGRATIONS[AA_STATE_FORMAT] = { NULL };
+
 aa_host *aa_host_open(const char *dir, const aa_host_opts *o, const char **err) {
     aa_host *h = calloc(1, sizeof *h);
     if (!h) { *err = "out of memory"; return NULL; }
@@ -395,12 +421,18 @@ aa_host *aa_host_open(const char *dir, const aa_host_opts *o, const char **err) 
     chmod(dir, 0700);
     { char mk[PATH_MAX]; struct stat ms; snprintf(mk, sizeof mk, "%s/RESTORING", dir); /* `aer-ai data restore` stopped part way: its files are mixed */
       if (!lstat(mk, &ms)) { *err = "a restore did not finish here; run `aer-ai data restore` again (the folder it names in RESTORING holds the state from before)"; aa_sched_free(h->sched); free(h); return NULL; } }
+    int fmt = read_format(dir);
+    if (fmt < 0) { *err = "the FORMAT file here is unreadable; refusing to guess (restore a backup, or put the number back)"; aa_sched_free(h->sched); free(h); return NULL; }
+    if (fmt > AA_STATE_FORMAT) { *err = "this state was written by a newer aer ai; update aer ai to open it (nothing here was changed)"; aa_sched_free(h->sched); free(h); return NULL; }
     h->j = aa_journal_open(dir, h->o.durable, err);
     if (!h->j) { aa_sched_free(h->sched); free(h); return NULL; }
     h->replaying = true;
     int r = aa_journal_replay(h->j, snap_cb, rec_cb, h);
     h->replaying = false;
     if (r) { *err = r == -2 ? "checkpoint is corrupt; refusing to guess (move checkpoint.aas aside to recover from the journal)" : "journal replay failed"; aa_host_close(h); return NULL; }
+    for (int k = fmt; k < AA_STATE_FORMAT; k++) if (MIGRATIONS[k - 1]) MIGRATIONS[k - 1](h); /* in order, each once */
+    { char fp[PATH_MAX]; struct stat fs; snprintf(fp, sizeof fp, "%s/FORMAT", dir);
+      if ((fmt < AA_STATE_FORMAT || lstat(fp, &fs)) && write_format(dir, AA_STATE_FORMAT)) { *err = "cannot record the state format"; aa_host_close(h); return NULL; } }
     if (aa_journal_quarantined(h->j)) {
         aj *ev = aj_new(AJ_OBJ); aj_set_str(ev, "k", "status");
         char m[160]; snprintf(m, sizeof m, "Recovered after an interrupted write; %llu bytes of unacknowledged data were set aside in journal.aaj.corrupt.*", (unsigned long long)aa_journal_quarantined(h->j));

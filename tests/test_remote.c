@@ -6,6 +6,7 @@
 #include "aer_ai/aer_ai.h"
 #include "ui/ui.h"
 #include <arpa/inet.h>
+#include <dirent.h>
 #include <limits.h>
 #include <netinet/in.h>
 #include <signal.h>
@@ -281,15 +282,21 @@ int main(void) {
         CHECK(aa_ui_offline(ph) && strstr(aa_ui_status(ph), "Offline") != NULL && strstr(d, "offline check") != NULL);
         aa_ui_text(ph, "sent while offline"); aa_ui_key(ph, AA_KEY_ENTER, 0);
         aa_ui_refresh(ph); CHECK(strstr(aa_ui_status(ph), "1 message(s) wait on this device") != NULL);
-        { struct stat sb; char cp[PATH_MAX + 64]; snprintf(cp, sizeof cp, "%s/outbox.jsonl", cdir); CHECK(stat(cp, &sb) == 0 && (sb.st_mode & 077) == 0); } /* private to the app */
+        aa_ui_key(ph, AA_KEY_ENTER, 0); aa_ui_refresh(ph); CHECK(strstr(aa_ui_status(ph), "1 message(s) wait on this device") != NULL); /* the composer was emptied: Enter again queues nothing */
+        { char cp[PATH_MAX + 64] = ""; DIR *dd = opendir(cdir); struct dirent *de; while (dd && (de = readdir(dd)) != NULL) if (!strncmp(de->d_name, "outbox_", 7)) snprintf(cp, sizeof cp, "%s/%s", cdir, de->d_name); if (dd) closedir(dd);
+          struct stat sb; CHECK(cp[0] && stat(cp, &sb) == 0 && (sb.st_mode & 077) == 0); } /* private to the app, one queue per paired host */
         hp = fork(); /* the host comes back */
         if (hp == 0) { setenv("AER_AI_NO_FSYNC", "1", 1); setenv("AA_FAKE_AGENT", fa, 1); execl(cli, cli, "--state", st, "host", "serve", "--listen", lis, "--idle-exit", "-1", (char *)NULL); _exit(127); }
         for (int i = 0; i < 200 && http("GET", "/", NULL, NULL, NULL, NULL, NULL) != 200; i++) usleep(20000);
         aa_ui_refresh(ph);
         CHECK(!aa_ui_offline(ph) && strstr(aa_ui_status(ph), "1 queued message(s) sent") != NULL);
         snprintf(q, sizeof q, "call session.read '{\"session_id\":\"%s\"}'", sid); CHECK(run(q) == 0); CHECK(strstr(out, "sent while offline") != NULL);
-        { struct stat sb; char cp[PATH_MAX + 64]; snprintf(cp, sizeof cp, "%s/outbox.jsonl", cdir); CHECK(stat(cp, &sb) != 0); }
+        { int left = 0; DIR *dd = opendir(cdir); struct dirent *de; while (dd && (de = readdir(dd)) != NULL) left += !strncmp(de->d_name, "outbox_", 7); if (dd) closedir(dd); CHECK(left == 0); }
+        { const char *um = "\"k\":\"user\",\"t\":\"sent while offline\""; const char *k = strstr(out, um); CHECK(k && !strstr(k + 1, um)); } /* one user message, whatever the agent echoes */
         aa_ui_free(ph);
+        /* an app that is not paired starts with an empty cache: what is there belonged to an earlier pairing */
+        { char junk[PATH_MAX + 64]; snprintf(junk, sizeof junk, "%s/c_0000000000000001.json", cdir); FILE *jf = fopen(junk, "w"); if (jf) { fputs("{\"ok\":true}", jf); fclose(jf); }
+          aa_ui *np = aa_ui_new_remote(NULL, NULL, true, true, true, on_paired, NULL); aa_ui_set_cache_dir(np, cdir); struct stat sb; CHECK(stat(junk, &sb) != 0); aa_ui_free(np); }
     }
     /* wrong codes are throttled */
     int last = 0;
