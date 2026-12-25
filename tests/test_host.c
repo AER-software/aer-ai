@@ -3070,6 +3070,57 @@ char q2[600];
         r = call(&CLI, "project.import", qq); CHECK(ok(r));
         const aj *tm = aj_get(aj_get(r, "config"), "terminals"); CHECK(tm && tm->len == 1 && !strcmp(aj_str(aj_at(tm, 0), "command", ""), "git status"));
         CHECK(!strcmp(aj_str(aj_get(r, "config"), "setup", ""), "echo orca") && !strcmp(aj_at(aj_get(r, "unsupported"), 0)->s, "issueCommand")); aj_free(r);
+        { /* F053: start_all runs named terminals in order ("after" waits for success); one cancelled leaves the rest; shell choice; per-user override */
+#define JW2(id, out) do { int64_t e_ = aa_mono_ms() + 15000; for (;;) { char jq_[96]; snprintf(jq_, sizeof jq_, "{\"action\":\"status\",\"job_id\":\"%s\"}", id); aj *s_ = call(&CLI, "project.script", jq_); \
+            snprintf(out, sizeof out, "%s", aj_str(aj_get(s_, "job"), "state", "?")); aj_free(s_); if ((strcmp(out, "running") && strcmp(out, "waiting")) || aa_mono_ms() > e_) break; aa_host_step(H, 50); } } while (0)
+          char p3[700], q3[1400], js3[24], ids[5][40]; snprintf(p3, sizeof p3, "%s/p53", root);
+          snprintf(q3, sizeof q3, "mkdir -p '%s/.paradev' && cat > '%s/.paradev/config.json' <<'EOF'\n{\"run\":\"echo team > who.txt\",\"terminals\":[{\"name\":\"build\",\"command\":\"sleep 0.4; echo b > built\"},"
+                   "{\"name\":\"test\",\"command\":\"test -f built && echo t > tested\",\"after\":\"build\"},{\"name\":\"server\",\"command\":\"sleep 30\"},"
+                   "{\"name\":\"bad\",\"command\":\"exit 3\"},{\"name\":\"never\",\"command\":\"echo x > never.txt\",\"after\":\"bad\"}]}\nEOF", p3, p3);
+          CHECK(system(q3) == 0);
+          snprintf(q3, sizeof q3, "{\"path\":\"%s\"}", p3); r = call(&CLI, "project.open", q3); char p53[48]; snprintf(p53, sizeof p53, "%s", aj_str(r, "project_id", "")); aj_free(r);
+          snprintf(q3, sizeof q3, "{\"project_id\":\"%s\",\"dry_run\":false}", p53); r = call(&CLI, "project.import", q3); CHECK(ok(r) && aj_get(aj_get(r, "config"), "terminals") && aj_get(aj_get(r, "config"), "terminals")->len == 5);
+          char h53[72]; snprintf(h53, sizeof h53, "%s", aj_str(r, "config_hash", "")); aj_free(r);
+          snprintf(q3, sizeof q3, "{\"project_id\":\"%s\",\"config_hash\":\"%s\"}", p53, h53); r = call(&CLI, "project.trust", q3); CHECK(ok(r)); aj_free(r);
+          snprintf(q3, sizeof q3, "{\"action\":\"start_all\",\"project_id\":\"%s\"}", p53); r = call(&CLI, "project.script", q3);
+          const aj *js = aj_get(r, "jobs"); CHECK(ok(r) && js && js->len == 5);
+          for (int i = 0; i < 5; i++) snprintf(ids[i], sizeof ids[i], "%s", aj_str(aj_at(js, (size_t)i), "job_id", ""));
+          CHECK(js && !strcmp(aj_str(aj_at(js, 1), "state", ""), "waiting") && !strcmp(aj_str(aj_at(js, 1), "after", ""), ids[0]) && !strcmp(aj_str(aj_at(js, 0), "state", ""), "running")); aj_free(r);
+          JW2(ids[1], js3); CHECK_STR(js3, "succeeded"); /* test ran only after build made its file */
+          JW2(ids[4], js3); CHECK_STR(js3, "cancelled"); /* bad failed, so never was not started */
+          snprintf(q3, sizeof q3, "test -f '%s/tested' && ! test -f '%s/never.txt'", p3, p3); CHECK(system(q3) == 0);
+          snprintf(q3, sizeof q3, "{\"action\":\"status\",\"job_id\":\"%s\"}", ids[2]); r = call(&CLI, "project.script", q3); CHECK_STR(aj_str(aj_get(r, "job"), "state", ""), "running"); aj_free(r);
+          snprintf(q3, sizeof q3, "{\"action\":\"cancel\",\"job_id\":\"%s\"}", ids[2]); r = call(&CLI, "project.script", q3); CHECK_STR(aj_str(aj_get(r, "job"), "state", ""), "cancelled"); aj_free(r);
+          snprintf(q3, sizeof q3, "{\"action\":\"status\",\"job_id\":\"%s\"}", ids[0]); r = call(&CLI, "project.script", q3); CHECK_STR(aj_str(aj_get(r, "job"), "state", ""), "succeeded"); aj_free(r);
+          /* a loop or a forward "after" is refused before anything starts */
+          snprintf(q3, sizeof q3, "cat > '%s/.paradev/config.json' <<'EOF'\n{\"terminals\":[{\"name\":\"a\",\"command\":\"true\",\"after\":\"b\"},{\"name\":\"b\",\"command\":\"true\",\"after\":\"a\"}]}\nEOF", p3); CHECK(system(q3) == 0);
+          snprintf(q3, sizeof q3, "{\"project_id\":\"%s\",\"dry_run\":false}", p53); r = call(&CLI, "project.import", q3); snprintf(h53, sizeof h53, "%s", aj_str(r, "config_hash", "")); aj_free(r);
+          snprintf(q3, sizeof q3, "{\"project_id\":\"%s\",\"config_hash\":\"%s\"}", p53, h53); r = call(&CLI, "project.trust", q3); aj_free(r);
+          snprintf(q3, sizeof q3, "{\"action\":\"start_all\",\"project_id\":\"%s\"}", p53); r = call(&CLI, "project.script", q3); CHECK_STR(errcode(r), "invalid_argument"); aj_free(r);
+          snprintf(q3, sizeof q3, "cat > '%s/.paradev/config.json' <<'EOF'\n{\"run\":\"echo \\\"team $BASH_VERSION\\\" > who.txt\"}\nEOF", p3); CHECK(system(q3) == 0);
+          snprintf(q3, sizeof q3, "{\"project_id\":\"%s\",\"dry_run\":false}", p53); r = call(&CLI, "project.import", q3); snprintf(h53, sizeof h53, "%s", aj_str(r, "config_hash", "")); aj_free(r);
+          snprintf(q3, sizeof q3, "{\"project_id\":\"%s\",\"config_hash\":\"%s\"}", p53, h53); r = call(&CLI, "project.trust", q3); aj_free(r);
+          /* shell: bash from the person's settings; the repository file may not choose it */
+          r = call(&CLI, "settings.set", "{\"layer\":\"user\",\"key\":\"scripts.shell\",\"value\":\"bash\"}"); CHECK(ok(r)); aj_free(r);
+          snprintf(q3, sizeof q3, "{\"layer\":\"repository\",\"key\":\"scripts.shell\",\"value\":\"zsh\",\"cwd\":\"%s\"}", p3); r = call(&CLI, "settings.set", q3); CHECK_STR(errcode(r), "permission_denied"); aj_free(r);
+          snprintf(q3, sizeof q3, "{\"project_id\":\"%s\",\"script\":\"run\"}", p53); r = call(&CLI, "project.script", q3); char jr3[40]; snprintf(jr3, sizeof jr3, "%s", aj_str(aj_get(r, "job"), "job_id", "")); aj_free(r);
+          JW2(jr3, js3); CHECK_STR(js3, "succeeded");
+          snprintf(q3, sizeof q3, "grep -q 'team [0-9]' '%s/who.txt'", p3); CHECK(system(q3) == 0); /* $BASH_VERSION set: bash ran it */
+          r = call(&CLI, "settings.revert", "{\"layer\":\"user\",\"key\":\"scripts.shell\"}"); CHECK(ok(r)); aj_free(r);
+          /* override: only a person at the host sets it; it is used for their runs, not another person's */
+          { aa_caller mob = { "mobile", "dev1", NULL, "local-user", "" };
+            snprintf(q3, sizeof q3, "{\"action\":\"override\",\"project_id\":\"%s\",\"script\":\"run\",\"body\":\"echo mine > who.txt\"}", p53);
+            r = call(&mob, "project.script", q3); CHECK_STR(errcode(r), "permission_denied"); aj_free(r);
+            aa_caller ag = { "agent", "agent", "s_x", "local-user", "" }; r = call(&ag, "project.script", q3); CHECK_STR(errcode(r), "permission_denied"); aj_free(r); }
+          r = call(&CLI, "project.script", q3); CHECK(ok(r) && aj_bool(r, "overridden", false)); aj_free(r);
+          snprintf(q3, sizeof q3, "{\"project_id\":\"%s\",\"script\":\"run\"}", p53); r = call(&CLI, "project.script", q3); snprintf(jr3, sizeof jr3, "%s", aj_str(aj_get(r, "job"), "job_id", "")); aj_free(r);
+          JW2(jr3, js3); snprintf(q3, sizeof q3, "grep -qx mine '%s/who.txt'", p3); CHECK(system(q3) == 0);
+          { aa_caller other = { "cli", "cli2", NULL, "other-user", "" };
+            snprintf(q3, sizeof q3, "{\"project_id\":\"%s\",\"script\":\"run\"}", p53); r = call(&other, "project.script", q3); snprintf(jr3, sizeof jr3, "%s", aj_str(aj_get(r, "job"), "job_id", "")); aj_free(r);
+            JW2(jr3, js3); snprintf(q3, sizeof q3, "grep -q '^team' '%s/who.txt'", p3); CHECK(system(q3) == 0); }
+          snprintf(q3, sizeof q3, "{\"action\":\"override\",\"project_id\":\"%s\",\"script\":\"run\",\"body\":\"\"}", p53); r = call(&CLI, "project.script", q3); CHECK(ok(r) && !aj_bool(r, "overridden", true)); aj_free(r);
+#undef JW2
+        }
 #undef JOB_WAIT
     }
     { /* F085 local triggers: a 500-file burst is one event; command failure; setup error; git commit */

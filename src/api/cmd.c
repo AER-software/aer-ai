@@ -116,7 +116,7 @@ static const aa_cmd T[] = {
     { "settings.revert", NULL, NULL, "Remove a layer's value so the inherited one applies again", "key:s*,layer:s,project_id:s,cwd:s", true, c_settings_revert },
     { "project.import", NULL, NULL, "Read setup/run/archive scripts from .paradev/config.json or .toml, .superset/config.json or .toml, conductor.json or orca.yaml (source files are never changed); dry_run defaults to true", "project_id:s*,source:s,dry_run:b", false, c_project_import },
     { "project.trust", NULL, NULL, "Trust the reviewed scripts of a project (person at the host; config_hash must match)", "project_id:s*,config_hash:s*,revoke:b", true, c_project_trust },
-    { "project.script", NULL, NULL, "Run a trusted project script as a job: start/retry/rollback/status/log/cancel/list; session_setup (re)runs a session's setup and then sends what waited for it", "action:s,script:s,project_id:s,session_id:s,job_id:s", true, c_project_script },
+    { "project.script", NULL, NULL, "Run a trusted project script as a job: start/start_all/retry/rollback/status/log/cancel/list; override sets your own version of a script (body; empty clears); session_setup (re)runs a session's setup and then sends what waited for it", "action:s,script:s,project_id:s,session_id:s,job_id:s,body:s", true, c_project_script },
     { "project.open", NULL, NULL, "Open a folder (Git or plain)", "path:s*,name:s", true, c_project_open },
     { "projects.list", NULL, "projects.list", "Recent projects", "", false, c_projects_list },
     { "project.clone", NULL, NULL, "Clone a repository and open it", "url:s*,dest:s*", true, c_clone },

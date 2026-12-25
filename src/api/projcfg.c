@@ -105,7 +105,20 @@ static int import_one(const char *root, const char *file, aj *cfg, aj *un, aj *m
         }
         if (sarg(v, "cwd")) aj_set_str(cfg, "cwd", sarg(v, "cwd"));
         if (aj_bool(v, "wait_for_setup", false)) aj_set_bool(cfg, "wait_for_setup", true); /* hold the first prompt until setup succeeds */
-        static const char *const kt[] = { "setup", "run", "teardown", "cwd", "wait_for_setup", NULL };
+        const aj *tl = aj_get(v, "terminals"); /* aer's own key: named scripts started in order by start_all; "after" waits for one to succeed */
+        if (tl && tl->t == AJ_ARR) {
+            aj *terms = aj_new(AJ_ARR);
+            for (const aj *x = tl->child; x; x = x->next) {
+                const char *nm = aj_str(x, "name", ""), *cm = aj_str(x, "command", "");
+                if (!*nm || !*cm || strlen(nm) > 14) continue; /* the name fits the job's script field as terminal:<name> */
+                aj *o = aj_new(AJ_OBJ); aj_set_str(o, "name", nm); aj_set_str(o, "command", cm);
+                if (sarg(x, "after")) aj_set_str(o, "after", sarg(x, "after"));
+                aj_push(terms, o);
+            }
+            if (terms->len) { aj_set(cfg, "terminals", terms); aj *m = aj_new(AJ_OBJ); aj_set_str(m, "from", "terminals"); aj_set_str(m, "to", "terminals"); aj_push(map, m); }
+            else aj_free(terms);
+        }
+        static const char *const kt[] = { "setup", "run", "teardown", "cwd", "wait_for_setup", "terminals", NULL };
         unsupported(un, "", v, kt);
     }
     aj_free(v);
@@ -177,7 +190,9 @@ CMD(c_project_trust) {
 
 /* ---------------- jobs ---------------- */
 #define MAX_JOBS 32
-typedef struct { char id[24], pid_proj[48], sid[48], script[24]; aa_proc proc; bool used, running, cancelled; int fd; int64_t start, end; int code, port; size_t logged; } job_t;
+typedef struct { char id[24], pid_proj[48], sid[48], script[24]; aa_proc proc; bool used, running, cancelled; int fd; int64_t start, end; int code, port; size_t logged;
+    bool waiting; char after[24], ck[16], cc[64], cs[48], cp[128], co[64]; /* start_all: started when job `after` succeeds, as the caller that asked */ } job_t;
+static int g_slot = -1; /* a waiting job's slot, which the deferred start fills (its id kept) */
 static job_t g_j[MAX_JOBS];
 static aa_host *g_jh;
 static unsigned g_seq;
@@ -263,8 +278,25 @@ bool cmd_auto_setup(aa_host *h, const aa_caller *c, const char *sid, const char 
 void cmd_jobs_tick(aa_host *h) {
     if (g_jh != h) { for (int i = 0; i < MAX_JOBS; i++) if (g_j[i].used && g_j[i].running) { aa_proc_stop(&g_j[i].proc, 100, 100); aa_proc_close_fds(&g_j[i].proc); if (g_j[i].fd >= 0) close(g_j[i].fd); } memset(g_j, 0, sizeof g_j); g_jh = h; }
     for (int i = 0; i < MAX_JOBS; i++) if (g_j[i].used && g_j[i].running) job_reap(&g_j[i]);
+    static bool in_tick; if (in_tick) return; /* the deferred start below runs project.script, which ticks */
+    in_tick = true;
+    for (int i = 0; i < MAX_JOBS; i++) {
+        job_t *j = &g_j[i]; if (!j->used || !j->waiting) continue;
+        job_t *d = NULL; for (int k = 0; k < MAX_JOBS; k++) if (g_j[k].used && !strcmp(g_j[k].id, j->after)) d = &g_j[k];
+        if (d && (d->running || d->waiting)) continue;
+        j->waiting = false; j->end = aa_mono_ms();
+        if (!d || d->cancelled || d->code != 0) { j->cancelled = true; j->code = -1; continue; } /* what it waited for did not succeed: not started */
+        aa_caller dc = { .kind = j->ck, .client_id = j->cc, .session_id = *j->cs ? j->cs : NULL, .principal = j->cp, .org = j->co };
+        aj *a = aj_new(AJ_OBJ); aj_set_str(a, "action", "start"); aj_set_str(a, "script", j->script); aj_set_str(a, "project_id", j->pid_proj);
+        if (*j->sid) aj_set_str(a, "session_id", j->sid);
+        aa_buf b = {0}, e = {0}; aa_jw w; jw_init(&w, &b); jw_obj(&w);
+        job_t was = *j; g_slot = i; int r = c_project_script(h, &dc, a, &w, &e); g_slot = -1; /* the same gates as when it was asked for */
+        if (r) { *j = was; j->used = true; j->cancelled = false; j->code = -1; j->running = false; j->fd = -1; } /* refused: shown as failed under its id */
+        aj_free(a); aa_buf_free(&b); aa_buf_free(&e);
+    }
+    in_tick = false;
 }
-bool cmd_jobs_active(void) { for (int i = 0; i < MAX_JOBS; i++) if (g_j[i].used && g_j[i].running) return true; return false; }
+bool cmd_jobs_active(void) { for (int i = 0; i < MAX_JOBS; i++) if (g_j[i].used && (g_j[i].running || g_j[i].waiting)) return true; return false; }
 
 static bool env_name_ok(const char *k) {
     if (!*k || !((*k >= 'A' && *k <= 'Z') || *k == '_')) return false;
@@ -277,6 +309,7 @@ static void write_job(aa_jw *w, const job_t *j) {
     jw_obj(w); jw_kstr(w, "job_id", j->id); jw_kstr(w, "script", j->script); jw_kstr(w, "project_id", j->pid_proj);
     if (*j->sid) jw_kstr(w, "session_id", j->sid);
     if (j->running && j->port > 0) { jw_kint(w, "port", j->port); jw_kint(w, "port_count", 10); }
+    if (j->waiting) { jw_kstr(w, "state", "waiting"); jw_kstr(w, "after", j->after); jw_end_obj(w); return; }
     jw_kstr(w, "state", j->running ? "running" : j->cancelled ? "cancelled" : j->code == 0 ? "succeeded" : "failed");
     if (!j->running) { jw_kint(w, "exit_code", j->code); jw_kint(w, "duration_ms", j->end - j->start); }
     if (!j->running && j->code != 0) { jw_key(w, "offer"); jw_arr(w); jw_str(w, "log"); jw_str(w, "retry"); if (strcmp(j->script, "archive")) jw_str(w, "rollback"); jw_end_arr(w); }
@@ -302,18 +335,81 @@ CMD(c_project_script) {
         aa_host_put(h, AC_COLL_SESSIONS, sidb, s2);
         return 0;
     }
+    if (!strcmp(action, "override")) { /* F053 per-user: a person's own version of one script, used for their runs and their sessions' */
+        if (!person_local(c) || !c->principal) FAIL(E_DENIED, "only a person at the host computer sets their own script overrides");
+        const char *script = sarg(a, "script"), *body = aj_str(a, "body", "");
+        if (!script || (strcmp(script, "setup") && strcmp(script, "run") && strcmp(script, "archive") && strncmp(script, "terminal:", 9)) || strlen(script) > 23) FAIL(E_INVALID, "script is setup, run, archive or terminal:<name>");
+        if (strlen(body) > 16384) FAIL(E_INVALID, "an override is at most 16 KiB");
+        char pid[48]; aj *p = project_of(h, sarg(a, "project_id"), pid, sizeof pid);
+        if (!p) FAIL(E_NOT_FOUND, "project not found");
+        aj *np = aj_clone(p); aj *ov = aj_get(np, "overrides"); if (!ov) { aj_set(np, "overrides", aj_new(AJ_OBJ)); ov = aj_get(np, "overrides"); }
+        aj *mine = aj_get(ov, c->principal); if (!mine) { aj_set(ov, c->principal, aj_new(AJ_OBJ)); mine = aj_get(ov, c->principal); }
+        if (*body) aj_set_str(mine, script, body); else aj_del(mine, script);
+        aa_host_put(h, AC_COLL_PROJECTS, pid, np);
+        jw_kstr(w, "script", script); jw_kbool(w, "overridden", *body != 0);
+        return 0;
+    }
+    if (!strcmp(action, "start_all")) { /* F053: every named terminal in its listed order; one with "after" waits for that one to succeed */
+        const char *sid = cmd_caller_session(c, a, "session_id"); aj *s = sid ? obj_get(h, AC_COLL_SESSIONS, sid) : NULL;
+        if (sid && (!s || !cmd_visible(h, c, s))) FAIL(E_NOT_FOUND, "session not found");
+        const char *pq = person(c) && sarg(a, "project_id") ? sarg(a, "project_id") : s ? aj_str(s, "project", NULL) : NULL;
+        aj *p = pq ? obj_get(h, AC_COLL_PROJECTS, pq) : NULL;
+        if (!p) FAIL(E_NOT_FOUND, "project not found");
+        const aj *ts = aj_get(aj_get(p, "config"), "terminals");
+        if (!ts || !ts->len) FAIL(E_NOT_FOUND, "the project names no terminals to start");
+        if (ts->len > 16) FAIL(E_INVALID, "at most 16 terminals start together");
+        for (const aj *x = ts->child; x; x = x->next) if (sarg(x, "after")) { /* "after" names one listed before it, so the order is a chain with no loop */
+            bool seen = false; for (const aj *y = ts->child; y != x; y = y->next) if (!strcmp(aj_str(y, "name", ""), sarg(x, "after"))) seen = true;
+            if (!seen) FAIL(E_INVALID, "terminal %s waits for %s, which is not listed before it", aj_str(x, "name", ""), sarg(x, "after"));
+        }
+        char pidb[48], sidb[48]; snprintf(pidb, sizeof pidb, "%s", pq); snprintf(sidb, sizeof sidb, "%s", sid ? sid : "");
+        char names[16][16], ids[16][24]; int n = 0;
+        jw_key(w, "jobs"); jw_arr(w);
+        for (const aj *x = ts->child; x; x = x->next, n++) {
+            snprintf(names[n], sizeof names[n], "%s", aj_str(x, "name", "")); ids[n][0] = 0;
+            char sc[24]; snprintf(sc, sizeof sc, "terminal:%s", names[n]);
+            const char *af = sarg(x, "after"); const char *dep = NULL;
+            for (int k = 0; af && k < n; k++) if (!strcmp(names[k], af)) dep = ids[k];
+            if (af && (!dep || !*dep)) continue; /* what it waits for did not start */
+            if (!dep) {
+                aj *sa = aj_new(AJ_OBJ); aj_set_str(sa, "action", "start"); aj_set_str(sa, "script", sc); aj_set_str(sa, "project_id", pidb);
+                if (*sidb) aj_set_str(sa, "session_id", sidb);
+                aa_buf b = {0}; aa_jw w2; jw_init(&w2, &b); jw_obj(&w2);
+                int r = c_project_script(h, c, sa, &w2, err); aj_free(sa); jw_end_obj(&w2);
+                if (r) { aa_buf_free(&b); jw_end_arr(w); return r; } /* the first refusal is the answer; jobs already started keep running */
+                aj *o = aj_parse(b.p, b.n, NULL); const aj *jj = aj_get(o, "job"); snprintf(ids[n], sizeof ids[n], "%s", aj_str(jj, "job_id", ""));
+                if (jj) jw_value(w, jj);
+                aj_free(o); aa_buf_free(&b);
+                continue;
+            }
+            int slot = -1; for (int i = 0; i < MAX_JOBS && slot < 0; i++) if (!g_j[i].used) slot = i;
+            for (int i = 0; i < MAX_JOBS && slot < 0; i++) if (!g_j[i].running && !g_j[i].waiting) slot = i;
+            if (slot < 0) { jw_end_arr(w); FAIL(E_UNAVAILABLE, "%d jobs are running; cancel one first", MAX_JOBS); }
+            job_t *j = &g_j[slot]; memset(j, 0, sizeof *j); j->fd = -1; j->used = j->waiting = true; j->start = aa_mono_ms();
+            snprintf(j->id, sizeof j->id, "j%u%04x", ++g_seq, (unsigned)(aa_now_ms() & 0xffff));
+            snprintf(j->pid_proj, sizeof j->pid_proj, "%s", pidb); snprintf(j->sid, sizeof j->sid, "%s", sidb); snprintf(j->script, sizeof j->script, "%s", sc);
+            snprintf(j->after, sizeof j->after, "%s", dep);
+            snprintf(j->ck, sizeof j->ck, "%s", c && c->kind ? c->kind : ""); snprintf(j->cc, sizeof j->cc, "%s", c && c->client_id ? c->client_id : "");
+            snprintf(j->cs, sizeof j->cs, "%s", c && c->session_id ? c->session_id : ""); snprintf(j->cp, sizeof j->cp, "%s", c && c->principal ? c->principal : "");
+            snprintf(j->co, sizeof j->co, "%s", c && c->org ? c->org : "");
+            snprintf(ids[n], sizeof ids[n], "%s", j->id); write_job(w, j);
+        }
+        jw_end_arr(w);
+        return 0;
+    }
     if (strcmp(action, "start") && strcmp(action, "retry") && strcmp(action, "rollback")) {
         if (!strcmp(action, "list")) { jw_key(w, "jobs"); jw_arr(w); for (int i = 0; i < MAX_JOBS; i++) if (g_j[i].used && (person(c) || !strcmp(g_j[i].sid, c->session_id))) write_job(w, &g_j[i]); jw_end_arr(w); return 0; }
         job_t *j = job_find(sarg(a, "job_id"));
         if (!j || !(person(c) || !strcmp(j->sid, c->session_id))) FAIL(E_NOT_FOUND, "job not found");
         if (!strcmp(action, "status")) { jw_key(w, "job"); write_job(w, j); return 0; }
+        if (!strcmp(action, "cancel") && j->waiting) { j->waiting = false; j->cancelled = true; j->code = -1; j->end = aa_mono_ms(); jw_key(w, "job"); write_job(w, j); return 0; }
         if (!strcmp(action, "cancel")) { if (j->running) { j->cancelled = true; aa_proc_stop(&j->proc, 300, 300); job_reap(j); } jw_key(w, "job"); write_job(w, j); return 0; }
         if (!strcmp(action, "log")) {
             char lp[PATH_MAX]; job_log_path(h, j->id, lp, sizeof lp);
             size_t n = 0; char *t = NULL; { int fd = open(lp, O_RDONLY | O_CLOEXEC); if (fd >= 0) { t = malloc(65537); ssize_t k = t ? read(fd, t, 65536) : -1; n = k > 0 ? (size_t)k : 0; if (t) t[n] = 0; close(fd); } }
             jw_kstr(w, "log", t ? t : ""); jw_kstr(w, "path", lp); free(t); return 0;
         }
-        FAIL(E_INVALID, "action is start, retry, rollback, status, log, cancel or list");
+        FAIL(E_INVALID, "action is start, start_all, override, retry, rollback, status, log, cancel or list");
     }
     const char *script = aj_str(a, "script", "setup");
     const char *jid = sarg(a, "job_id");
@@ -342,6 +438,11 @@ CMD(c_project_script) {
     const char *body = NULL;
     if (!strcmp(script, "setup") || !strcmp(script, "run") || !strcmp(script, "archive")) body = aj_str(cfg, script, NULL);
     else if (!strncmp(script, "terminal:", 9)) { const aj *ts = aj_get(cfg, "terminals"); for (const aj *x = ts ? ts->child : NULL; x; x = x->next) if (!strcmp(aj_str(x, "name", ""), script + 9)) body = aj_str(x, "command", NULL); }
+    { /* F053: the person's own override, for their own runs and for runs in sessions they own */
+        const char *who = person(c) ? (c ? c->principal : NULL) : s ? aj_str(s, "owner", NULL) : NULL;
+        const aj *mine = who ? aj_get(aj_get(p, "overrides"), who) : NULL;
+        if (mine && sarg(mine, script) && *sarg(mine, script)) body = sarg(mine, script);
+    }
     if (!body || !*body) FAIL(E_NOT_FOUND, "the project defines no %s script", script);
     /* where: the session's folder (a worktree) or the project; cwd from the config must stay inside */
     const char *root = aj_str(p, "path", ""), *ws = s ? aj_str(s, "cwd", root) : root;
@@ -353,12 +454,18 @@ CMD(c_project_script) {
         size_t L = strlen(wsr);
         if (!realpath(want, cwd) || strncmp(cwd, wsr, L) || (cwd[L] && cwd[L] != '/')) FAIL(E_INVALID, "the config's cwd '%s' is not a folder inside the workspace", sarg(cfg, "cwd"));
     }
-    int slot = -1;
+    int slot = g_slot;
     for (int i = 0; i < MAX_JOBS && slot < 0; i++) if (!g_j[i].used) slot = i;
-    for (int i = 0; i < MAX_JOBS && slot < 0; i++) if (!g_j[i].running) slot = i; /* reuse the oldest finished */
+    for (int i = 0; i < MAX_JOBS && slot < 0; i++) if (!g_j[i].running && !g_j[i].waiting) slot = i; /* reuse the oldest finished */
     if (slot < 0) FAIL(E_UNAVAILABLE, "%d jobs are running; cancel one first", MAX_JOBS);
-    job_t *j = &g_j[slot]; memset(j, 0, sizeof *j); j->fd = -1;
-    snprintf(j->id, sizeof j->id, "j%u%04x", ++g_seq, (unsigned)(aa_now_ms() & 0xffff));
+    /* F053 shell: from the person's settings (never the repository file), at a fixed path */
+    char shv[16], shp[32]; cmd_setting(h, aj_str(p, "path", ""), "scripts.shell", shv, sizeof shv);
+    snprintf(shp, sizeof shp, "/bin/%s", !strcmp(shv, "bash") || !strcmp(shv, "zsh") ? shv : "sh");
+    if (access(shp, X_OK)) FAIL(E_UNAVAILABLE, "the chosen shell %s is not on this computer (setting scripts.shell)", shp);
+    job_t *j = &g_j[slot]; char keep[24]; snprintf(keep, sizeof keep, "%s", g_slot >= 0 ? j->id : "");
+    memset(j, 0, sizeof *j); j->fd = -1;
+    if (*keep) snprintf(j->id, sizeof j->id, "%s", keep); /* the id start_all already gave out */
+    else snprintf(j->id, sizeof j->id, "j%u%04x", ++g_seq, (unsigned)(aa_now_ms() & 0xffff));
     snprintf(j->pid_proj, sizeof j->pid_proj, "%s", pq); snprintf(j->sid, sizeof j->sid, "%s", sid ? sid : ""); snprintf(j->script, sizeof j->script, "%s", script);
     /* environment: inherited minus aer's own, plus the workspace variables and the config's env */
     const char *base = strrchr(wsr, '/'); base = base ? base + 1 : wsr;
@@ -393,7 +500,7 @@ CMD(c_project_script) {
     char lp[PATH_MAX]; job_log_path(h, j->id, lp, sizeof lp);
     j->fd = open(lp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC | O_NOFOLLOW, 0600);
     aa_buf sc = {0}; aa_buf_printf(&sc, "set -e\n%s\n", body);
-    const char *argv[] = { "/bin/sh", "-c", aa_buf_cstr(&sc), NULL };
+    const char *argv[] = { shp, "-c", aa_buf_cstr(&sc), NULL };
     aa_spawn_opts o = { .argv = argv, .env = env, .cwd = cwd, .merge_stderr = true };
     int rr = aa_proc_spawn(&j->proc, &o);
     aa_buf_free(&sc); free(env); free(kv);
