@@ -304,7 +304,7 @@ bool cmd_jobs_active(void) { for (int i = 0; i < MAX_JOBS; i++) if (g_j[i].used 
 static bool env_name_ok(const char *k) {
     if (!*k || !((*k >= 'A' && *k <= 'Z') || *k == '_')) return false;
     for (const char *p = k; *p; p++) if (!((*p >= 'A' && *p <= 'Z') || (*p >= '0' && *p <= '9') || *p == '_')) return false;
-    static const char *const deny[] = { "PATH", "HOME", "SHELL", "USER", "IFS", "ENV", "BASH_ENV", NULL };
+    static const char *const deny[] = { "PATH", "HOME", "SHELL", "USER", "IFS", "ENV", "BASH_ENV", "ZDOTDIR", NULL }; /* ZDOTDIR: zsh reads startup files from it */
     for (int i = 0; deny[i]; i++) if (!strcmp(k, deny[i])) return false;
     return strncmp(k, "AER_", 4) && strncmp(k, "LD_", 3) && strncmp(k, "DYLD_", 5) && strncmp(k, "GIT_", 4);
 }
@@ -350,6 +350,26 @@ CMD(c_project_script) {
         if (*body) aj_set_str(mine, script, body); else aj_del(mine, script);
         aa_host_put(h, AC_COLL_PROJECTS, pid, np);
         jw_kstr(w, "script", script); jw_kbool(w, "overridden", *body != 0);
+        return 0;
+    }
+    if (!strcmp(action, "env")) { /* F053 scoped variables: set by a person for one session's workspace; its jobs alone get them */
+        const char *sid = sarg(a, "session_id"); aj *s = sid ? obj_get(h, AC_COLL_SESSIONS, sid) : NULL;
+        if (!s || !cmd_visible(h, c, s)) FAIL(E_NOT_FOUND, "session not found");
+        if (!person(c)) FAIL(E_DENIED, "workspace variables are set by people");
+        const char *role = cmd_role(h, c, s); if (role && !strcmp(role, "observer")) FAIL(E_DENIED, "observers cannot change workspace variables");
+        const aj *vars = aj_get(a, "vars");
+        if (vars) {
+            if (vars->t != AJ_OBJ || vars->len > 32) FAIL(E_INVALID, "vars is an object of at most 32 names");
+            for (const aj *e = vars->child; e; e = e->next) {
+                if (!env_name_ok(e->key)) FAIL(E_INVALID, "%s is not a variable a workspace may set (A-Z, 0-9, _; not PATH, HOME, LD_*, DYLD_*, GIT_*, AER_* and the like)", e->key);
+                if (e->t != AJ_STR || strlen(e->s) > 1024) FAIL(E_INVALID, "the value of %s is text of at most 1024 bytes", e->key);
+            }
+            char sidb[48]; snprintf(sidb, sizeof sidb, "%s", sid);
+            aj *s2 = obj_copy(h, AC_COLL_SESSIONS, sidb); while (aj_get(s2, "script_env")) aj_del(s2, "script_env");
+            if (vars->len) aj_set(s2, "script_env", aj_clone(vars));
+            aa_host_put(h, AC_COLL_SESSIONS, sidb, s2); s = obj_get(h, AC_COLL_SESSIONS, sidb);
+        }
+        jw_key(w, "vars"); { const aj *v = aj_get(s, "script_env"); if (v) jw_value(w, v); else { jw_obj(w); jw_end_obj(w); } }
         return 0;
     }
     if (!strcmp(action, "start_all")) { /* F053: every named terminal in its listed order; one with "after" waits for that one to succeed */
@@ -476,14 +496,17 @@ CMD(c_project_script) {
     const char *base = strrchr(wsr, '/'); base = base ? base + 1 : wsr;
     extern char **environ;
     size_t ne = 0; for (char **x = environ; *x; x++) ne++;
-    const aj *cenv = aj_get(cfg, "env");
-    size_t nce = cenv && cenv->t == AJ_OBJ ? cenv->len : 0;
+    aj *menv = aj_new(AJ_OBJ); /* the config's variables, then this session's own (F053), which win */
+    { const aj *ce = aj_get(cfg, "env"); for (const aj *e = ce && ce->t == AJ_OBJ ? ce->child : NULL; e; e = e->next) if (e->t == AJ_STR) aj_set_str(menv, e->key, e->s);
+      const aj *se = s ? aj_get(s, "script_env") : NULL; for (const aj *e = se && se->t == AJ_OBJ ? se->child : NULL; e; e = e->next) if (e->t == AJ_STR) aj_set_str(menv, e->key, e->s); }
+    const aj *cenv = menv;
+    size_t nce = cenv->len;
     const char **env = calloc(ne + nce + 16, sizeof *env);
     char (*kv)[PATH_MAX + 40] = calloc(16 + nce, sizeof *kv);
-    if (!env || !kv) { free(env); free(kv); FAIL(E_INTERNAL, "out of memory"); }
+    if (!env || !kv) { free(env); free(kv); aj_free(menv); FAIL(E_INTERNAL, "out of memory"); }
     { char ow[40]; snprintf(ow, sizeof ow, "job:%s", j->id); /* 10 consecutive ports, as Conductor gives CONDUCTOR_PORT */
       j->port = cmd_port_claim(h, ow, script, sid, 0, 10, false, err);
-      if (j->port < 0) { free(env); free(kv); memset(j, 0, sizeof *j); return E_UNAVAILABLE; } }
+      if (j->port < 0) { free(env); free(kv); aj_free(menv); memset(j, 0, sizeof *j); return E_UNAVAILABLE; } }
     size_t k = 0, nk = 0;
     for (char **x = environ; *x; x++) {
         if (!strncmp(*x, "PORT=", 5) || !strncmp(*x, "AER_", 4) || !strncmp(*x, "CONDUCTOR_", 10) || !strncmp(*x, "ORCA_", 5) || !strncmp(*x, "SUPERSET_", 9)) continue;
@@ -508,7 +531,7 @@ CMD(c_project_script) {
     const char *argv[] = { shp, "-c", aa_buf_cstr(&sc), NULL };
     aa_spawn_opts o = { .argv = argv, .env = env, .cwd = cwd, .merge_stderr = true };
     int rr = aa_proc_spawn(&j->proc, &o);
-    aa_buf_free(&sc); free(env); free(kv);
+    aa_buf_free(&sc); free(env); free(kv); aj_free(menv);
     if (rr) { if (j->fd >= 0) close(j->fd); { char ow[40]; snprintf(ow, sizeof ow, "job:%s", j->id); cmd_port_release(ow); } memset(j, 0, sizeof *j); FAIL(E_UNAVAILABLE, "could not start the script: %s", strerror(-rr)); }
     if (j->proc.in >= 0) { close(j->proc.in); j->proc.in = -1; }
     aa_set_nonblock(j->proc.out);

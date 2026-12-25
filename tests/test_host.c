@@ -3131,6 +3131,24 @@ char q2[600];
             snprintf(q3, sizeof q3, "{\"action\":\"cancel\",\"job_id\":\"%s\"}", ja); r = call(&CLI, "project.script", q3); aj_free(r);
             for (int i = 0; i < 6; i++) aa_host_step(H, 50);
             snprintf(q3, sizeof q3, "! test -f '%s/b.txt'", p3); CHECK(system(q3) == 0); }
+          { /* F053 scoped variables: each session's jobs get that session's own; nothing bleeds to another */
+            snprintf(q3, sizeof q3, "cat > '%s/.paradev/config.json' <<'EOF'\n{\"run\":\"printf '%%s|%%s\\\\n' \\\"$FOO\\\" \\\"$AER_WORKSPACE_NAME\\\" > \\\"$OUTF\\\"\"}\nEOF", p3); CHECK(system(q3) == 0);
+            snprintf(q3, sizeof q3, "{\"project_id\":\"%s\",\"dry_run\":false}", p53); r = call(&CLI, "project.import", q3); snprintf(h53, sizeof h53, "%s", aj_str(r, "config_hash", "")); aj_free(r);
+            snprintf(q3, sizeof q3, "{\"project_id\":\"%s\",\"config_hash\":\"%s\"}", p53, h53); r = call(&CLI, "project.trust", q3); aj_free(r);
+            char sa[48], sb[48], ja[40], jb[40];
+            snprintf(q3, sizeof q3, "{\"cwd\":\"%s\",\"agent\":\"fixture\",\"title\":\"va\"}", p3); open_sess(q3, sa);
+            snprintf(q3, sizeof q3, "{\"cwd\":\"%s\",\"agent\":\"fixture\",\"title\":\"vb\"}", p3); open_sess(q3, sb);
+            snprintf(q3, sizeof q3, "{\"action\":\"env\",\"session_id\":\"%s\",\"vars\":{\"FOO\":\"from-a\",\"OUTF\":\"%s/a.txt\"}}", sa, p3); r = call(&CLI, "project.script", q3); CHECK(ok(r) && !strcmp(aj_str(aj_get(r, "vars"), "FOO", ""), "from-a")); aj_free(r);
+            snprintf(q3, sizeof q3, "{\"action\":\"env\",\"session_id\":\"%s\",\"vars\":{\"OUTF\":\"%s/b.txt\"}}", sb, p3); r = call(&CLI, "project.script", q3); CHECK(ok(r)); aj_free(r);
+            snprintf(q3, sizeof q3, "{\"action\":\"env\",\"session_id\":\"%s\",\"vars\":{\"LD_PRELOAD\":\"/x.so\"}}", sa); r = call(&CLI, "project.script", q3); CHECK_STR(errcode(r), "invalid_argument"); aj_free(r);
+            snprintf(q3, sizeof q3, "{\"action\":\"env\",\"session_id\":\"%s\",\"vars\":{\"ZDOTDIR\":\"/tmp\"}}", sa); r = call(&CLI, "project.script", q3); CHECK_STR(errcode(r), "invalid_argument"); aj_free(r);
+            { aa_caller ag = { "agent", "agent", sa, "local-user", "" }; snprintf(q3, sizeof q3, "{\"action\":\"env\",\"session_id\":\"%s\",\"vars\":{\"FOO\":\"agent\"}}", sa);
+              r = call(&ag, "project.script", q3); CHECK_STR(errcode(r), "permission_denied"); aj_free(r); }
+            snprintf(q3, sizeof q3, "{\"script\":\"run\",\"session_id\":\"%s\"}", sa); r = call(&CLI, "project.script", q3); snprintf(ja, sizeof ja, "%s", aj_str(aj_get(r, "job"), "job_id", "")); aj_free(r);
+            snprintf(q3, sizeof q3, "{\"script\":\"run\",\"session_id\":\"%s\"}", sb); r = call(&CLI, "project.script", q3); snprintf(jb, sizeof jb, "%s", aj_str(aj_get(r, "job"), "job_id", "")); aj_free(r);
+            JW2(ja, js3); CHECK_STR(js3, "succeeded"); JW2(jb, js3); CHECK_STR(js3, "succeeded");
+            snprintf(q3, sizeof q3, "grep -qx 'from-a|p53' '%s/a.txt' && grep -qx '|p53' '%s/b.txt'", p3, p3); CHECK(system(q3) == 0);
+            snprintf(q3, sizeof q3, "{\"action\":\"env\",\"session_id\":\"%s\",\"vars\":{}}", sa); r = call(&CLI, "project.script", q3); CHECK(ok(r) && aj_get(r, "vars") && aj_get(r, "vars")->len == 0); aj_free(r); }
 #undef JW2
         }
 #undef JOB_WAIT
