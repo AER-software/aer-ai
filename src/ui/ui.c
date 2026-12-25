@@ -16,6 +16,9 @@
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
+#include <dirent.h>
+#include <fcntl.h>
+#include <sys/stat.h>
 
 /* ---------- theme ---------- */
 static aa_rgba hex(unsigned v) { return (aa_rgba){ ((v >> 16) & 255) / 255.0, ((v >> 8) & 255) / 255.0, (v & 255) / 255.0, 1.0 }; }
@@ -82,6 +85,7 @@ struct aa_ui {
     bool pdrag; double pa_x, pa_y, pa_w, pa_h;
     struct { char label[96], job[24]; int port; bool claim; } srv[8]; int nsrv; /* F053/F055: the selected session's running scripts and listening servers */
     char here[200]; /* F103: who is in the selected shared session now */
+    char cache_dir[512]; bool offline, flushing; /* F101: companion offline cache and queued messages */
     /* F072: a file opened from a Files pane; saved only if still at the version read (the host refuses otherwise) */
     bool ed_open, ed_dirty, ed_ro; char ed_sid[48], ed_path[512], ed_ver[80], ed_text[65536]; size_t ed_len, ed_caret; unsigned ed_frame; char fdir_sid[48], fdir[512]; /* F072: the folder a Files pane shows, inside the session folder */ /* the frame the editor was last drawn in */
     char proj_id[32][48]; signed char proj_cfg[32]; /* F052: 0 no scripts, 1 imported not trusted, 2 trusted, 3 found not imported */
@@ -116,13 +120,14 @@ struct aa_ui {
     double W, H;
 };
 
-static aj *call(aa_ui *u, const char *cmd, const char *args, bool report) {
+static void cache_wipe(aa_ui *u);
+static aj *call_live(aa_ui *u, const char *cmd, const char *args, bool report) {
     if (!u->cl) {
         if (u->remote && !u->token[0]) return NULL; /* not paired yet */
         aer_ai_status cs = u->remote ? aer_ai_connect_remote(u->url, u->token, &u->cl) : aer_ai_connect(u->dir[0] ? u->dir : NULL, AER_AI_CONNECT_AUTOSTART, &u->cl);
         if (cs != AER_AI_OK) {
             u->cl = NULL; u->connected = false;
-            if (u->remote && cs == AER_AI_E_DENIED) { u->token[0] = 0; u->view = V_PAIR; snprintf(u->status, sizeof u->status, "This device was removed on the host. Pair it again."); }
+            if (u->remote && cs == AER_AI_E_DENIED) { cache_wipe(u); u->token[0] = 0; u->view = V_PAIR; snprintf(u->status, sizeof u->status, "This device was removed on the host. Pair it again."); }
             else snprintf(u->status, sizeof u->status, u->remote ? "Cannot reach %s. Is the host running and on your Tailscale network?" : "The aer ai host is not reachable.", u->url);
             return NULL;
         }
@@ -136,7 +141,7 @@ static aj *call(aa_ui *u, const char *cmd, const char *args, bool report) {
     if (u->remote && v && !aj_bool(v, "ok", false) && !strcmp(aj_str(aj_get(v, "error"), "code", ""), "permission_denied")) {
         aer_ai_disconnect(u->cl); u->cl = NULL; /* a device removed while connected finds out here: reconnecting checks the token */
         aer_ai_status cs = aer_ai_connect_remote(u->url, u->token, &u->cl);
-        if (cs == AER_AI_E_DENIED) { u->cl = NULL; u->connected = false; u->token[0] = 0; u->view = V_PAIR; snprintf(u->status, sizeof u->status, "This device was removed on the host. Pair it again."); aj_free(v); return NULL; }
+        if (cs == AER_AI_E_DENIED) { cache_wipe(u); u->cl = NULL; u->connected = false; u->token[0] = 0; u->view = V_PAIR; snprintf(u->status, sizeof u->status, "This device was removed on the host. Pair it again."); aj_free(v); return NULL; }
         if (cs != AER_AI_OK) { u->cl = NULL; u->connected = false; }
     }
     if (report) {
@@ -145,6 +150,86 @@ static aj *call(aa_ui *u, const char *cmd, const char *args, bool report) {
     }
     return v;
 }
+/* F101 offline cache: the last answer to each read the views make, one file per command and arguments
+ * (FNV-1a of both), written whole (temp file, then rename), private to the app (0600 in a 0700 folder). */
+static bool cacheable(const char *cmd) { return !strcmp(cmd, "session.list") || !strcmp(cmd, "session.read") || !strcmp(cmd, "inbox") || !strcmp(cmd, "layout.get") || !strcmp(cmd, "notes.read"); }
+static void cache_path(const aa_ui *u, const char *cmd, const char *args, char *out, size_t n) {
+    uint64_t h = 1469598103934665603ull;
+    for (const char *p = cmd; *p; p++) { h ^= (unsigned char)*p; h *= 1099511628211ull; }
+    h ^= 0; h *= 1099511628211ull;
+    for (const char *p = args ? args : ""; *p; p++) { h ^= (unsigned char)*p; h *= 1099511628211ull; }
+    snprintf(out, n, "%s/c_%016llx.json", u->cache_dir, (unsigned long long)h);
+}
+static bool write_whole(const char *path, const char *data, size_t n, bool append) {
+    char tmp[600]; snprintf(tmp, sizeof tmp, "%s.tmp", path);
+    if (append) { int fd = open(path, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC | O_NOFOLLOW, 0600); if (fd < 0) return false; bool ok = write(fd, data, n) == (ssize_t)n; close(fd); return ok; }
+    int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC | O_NOFOLLOW, 0600); if (fd < 0) return false;
+    bool ok = write(fd, data, n) == (ssize_t)n; close(fd);
+    if (!ok || rename(tmp, path)) { unlink(tmp); return false; }
+    return true;
+}
+static char *read_whole(const char *path, size_t cap) {
+    int fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW); if (fd < 0) return NULL;
+    char *b = malloc(cap + 1); size_t n = 0; ssize_t k;
+    while (b && n < cap && (k = read(fd, b + n, cap - n)) > 0) n += (size_t)k;
+    close(fd); if (b) b[n] = 0; return b;
+}
+static void cache_wipe(aa_ui *u) {
+    if (!u->cache_dir[0]) return;
+    DIR *d = opendir(u->cache_dir); struct dirent *e;
+    while (d && (e = readdir(d)) != NULL) if (!strncmp(e->d_name, "c_", 2) || !strcmp(e->d_name, "outbox.jsonl")) { char p[800]; snprintf(p, sizeof p, "%s/%s", u->cache_dir, e->d_name); unlink(p); }
+    if (d) closedir(d);
+}
+static void outbox_flush(aa_ui *u) { /* in order; stops at the first that cannot reach the host; a refused one is dropped and said */
+    char ob[600]; snprintf(ob, sizeof ob, "%s/outbox.jsonl", u->cache_dir);
+    char *all = read_whole(ob, 1 << 20); if (!all || !*all) { free(all); return; }
+    u->flushing = true;
+    char *p = all; int sent = 0, refused = 0;
+    while (*p) {
+        char *nl = strchr(p, '\n'); if (nl) *nl = 0;
+        if (*p) { aj *r = call_live(u, "session.send", p, false); if (!r) { if (nl) *nl = '\n'; break; } if (aj_bool(r, "ok", false)) sent++; else refused++; aj_free(r); }
+        p = nl ? nl + 1 : p + strlen(p);
+    }
+    if (*p) write_whole(ob, p, strlen(p), false); else unlink(ob);
+    if (sent || refused) snprintf(u->status, sizeof u->status, refused ? "Back online: %d queued message(s) sent, %d refused by the host." : "Back online: %d queued message(s) sent.", sent, refused);
+    u->flushing = false; free(all);
+}
+static void offline_status(aa_ui *u) {
+    char ob[600]; snprintf(ob, sizeof ob, "%s/outbox.jsonl", u->cache_dir); char *all = read_whole(ob, 1 << 20); int n = 0;
+    for (const char *p = all; p && *p; p++) n += *p == '\n';
+    free(all);
+    if (n) snprintf(u->status, sizeof u->status, "Offline: showing what this device last saw; %d message(s) wait on this device and go when the host is back.", n);
+    else snprintf(u->status, sizeof u->status, "Offline: showing what this device last saw. Messages you send wait until the host is back.");
+}
+static aj *call(aa_ui *u, const char *cmd, const char *args, bool report) {
+    if (!u->cache_dir[0]) return call_live(u, cmd, args, report);
+    aj *v = call_live(u, cmd, args, report);
+    if (v) {
+        if (!u->flushing) { u->offline = false; outbox_flush(u); } /* back: what waited goes first */
+        if (cacheable(cmd) && aj_bool(v, "ok", false)) { char *d = aj_dump(v); char cp[600]; cache_path(u, cmd, args, cp, sizeof cp); if (d && strlen(d) < (4u << 20)) write_whole(cp, d, strlen(d), false); free(d); }
+        return v;
+    }
+    if (u->view == V_PAIR) return NULL; /* removed: nothing cached is shown */
+    if (cacheable(cmd)) {
+        char cp[600]; cache_path(u, cmd, args, cp, sizeof cp); char *d = read_whole(cp, 4u << 20);
+        const char *e; aj *c = d ? aj_parse(d, strlen(d), &e) : NULL; free(d);
+        if (c) { u->offline = true; offline_status(u); return c; }
+    }
+    if (!strcmp(cmd, "session.send") && args && !strchr(args, '\n')) { /* JSON from jesc has no raw newlines: one per line */
+        char ob[600]; snprintf(ob, sizeof ob, "%s/outbox.jsonl", u->cache_dir); aa_buf b = {0}; aa_buf_puts(&b, args); aa_buf_putc(&b, '\n');
+        bool ok = write_whole(ob, aa_buf_cstr(&b), b.n, true); aa_buf_free(&b);
+        if (ok) { u->offline = true; offline_status(u); const char *e; return aj_parse("{\"ok\":true,\"queued_offline\":true}", 36, &e); }
+    }
+    if (u->offline) offline_status(u); /* the reason stays on screen, not each failed read */
+    return NULL;
+}
+void aa_ui_set_cache_dir(aa_ui *u, const char *dir) {
+    if (!u || !dir || !*dir || strlen(dir) >= sizeof u->cache_dir - 40) return;
+    mkdir(dir, 0700); struct stat st;
+    if (lstat(dir, &st) || !S_ISDIR(st.st_mode)) return; /* a link or a file there: no cache */
+    snprintf(u->cache_dir, sizeof u->cache_dir, "%s", dir);
+}
+bool aa_ui_offline(const aa_ui *u) { return u && u->offline; }
 static void jesc(aa_buf *b, const char *s) { aa_json_escape(b, s ? s : "", strlen(s ? s : "")); }
 static void cpy(char *d, size_t n, const char *s) { snprintf(d, n, "%s", s ? s : ""); }
 static int64_t now_ms(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (int64_t)t.tv_sec * 1000 + t.tv_nsec / 1000000; }

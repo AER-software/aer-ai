@@ -12,6 +12,7 @@
 #include <stdbool.h>
 #include <stdlib.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -265,6 +266,31 @@ int main(void) {
         CHECK(http("POST", fb, NULL, NULL, NULL, "application/x-www-form-urlencoded", "text=late") == 404);
     }
 
+    { /* F101 offline in the companion: what it last saw stays readable; a message sent meanwhile waits on the device and goes, in order, when the host is back */
+        char q[1200], sid[64] = "", cdir[PATH_MAX + 16], c5[16]; snprintf(cdir, sizeof cdir, "%s/phone-cache", root);
+        snprintf(q, sizeof q, "call session.open '{\"cwd\":\"%s\",\"agent\":\"fixture\",\"title\":\"offline check\",\"worktree\":false,\"prompt\":\"first\"}'", proj);
+        CHECK(run(q) == 0); { const char *k = strstr(out, "\"id\":\""); if (k) sscanf(k + 6, "%63[^\"]", sid); } CHECK(sid[0]);
+        code(NULL, c5, sizeof c5);
+        aa_ui *ph = aa_ui_new_remote(NULL, NULL, true, true, true, on_paired, NULL); CHECK(ph != NULL);
+        aa_ui_set_cache_dir(ph, cdir);
+        char line[100]; snprintf(line, sizeof line, "127.0.0.1:%d %s", PORT, c5); aa_ui_text(ph, line); aa_ui_key(ph, AA_KEY_ENTER, 0);
+        char lk[100]; snprintf(lk, sizeof lk, "aerai://session/%s", sid); CHECK(aa_ui_open_link(ph, lk)); aa_ui_refresh(ph);
+        char d[4096]; aa_ui_describe(ph, d, sizeof d); CHECK(aa_ui_connected(ph) && strstr(d, "offline check") != NULL && !aa_ui_offline(ph));
+        kill(hp, SIGTERM); waitpid(hp, NULL, 0); /* the host goes away */
+        aa_ui_refresh(ph); aa_ui_describe(ph, d, sizeof d);
+        CHECK(aa_ui_offline(ph) && strstr(aa_ui_status(ph), "Offline") != NULL && strstr(d, "offline check") != NULL);
+        aa_ui_text(ph, "sent while offline"); aa_ui_key(ph, AA_KEY_ENTER, 0);
+        aa_ui_refresh(ph); CHECK(strstr(aa_ui_status(ph), "1 message(s) wait on this device") != NULL);
+        { struct stat sb; char cp[PATH_MAX + 64]; snprintf(cp, sizeof cp, "%s/outbox.jsonl", cdir); CHECK(stat(cp, &sb) == 0 && (sb.st_mode & 077) == 0); } /* private to the app */
+        hp = fork(); /* the host comes back */
+        if (hp == 0) { setenv("AER_AI_NO_FSYNC", "1", 1); setenv("AA_FAKE_AGENT", fa, 1); execl(cli, cli, "--state", st, "host", "serve", "--listen", lis, "--idle-exit", "-1", (char *)NULL); _exit(127); }
+        for (int i = 0; i < 200 && http("GET", "/", NULL, NULL, NULL, NULL, NULL) != 200; i++) usleep(20000);
+        aa_ui_refresh(ph);
+        CHECK(!aa_ui_offline(ph) && strstr(aa_ui_status(ph), "1 queued message(s) sent") != NULL);
+        snprintf(q, sizeof q, "call session.read '{\"session_id\":\"%s\"}'", sid); CHECK(run(q) == 0); CHECK(strstr(out, "sent while offline") != NULL);
+        { struct stat sb; char cp[PATH_MAX + 64]; snprintf(cp, sizeof cp, "%s/outbox.jsonl", cdir); CHECK(stat(cp, &sb) != 0); }
+        aa_ui_free(ph);
+    }
     /* wrong codes are throttled */
     int last = 0;
     for (int i = 0; i < 12; i++) last = http("POST", "/api/pair", NULL, NULL, NULL, NULL, "{\"code\":\"AAAAA-AAAAA\"}");

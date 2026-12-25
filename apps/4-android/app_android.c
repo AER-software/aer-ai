@@ -313,6 +313,7 @@ void android_main(struct android_app *a) {
     char url[160] = { 0 }, tok[128] = { 0 };
     bool have = paired_load(url, sizeof url, tok, sizeof tok);
     g.ui = aa_ui_new_remote(have ? url : NULL, have ? tok : NULL, true, true, true, paired_save, NULL);
+    { char cd[1024]; if (snprintf(cd, sizeof cd, "%s/offline", g.app->activity->internalDataPath) < (int)sizeof cd) aa_ui_set_cache_dir(g.ui, cd); } /* F101: app-private storage */
     memset(tok, 0, sizeof tok);
     int p[2];
     if (pipe(p) == 0) {

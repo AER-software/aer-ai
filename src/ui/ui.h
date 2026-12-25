@@ -46,6 +46,12 @@ aa_ui *aa_ui_new(const char *state_dir, bool dark, bool compact, bool touch);
  * on_paired so the platform can keep the token in its keychain. */
 typedef void (*aa_ui_paired_fn)(void *ctx, const char *url, const char *token);
 aa_ui *aa_ui_new_remote(const char *url, const char *token, bool dark, bool compact, bool touch, aa_ui_paired_fn on_paired, void *ctx);
+/* F101: a folder (the app's own, private) where a companion keeps what it last read from the host,
+ * shown when the host cannot be reached, and messages sent meanwhile, sent in order once it is back.
+ * Wiped when the host removes this device. */
+void aa_ui_set_cache_dir(aa_ui *u, const char *dir);
+/* true while showing cached content because the host cannot be reached */
+bool aa_ui_offline(const aa_ui *u);
 void aa_ui_free(aa_ui *u);
 /* true when connected to the host (starts it on demand on desktop) */
 bool aa_ui_connected(const aa_ui *u);

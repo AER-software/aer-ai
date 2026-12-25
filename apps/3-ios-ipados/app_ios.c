@@ -226,6 +226,8 @@ static BOOL did_finish(id self, SEL _c, id app, id opts) {
     bool have = kc_load(url, sizeof url, tok, sizeof tok);
     g_cg = aa_cg_new(15); /* phone reading size */
     g_ui = aa_ui_new_remote(have ? url : NULL, have ? tok : NULL, true, true, true, kc_save, NULL);
+    { const char *home = getenv("HOME"); char cd[1024]; /* the app's own container: Library/Caches is private to it and may be purged by the system */
+      if (home && snprintf(cd, sizeof cd, "%s/Library/Caches/aer-offline", home) < (int)sizeof cd) aa_ui_set_cache_dir(g_ui, cd); } /* F101 */
     memset(tok, 0, sizeof tok);
     id screen = MSG(id (*)(id, SEL), C("UIScreen"), S("mainScreen"));
     CGRect b = MSG(CGRect (*)(id, SEL), screen, S("bounds"));
