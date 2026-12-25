@@ -44,7 +44,7 @@ typedef struct {
 typedef struct { char key[48], value[96], source[16], choices[160], desc[200]; bool locked, user_ok, boolean; } set_t; /* one setting as the settings view shows it */
 
 enum { V_WORK, V_INBOX, V_NEW, V_PAIR, V_CANVAS, V_SETTINGS, V_AUTO, V_DISC };
-enum { H_WM = 100, H_TAB = 1, H_SESSION, H_ALLOW, H_DENY, H_CHOICE, H_NEW, H_SEND, H_PROJECT, H_AGENT, H_MODE, H_BACK, H_STOP, H_INPUT, H_CHANGES, H_FSTAGE, H_FUNSTAGE, H_REVIEW, H_COMMIT, H_PALBG, H_PALBOX, H_PALROW, H_TILE, H_PANE, H_PTAB, H_ADDDIR, H_SETUPRETRY, H_SRVOPEN, H_SRVSTOP, H_SRVREL, H_FROW, H_EDSAVE, H_EDCLOSE, H_SREVIEW, H_STRUST, H_SCLOSE, H_TURN, H_TEDIT, H_TFORK, H_TQUOTE, H_BULK, H_FOPEN, H_HSTAGE, H_MODEL, H_EFFORT, H_MENTION, H_STEPS, H_STPAGE, H_STFAIL, H_STEP, H_HUNSTAGE, H_HDISCARD, H_GROUP, H_SETCHOICE, H_SETRESET, H_SETEDIT, H_HTOGGLE, H_GHEAD, H_RESOLVE, H_GCONT, H_OPENEXT, H_TERM, H_ROOT, H_PALDATE, H_SCHRUN, H_SCHPAUSE, H_ROUTEON, H_DISCON, H_DISCIMP, H_SURFACE, H_DSPLIT, H_HCOLLAPSE, H_SCOPE, H_LINK, H_MOVEBACK };
+enum { H_WM = 100, H_TAB = 1, H_SESSION, H_ALLOW, H_DENY, H_CHOICE, H_NEW, H_SEND, H_PROJECT, H_AGENT, H_MODE, H_BACK, H_STOP, H_INPUT, H_CHANGES, H_FSTAGE, H_FUNSTAGE, H_REVIEW, H_COMMIT, H_PALBG, H_PALBOX, H_PALROW, H_TILE, H_PANE, H_PTAB, H_ADDDIR, H_SETUPRETRY, H_SRVOPEN, H_SRVSTOP, H_SRVREL, H_FROW, H_EDSAVE, H_EDCLOSE, H_NBLK, H_NCHECK, H_NADD, H_NTYPE, H_SREVIEW, H_STRUST, H_SCLOSE, H_TURN, H_TEDIT, H_TFORK, H_TQUOTE, H_BULK, H_FOPEN, H_HSTAGE, H_MODEL, H_EFFORT, H_MENTION, H_STEPS, H_STPAGE, H_STFAIL, H_STEP, H_HUNSTAGE, H_HDISCARD, H_GROUP, H_SETCHOICE, H_SETRESET, H_SETEDIT, H_HTOGGLE, H_GHEAD, H_RESOLVE, H_GCONT, H_OPENEXT, H_TERM, H_ROOT, H_PALDATE, H_SCHRUN, H_SCHPAUSE, H_ROUTEON, H_DISCON, H_DISCIMP, H_SURFACE, H_DSPLIT, H_HCOLLAPSE, H_SCOPE, H_LINK, H_MOVEBACK };
 typedef struct { double x, y, w, h; int kind, idx; char ref[96]; int rev; } hit_t;
 typedef struct { char agent[8], id[96], title[120], cwd[200], imported[48]; int64_t updated; bool busy; } disc_t; /* ref/rev: the object drawn */
 
@@ -90,7 +90,9 @@ struct aa_ui {
     char here[200]; /* F103: who is in the selected shared session now */
     char cache_dir[512]; bool offline, flushing; /* F101: companion offline cache and queued messages */
     /* F072: a file opened from a Files pane; saved only if still at the version read (the host refuses otherwise) */
-    bool ed_open, ed_dirty, ed_ro; char ed_sid[48], ed_path[512], ed_ver[80], ed_text[65536]; size_t ed_len, ed_caret; unsigned ed_frame; char fdir_sid[48], fdir[512]; /* F072: the folder a Files pane shows, inside the session folder */ /* the frame the editor was last drawn in */
+    bool ed_open, ed_dirty, ed_ro; char ed_sid[48], ed_path[512], ed_ver[80], ed_text[65536]; size_t ed_len, ed_caret; unsigned ed_frame; char fdir_sid[48], fdir[512]; /* F072: the folder a Files pane shows, inside the session folder */
+    /* F070: the focused note's blocks, and the one being edited (saved only over the revision read) */
+    char nt_id[48]; int nnb, ne_blk; unsigned ne_frame; struct { char id[24], type[20], text[1024]; int rev; bool checked; } nb[64]; char ne_buf[1024]; size_t ne_len; /* the frame the editor was last drawn in */
     char proj_id[32][48]; signed char proj_cfg[32]; /* F052: 0 no scripts, 1 imported not trusted, 2 trusted, 3 found not imported */
     bool sc_open, sc_dry, sc_cut, sc_full; char sc_hash[72], sc_src[64], sc_body[16384]; /* the scripts under review, exactly as they would be trusted */
     bool path_mode; char stash[4096]; /* F050: the composer takes a folder path; the task typed so far waits in stash */
@@ -341,7 +343,19 @@ static void pane_body(aa_ui *u, int i) {
             const aj *ln = aj_get(r, "lines"); size_t last = 0, n = 0;
             for (const aj *x = ln ? ln->child : NULL; x; x = x->next) { n++; if (x->s && x->s[strspn(x->s, " ")]) last = n; }
             n = 0; for (const aj *x = ln ? ln->child : NULL; x && n < last; x = x->next, n++) { aa_buf_puts(&t, x->s ? x->s : ""); aa_buf_putc(&t, '\n'); }
-        } else if (!strcmp(k, "note")) { const aj *nt = aj_get(r, "note"); aa_buf_printf(&t, "%s\n\n%s", aj_str(nt, "title", ""), aj_str(nt, "markdown", "")); }
+        } else if (!strcmp(k, "note")) {
+            const aj *nt = aj_get(r, "note"); aa_buf_printf(&t, "%s\n\n%s", aj_str(nt, "title", ""), aj_str(nt, "markdown", ""));
+            if (u->pn[i].id == u->lfocus) { /* F070: the focused note's blocks, for editing */
+                if (strcmp(u->nt_id, u->pn[i].ref)) { u->ne_blk = -1; cpy(u->nt_id, sizeof u->nt_id, u->pn[i].ref); }
+                u->nnb = 0;
+                for (const aj *bk = aj_get(nt, "blocks") ? aj_get(nt, "blocks")->child : NULL; bk && u->nnb < 64; bk = bk->next) {
+                    cpy(u->nb[u->nnb].id, sizeof u->nb[0].id, aj_str(bk, "id", "")); cpy(u->nb[u->nnb].type, sizeof u->nb[0].type, aj_str(bk, "type", "paragraph"));
+                    cpy(u->nb[u->nnb].text, sizeof u->nb[0].text, aj_str(bk, "text", "")); u->nb[u->nnb].rev = (int)aj_num(bk, "rev", 0); u->nb[u->nnb].checked = aj_bool(bk, "checked", false);
+                    u->nnb++;
+                }
+                if (u->ne_blk >= u->nnb) u->ne_blk = -1;
+            }
+        }
         else if (!strcmp(k, "diff")) aa_buf_puts(&t, *aj_str(r, "stat", "") ? aj_str(r, "stat", "") : "No changes.");
         else if (u->fdir[0] && !strcmp(u->fdir_sid, u->pn[i].ref)) aa_buf_puts(&t, "../\n"); /* back up a folder */
         if (!strcmp(k, "files") && r && aj_bool(r, "ok", false)) for (const aj *x = aj_get(r, "entries") ? aj_get(r, "entries")->child : NULL; x; x = x->next) aa_buf_printf(&t, "%s%s\n", aj_str(x, "name", ""), !strcmp(aj_str(x, "type", ""), "folder") ? "/" : "");
@@ -530,7 +544,7 @@ aa_ui *aa_ui_new_remote(const char *url, const char *token, bool dark, bool comp
     if (!u) return NULL;
     u->remote = true; u->on_paired = on_paired; u->pctx = ctx;
     cpy(u->url, sizeof u->url, url); cpy(u->token, sizeof u->token, token);
-    u->tdrag = -1; u->ttab = u->tdrop = -1; u->set_edit = -1; u->dark = dark; u->compact = compact; u->touch = touch; u->hover = u->pressed = -1; u->mode_sel = 1; u->focus_seq = u->focus_hl = -1; u->lfocus = -2; u->drag_from = u->drag_to = -1; u->models_for = -1;
+    u->tdrag = -1; u->ttab = u->tdrop = -1; u->set_edit = -1; u->ne_blk = -1; u->dark = dark; u->compact = compact; u->touch = touch; u->hover = u->pressed = -1; u->mode_sel = 1; u->focus_seq = u->focus_hl = -1; u->lfocus = -2; u->drag_from = u->drag_to = -1; u->models_for = -1;
     aa_theme_init(&u->th, dark);
     u->view = u->url[0] && u->token[0] ? V_WORK : V_PAIR;
     if (u->view == V_WORK) aa_ui_refresh(u);
@@ -543,7 +557,7 @@ aa_ui *aa_ui_new(const char *state_dir, bool dark, bool compact, bool touch) {
     aa_ui *u = calloc(1, sizeof *u);
     if (!u) return NULL;
     cpy(u->dir, sizeof u->dir, state_dir);
-    u->tdrag = -1; u->ttab = u->tdrop = -1; u->set_edit = -1; u->drag_from = u->drag_to = -1; u->models_for = -1; /* same start as aa_ui_new_remote: nothing held */
+    u->tdrag = -1; u->ttab = u->tdrop = -1; u->set_edit = -1; u->ne_blk = -1; u->drag_from = u->drag_to = -1; u->models_for = -1; /* same start as aa_ui_new_remote: nothing held */
     u->dark = dark; u->compact = compact; u->touch = touch; u->hover = u->pressed = -1; u->mode_sel = 1; u->focus_seq = u->focus_hl = -1; u->lfocus = -2;
     aa_theme_init(&u->th, dark);
     aa_ui_refresh(u);
@@ -1833,8 +1847,91 @@ static void ed_save(aa_ui *u) {
     else snprintf(u->status, sizeof u->status, "Not saved: %s", r ? aj_str(aj_get(r, "error"), "message", "the host refused") : "the host did not answer");
     aj_free(r);
 }
+/* F070 note editor: one row per block, drawn by type; a click edits a block, Return saves it over the
+ * revision read (a stale one is kept as a competing version by the host, never lost); "/" in an empty block picks a type */
+static const char *const NTYPES[][2] = { { "paragraph", "Text" }, { "heading_1", "Heading 1" }, { "heading_2", "Heading 2" }, { "heading_3", "Heading 3" },
+    { "bulleted_item", "Bulleted list" }, { "numbered_item", "Numbered list" }, { "todo_item", "To-do" }, { "quote", "Quote" }, { "code_block", "Code" }, { "divider", "Divider" } };
+#define N_NTYPES (int)(sizeof NTYPES / sizeof NTYPES[0])
+static bool ne_active(const aa_ui *u) {
+    if (u->ne_blk < 0 || u->ne_blk >= u->nnb || u->view != V_WORK || u->pal || u->ne_frame != (unsigned)u->frame) return false;
+    for (int i = 0; i < u->npn; i++) if (u->pn[i].id == u->lfocus) return !strcmp(u->pn[i].kind, "note") && !strcmp(u->pn[i].ref, u->nt_id);
+    return false;
+}
+static bool ntype_match(const aa_ui *u, int k) { /* "/head" matches Heading 1-3; "/" alone matches all */
+    const char *q = u->ne_buf + 1; char lab[32]; size_t n = strlen(q);
+    for (size_t i = 0; NTYPES[k][1][i] && i < sizeof lab - 1; i++) { lab[i] = (char)tolower((unsigned char)NTYPES[k][1][i]); lab[i + 1] = 0; }
+    for (size_t i = 0; i < n; i++) if (tolower((unsigned char)q[i]) != lab[i]) return false;
+    return true;
+}
+/* text with **bold** spans; returns the width drawn */
+static double inline_tx(aa_canvas *cv, double x, double y, double maxw, const char *s, int font, aa_rgba c) {
+    double x0 = x; bool bold = false; char seg[1024], shown[1024];
+    while (*s && x - x0 < maxw) {
+        const char *e = strstr(s, "**"); size_t n = e ? (size_t)(e - s) : strlen(s);
+        snprintf(seg, sizeof seg, "%.*s", (int)(n < sizeof seg ? n : sizeof seg - 1), s); cpy_clean(shown, sizeof shown, seg, false);
+        if (*shown) x += tx(cv, x, y, shown, bold && font == AA_FONT_UI ? AA_FONT_BOLD : font, c); /* the pane clips what runs past its edge */
+        s += n; if (e) { s += 2; bold = !bold; }
+    }
+    return x - x0;
+}
+static void note_draw(aa_ui *u, aa_canvas *cv, double px, double py, double pw, double ph) {
+    u->ne_frame = (unsigned)u->frame;
+    double y = py + 16 + cv->ascent, x = px + 16, w = pw - 32; int num = 0;
+    for (int i = 0; i < u->nnb && y < py + ph; i++) {
+        const char *t = u->nb[i].type; bool ed = i == u->ne_blk;
+        int font = !strncmp(t, "heading", 7) ? AA_FONT_BOLD : !strcmp(t, "code_block") ? AA_FONT_MONO : AA_FONT_UI;
+        double rh = cv->line + (!strncmp(t, "heading", 7) ? 10 : 6), ix = x;
+        num = !strcmp(t, "numbered_item") ? num + 1 : 0;
+        if (ed) cv->fill(cv->ctx, x - 6, y - cv->ascent - 3, w + 12, rh, 4, u->th.raised);
+        else if (hovered(u, H_NBLK, i)) cv->fill(cv->ctx, x - 6, y - cv->ascent - 3, w + 12, rh, 4, u->th.selection);
+        if (!strcmp(t, "divider") && !ed) { cv->seg(cv->ctx, x, y - cv->ascent / 2, x + w, y - cv->ascent / 2, 1, u->th.border); hit(u, x - 6, y - cv->ascent - 3, w + 12, rh, H_NBLK, i); y += rh; continue; }
+        if (!strcmp(t, "bulleted_item")) ix += tx(cv, ix, y, "•  ", AA_FONT_UI, u->th.muted);
+        else if (!strcmp(t, "numbered_item")) { char nb[16]; snprintf(nb, sizeof nb, "%d.  ", num); ix += tx(cv, ix, y, nb, AA_FONT_UI, u->th.muted); }
+        else if (!strcmp(t, "todo_item")) { double bx = ix; cv->stroke(cv->ctx, bx, y - cv->ascent + 1, 12, 12, 3, 1.2, u->th.muted); if (u->nb[i].checked) cv->fill(cv->ctx, bx + 3, y - cv->ascent + 4, 6, 6, 1, u->th.accent); hit(u, bx - 4, y - cv->ascent - 3, 20, rh, H_NCHECK, i); ix += 20; }
+        else if (!strcmp(t, "quote")) { cv->fill(cv->ctx, ix, y - cv->ascent - 1, 2, cv->line, 0, u->th.border); ix += 12; }
+        double tx0 = ix;
+        if (ed) {
+            char shown[1024]; cpy_clean(shown, sizeof shown, u->ne_buf, false);
+            double cw = tx(cv, ix, y, shown, font, u->th.text);
+            cv->fill(cv->ctx, ix + fmin(cw, x + w - ix - 2), y - cv->ascent, 2, cv->line, 0, u->th.accent);
+        } else {
+            aa_rgba c = !strcmp(t, "todo_item") && u->nb[i].checked ? u->th.muted : u->th.text;
+            if (!u->nb[i].text[0]) tx(cv, ix, y, "Empty block", AA_FONT_UI, u->th.muted);
+            else inline_tx(cv, ix, y, x + w - ix, u->nb[i].text, font, c);
+        }
+        hit(u, tx0 - 4, y - cv->ascent - 3, x + w - tx0 + 10, rh, H_NBLK, i);
+        y += rh;
+        if (ed && u->ne_buf[0] == '/') { /* the slash menu, under the block */
+            for (int k = 0; k < N_NTYPES; k++) if (ntype_match(u, k)) {
+                if (hovered(u, H_NTYPE, k)) cv->fill(cv->ctx, x + 14, y - cv->ascent - 3, 200, rh, 4, u->th.selection);
+                tx(cv, x + 20, y, NTYPES[k][1], AA_FONT_UI, u->th.text); hit(u, x + 14, y - cv->ascent - 3, 200, rh, H_NTYPE, k); y += rh;
+            }
+        }
+    }
+    y += 4;
+    if (hovered(u, H_NADD, 0)) cv->fill(cv->ctx, x - 6, y - cv->ascent - 3, 160, cv->line + 6, 4, u->th.selection);
+    tx(cv, x, y, "+ Add a block", AA_FONT_UI, u->th.muted); hit(u, x - 6, y - cv->ascent - 3, 160, cv->line + 6, H_NADD, 0);
+}
+static void ne_save(aa_ui *u, const char *type) {
+    if (u->ne_blk < 0 || u->ne_blk >= u->nnb) return;
+    aa_buf q = {0}; aa_buf_puts(&q, "{\"note_id\":"); jesc(&q, u->nt_id); aa_buf_puts(&q, ",\"block_id\":"); jesc(&q, u->nb[u->ne_blk].id);
+    if (type) { aa_buf_puts(&q, ",\"type\":"); jesc(&q, type); aa_buf_puts(&q, ",\"text\":\"\""); }
+    else { aa_buf_puts(&q, ",\"text\":"); jesc(&q, u->ne_buf); }
+    aa_buf_printf(&q, ",\"base_rev\":%d}", u->nb[u->ne_blk].rev);
+    aj *r = call(u, "notes.update_block", aa_buf_cstr(&q), true); aa_buf_free(&q);
+    bool ok = r && aj_bool(r, "ok", false); aj_free(r);
+    if (ok && type) { u->ne_buf[0] = 0; u->ne_len = 0; aa_ui_refresh(u); return; } /* keep editing the block, now of that type */
+    if (ok) u->ne_blk = -1;
+    aa_ui_refresh(u);
+}
 static void pane_content(aa_ui *u, aa_canvas *cv, int i, double px, double py, double pw, double ph) {
     if (!strcmp(u->pn[i].kind, "files") && u->ed_open && !strcmp(u->pn[i].ref, u->ed_sid)) { ed_draw(u, cv, px, py, pw, ph); return; }
+    if (!strcmp(u->pn[i].kind, "note") && u->pn[i].id == u->lfocus && !strcmp(u->pn[i].ref, u->nt_id) && u->nnb) { /* F070: title, then editable blocks */
+        double tw2 = tx(cv, px + 16, py + 16 + cv->ascent, "Note", AA_FONT_BOLD, u->th.muted);
+        char tl[200]; size_t tn = strcspn(u->pn[i].body, "\n"); snprintf(tl, sizeof tl, "%.*s", (int)(tn < sizeof tl ? tn : sizeof tl - 1), u->pn[i].body); /* body is already cleaned */
+        tx_fit(cv, px + 24 + tw2, py + 16 + cv->ascent, pw - 40 - tw2, tl, AA_FONT_BOLD, u->th.text);
+        note_draw(u, cv, px, py + cv->line + 12, pw, ph - cv->line - 12); return;
+    }
     static const char *const K[][2] = { { "terminal", "Terminal" }, { "note", "Note" }, { "diff", "Changes" }, { "files", "Files" }, { "preview", "Preview" }, { "browser", "Browser" } };
     const char *lab = u->pn[i].kind; for (size_t k = 0; k < sizeof K / sizeof K[0]; k++) if (!strcmp(K[k][0], lab)) lab = K[k][1];
     double tw = tx(cv, px + 16, py + 16 + cv->ascent, lab, AA_FONT_BOLD, u->th.text);
@@ -2548,6 +2645,20 @@ static bool activate(aa_ui *u, const hit_t *t) {
         return true;
     }
     case H_EDSAVE: ed_save(u); return true;
+    case H_NBLK: if (t->idx >= 0 && t->idx < u->nnb && t->idx != u->ne_blk) { if (u->ne_blk >= 0 && u->ne_buf[0] != '/') ne_save(u, NULL); if (t->idx < u->nnb) { u->ne_blk = t->idx; cpy(u->ne_buf, sizeof u->ne_buf, u->nb[t->idx].text); u->ne_len = strlen(u->ne_buf); } } return true;
+    case H_NCHECK: if (t->idx >= 0 && t->idx < u->nnb) {
+        aa_buf q = {0}; aa_buf_puts(&q, "{\"note_id\":"); jesc(&q, u->nt_id); aa_buf_puts(&q, ",\"block_id\":"); jesc(&q, u->nb[t->idx].id);
+        aa_buf_printf(&q, ",\"checked\":%s,\"base_rev\":%d}", u->nb[t->idx].checked ? "false" : "true", u->nb[t->idx].rev);
+        aj *r = call(u, "notes.update_block", aa_buf_cstr(&q), true); aa_buf_free(&q); aj_free(r); aa_ui_refresh(u);
+    } return true;
+    case H_NADD: {
+        aa_buf q = {0}; aa_buf_puts(&q, "{\"note_id\":"); jesc(&q, u->nt_id); aa_buf_puts(&q, ",\"blocks\":[{\"type\":\"paragraph\",\"text\":\"\"}]}");
+        aj *r = call(u, "notes.append", aa_buf_cstr(&q), true); aa_buf_free(&q); bool ok = r && aj_bool(r, "ok", false); aj_free(r);
+        aa_ui_refresh(u);
+        if (ok && u->nnb) { u->ne_blk = u->nnb - 1; u->ne_buf[0] = 0; u->ne_len = 0; }
+        return true;
+    }
+    case H_NTYPE: if (t->idx >= 0 && t->idx < N_NTYPES && u->ne_blk >= 0) ne_save(u, NTYPES[t->idx][0]); return true;
     case H_EDCLOSE: u->ed_open = false; return true;
     case H_SRVOPEN: case H_SRVSTOP: case H_SRVREL: {
         if (t->kind == H_SRVSTOP ? !t->ref[0] : t->rev <= 0) return true;
@@ -2771,6 +2882,14 @@ static dec_t *shown_decision(aa_ui *u) {
 }
 bool aa_ui_key(aa_ui *u, aa_key k, int mods) {
     if (u->pal) return pal_key(u, k);
+    if (ne_active(u) && !(mods & (AA_MOD_CMD | AA_MOD_CTRL))) { /* F070: the block being edited has the keys */
+        if (k == AA_KEY_ENTER) {
+            if (u->ne_buf[0] == '/') { for (int i = 0; i < N_NTYPES; i++) if (ntype_match(u, i)) { ne_save(u, NTYPES[i][0]); return true; } return true; }
+            ne_save(u, NULL); return true;
+        }
+        if (k == AA_KEY_ESCAPE) { u->ne_blk = -1; return true; }
+        if (k == AA_KEY_BACKSPACE && u->ne_len) { u->ne_len = prev_cp(u->ne_buf, u->ne_len); u->ne_buf[u->ne_len] = 0; return true; }
+    }
     if (ed_active(u) && !u->ed_ro && !(mods & (AA_MOD_CMD | AA_MOD_CTRL))) { /* F072: the open file has the keys */
         char *t = u->ed_text; size_t c = u->ed_caret;
         if (k == AA_KEY_ENTER) { ed_insert(u, "\n", 1); return true; }
@@ -2861,6 +2980,7 @@ bool aa_ui_text(aa_ui *u, const char *t) {
         return true;
     }
     if (ed_active(u) && !u->ed_ro) { ed_insert(u, t, n); return true; } /* F072 */
+    if (ne_active(u)) { for (size_t i = 0; i < n && u->ne_len + 1 < sizeof u->ne_buf; i++) if ((unsigned char)t[i] >= 0x20 && t[i] != 0x7f) u->ne_buf[u->ne_len++] = t[i]; u->ne_buf[u->ne_len] = 0; return true; } /* F070 */
     if (u->pal) { if (u->pql + n < sizeof u->pq) { memcpy(u->pq + u->pql, t, n); u->pql += n; u->pq[u->pql] = 0; pal_update(u); } return true; }
     if (u->find_on && u->term_on && u->view == V_WORK) { size_t L = strlen(u->fq); for (size_t i = 0; i < n && L + 1 < sizeof u->fq; i++) if ((unsigned char)t[i] >= 0x20 && t[i] != 0x7f) u->fq[L++] = t[i]; u->fq[L] = 0; return true; }
     if (u->view == V_SETTINGS && u->set_edit >= 0) { size_t L = strlen(u->set_buf); for (size_t i = 0; i < n && L + 1 < sizeof u->set_buf; i++) if ((unsigned char)t[i] >= 0x20 && t[i] != 0x7f) u->set_buf[L++] = t[i]; u->set_buf[L] = 0; return true; } /* one line, no controls */
