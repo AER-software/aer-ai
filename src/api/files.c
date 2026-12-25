@@ -79,6 +79,8 @@ static bool utf8_ok(const unsigned char *s, size_t n) {
         unsigned char c0 = s[i]; size_t k = c0 < 0x80 ? 1 : (c0 >> 5) == 6 ? 2 : (c0 >> 4) == 14 ? 3 : (c0 >> 3) == 30 ? 4 : 0;
         if (!k || i + k > n || (k > 1 && c0 < 0xc2 && k == 2)) return false;
         for (size_t j = 1; j < k; j++) if ((s[i + j] & 0xc0) != 0x80) return false;
+        if (k == 3 && ((c0 == 0xe0 && s[i + 1] < 0xa0) || (c0 == 0xed && s[i + 1] >= 0xa0))) return false; /* overlong, or a UTF-16 surrogate */
+        if (k == 4 && ((c0 == 0xf0 && s[i + 1] < 0x90) || c0 > 0xf4 || (c0 == 0xf4 && s[i + 1] >= 0x90))) return false; /* overlong, or past U+10FFFF */
         i += k;
     }
     return true;

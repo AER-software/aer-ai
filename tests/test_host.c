@@ -873,7 +873,7 @@ char q2[600];
     { /* F072 files: incremental reads, exact bytes, conflict with merge, trash/restore, search excludes, quick open, containment */
         char fd7[700], c2[1600], qq[2400], FS[48], ver[100];
         snprintf(fd7, sizeof fd7, "%s/f72", root);
-        snprintf(c2, sizeof c2, "mkdir -p '%s/src' '%s/node_modules' && cd '%s' && printf 'one\\ntwo\\n' > a.txt && printf 'caf\\351\\n' > latin1.txt && "
+        snprintf(c2, sizeof c2, "mkdir -p '%s/src' '%s/node_modules' && cd '%s' && printf 'one\\ntwo\\n' > a.txt && printf 'caf\\351\\n' > latin1.txt && printf 'a\\355\\240\\200b' > surr.txt && printf 'a\\340\\200\\257b' > overlong.txt && printf 'a\\364\\220\\200\\200b' > big4.txt && printf 'ok \\360\\237\\230\\200\\n' > emoji.txt && "
             "awk 'BEGIN{for(i=0;i<60000;i++) printf \"line %%06d of a big file\\n\", i}' > big.txt && echo 'int needle;' > src/m.c && echo 'needle()' > node_modules/x.js && ln -s /etc out", fd7, fd7, fd7); CHECK(system(c2) == 0);
         snprintf(qq, sizeof qq, "{\"cwd\":\"%s\",\"agent\":\"fixture\",\"title\":\"files\",\"worktree\":false}", fd7); open_sess(qq, FS);
 #define FQ(...) (snprintf(qq, sizeof qq, __VA_ARGS__), qq)
@@ -927,6 +927,9 @@ char q2[600];
             bool eof = aj_bool(r, "eof", true); off = (long long)aj_num(r, "next_offset", 0); aj_free(r); if (eof || parts > 20) break; }
         CHECK(parts >= 5 && lines_ok && total == 60000LL * 26);
         /* not UTF-8: exact bytes, and edits keep them */
+        { const char *bad[3] = { "surr.txt", "overlong.txt", "big4.txt" }; /* a surrogate, an overlong form, past U+10FFFF: exact bytes, not altered text */
+          for (int i = 0; i < 3; i++) { r = call(&CLI, "files.read", FQ("{\"session_id\":\"%s\",\"path\":\"%s\"}", FS, bad[i])); CHECK(ok(r) && !strcmp(aj_str(r, "encoding", ""), "not-utf8")); aj_free(r); }
+          r = call(&CLI, "files.read", FQ("{\"session_id\":\"%s\",\"path\":\"emoji.txt\"}", FS)); CHECK(ok(r) && !strcmp(aj_str(r, "encoding", ""), "utf-8")); aj_free(r); }
         r = call(&CLI, "files.read", FQ("{\"session_id\":\"%s\",\"path\":\"latin1.txt\"}", FS)); CHECK(ok(r) && !strcmp(aj_str(r, "encoding", ""), "not-utf8") && !strcmp(aj_str(r, "hex", ""), "636166e90a")); snprintf(ver, sizeof ver, "%s", aj_str(r, "version", "")); aj_free(r);
         r = call(&CLI, "files.replace", FQ("{\"session_id\":\"%s\",\"path\":\"latin1.txt\",\"find\":\"caf\",\"replace\":\"cof\",\"base_version\":\"%s\"}", FS, ver)); CHECK(ok(r) && aj_num(r, "replaced", 0) == 1); aj_free(r);
         r = call(&CLI, "files.read", FQ("{\"session_id\":\"%s\",\"path\":\"latin1.txt\"}", FS)); CHECK(ok(r) && !strcmp(aj_str(r, "hex", ""), "636f66e90a")); aj_free(r);

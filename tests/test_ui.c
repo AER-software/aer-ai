@@ -813,11 +813,17 @@ int main(void) {
             aa_ui_refresh(u); draw(u, 1100, 720);
             CHECK(click_exact(u, "aaa_edit.txt")); draw(u, 1100, 720);
             CHECK(find("aaa_edit.txt") && exact("Save") && find("line one"));
-            aa_ui_text(u, "line two"); aa_ui_key(u, AA_KEY_ENTER, 0); draw(u, 1100, 720);
+            aa_ui_key(u, AA_KEY_DOWN, 0); aa_ui_text(u, "line two"); aa_ui_key(u, AA_KEY_ENTER, 0); /* the caret moves: below line one */
+            aa_ui_key(u, AA_KEY_UP, 0); aa_ui_key(u, AA_KEY_UP, 0); for (int k = 0; k < 4; k++) aa_ui_key(u, AA_KEY_RIGHT, 0);
+            aa_ui_text(u, "!\xc3\xa9"); aa_ui_key(u, AA_KEY_LEFT, 0); aa_ui_text(u, "x"); aa_ui_key(u, AA_KEY_BACKSPACE, 0); /* left over a two-byte character, then back */
+            aa_ui_key(u, AA_KEY_END, 0); aa_ui_key(u, AA_KEY_DELETE, 0); aa_ui_text(u, "\n"); /* join and split the line again */
+            draw(u, 1100, 720);
+            { size_t before = strlen(aa_ui_status(u)); (void)before; /* keys go to what is on top: with the command palette open the file gets none */
+              CHECK(aa_ui_shortcut(u, "k", AA_MOD_CMD)); draw(u, 1100, 720); aa_ui_text(u, "zzq"); aa_ui_key(u, AA_KEY_ESCAPE, 0); draw(u, 1100, 720); }
             CHECK(find("aaa_edit.txt · edited") != NULL);
             CHECK(aa_ui_shortcut(u, "s", AA_MOD_CMD)); draw(u, 1100, 720);
             CHECK(strstr(aa_ui_status(u), "Saved") != NULL);
-            { char buf[100] = ""; f = fopen(fp, "r"); if (f) { size_t n = fread(buf, 1, sizeof buf - 1, f); buf[n] = 0; fclose(f); } CHECK_STR(buf, "line one\nline two\n"); }
+            { char buf[100] = ""; f = fopen(fp, "r"); if (f) { size_t n = fread(buf, 1, sizeof buf - 1, f); buf[n] = 0; fclose(f); } CHECK_STR(buf, "line!\xc3\xa9 one\nline two\n"); }
             f = fopen(fp, "w"); if (f) { fputs("changed outside\n", f); fclose(f); } /* someone else writes it */
             aa_ui_text(u, "mine"); CHECK(click_exact(u, "Save")); draw(u, 1100, 720);
             CHECK(strstr(aa_ui_status(u), "changed since you opened it") != NULL);
