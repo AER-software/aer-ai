@@ -38,7 +38,7 @@ typedef struct {
 typedef struct { char key[48], value[96], source[16], choices[160], desc[200]; bool locked, user_ok, boolean; } set_t; /* one setting as the settings view shows it */
 
 enum { V_WORK, V_INBOX, V_NEW, V_PAIR, V_CANVAS, V_SETTINGS, V_AUTO, V_DISC };
-enum { H_WM = 100, H_TAB = 1, H_SESSION, H_ALLOW, H_DENY, H_CHOICE, H_NEW, H_SEND, H_PROJECT, H_AGENT, H_MODE, H_BACK, H_STOP, H_INPUT, H_CHANGES, H_FSTAGE, H_FUNSTAGE, H_REVIEW, H_COMMIT, H_PALBG, H_PALBOX, H_PALROW, H_TILE, H_PANE, H_PTAB, H_ADDDIR, H_SETUPRETRY, H_SRVOPEN, H_SRVSTOP, H_SRVREL, H_SREVIEW, H_STRUST, H_SCLOSE, H_TURN, H_TEDIT, H_TFORK, H_TQUOTE, H_BULK, H_FOPEN, H_HSTAGE, H_MODEL, H_EFFORT, H_MENTION, H_STEPS, H_STPAGE, H_STFAIL, H_STEP, H_HUNSTAGE, H_HDISCARD, H_GROUP, H_SETCHOICE, H_SETRESET, H_SETEDIT, H_HTOGGLE, H_GHEAD, H_RESOLVE, H_GCONT, H_OPENEXT, H_TERM, H_ROOT, H_PALDATE, H_SCHRUN, H_SCHPAUSE, H_ROUTEON, H_DISCON, H_DISCIMP, H_SURFACE, H_DSPLIT, H_HCOLLAPSE, H_SCOPE, H_LINK, H_MOVEBACK };
+enum { H_WM = 100, H_TAB = 1, H_SESSION, H_ALLOW, H_DENY, H_CHOICE, H_NEW, H_SEND, H_PROJECT, H_AGENT, H_MODE, H_BACK, H_STOP, H_INPUT, H_CHANGES, H_FSTAGE, H_FUNSTAGE, H_REVIEW, H_COMMIT, H_PALBG, H_PALBOX, H_PALROW, H_TILE, H_PANE, H_PTAB, H_ADDDIR, H_SETUPRETRY, H_SRVOPEN, H_SRVSTOP, H_SRVREL, H_FROW, H_EDSAVE, H_EDCLOSE, H_SREVIEW, H_STRUST, H_SCLOSE, H_TURN, H_TEDIT, H_TFORK, H_TQUOTE, H_BULK, H_FOPEN, H_HSTAGE, H_MODEL, H_EFFORT, H_MENTION, H_STEPS, H_STPAGE, H_STFAIL, H_STEP, H_HUNSTAGE, H_HDISCARD, H_GROUP, H_SETCHOICE, H_SETRESET, H_SETEDIT, H_HTOGGLE, H_GHEAD, H_RESOLVE, H_GCONT, H_OPENEXT, H_TERM, H_ROOT, H_PALDATE, H_SCHRUN, H_SCHPAUSE, H_ROUTEON, H_DISCON, H_DISCIMP, H_SURFACE, H_DSPLIT, H_HCOLLAPSE, H_SCOPE, H_LINK, H_MOVEBACK };
 typedef struct { double x, y, w, h; int kind, idx; char ref[96]; int rev; } hit_t;
 typedef struct { char agent[8], id[96], title[120], cwd[200], imported[48]; int64_t updated; bool busy; } disc_t; /* ref/rev: the object drawn */
 
@@ -81,7 +81,9 @@ struct aa_ui {
     long long redo_seq; int redo_kind; char redo_sid[48]; /* F027 composer sends an edit (1) or a fork (2) of the message at redo_seq */
     bool pdrag; double pa_x, pa_y, pa_w, pa_h;
     struct { char label[96], job[24]; int port; bool claim; } srv[8]; int nsrv;
-    char here[200]; /* F103: who is in the selected shared session now */ /* F053/F055: the selected session's running scripts and listening servers */
+    char here[200]; /* F103: who is in the selected shared session now */
+    /* F072: a file opened from a Files pane; saved only if still at the version read (the host refuses otherwise) */
+    bool ed_open, ed_dirty, ed_ro; char ed_sid[48], ed_path[512], ed_ver[80], ed_text[65536]; size_t ed_len; /* F053/F055: the selected session's running scripts and listening servers */
     char proj_id[32][48]; signed char proj_cfg[32]; /* F052: 0 no scripts, 1 imported not trusted, 2 trusted, 3 found not imported */
     bool sc_open, sc_dry, sc_cut, sc_full; char sc_hash[72], sc_src[64], sc_body[16384]; /* the scripts under review, exactly as they would be trusted */
     bool path_mode; char stash[4096]; /* F050: the composer takes a folder path; the task typed so far waits in stash */
@@ -1640,13 +1642,73 @@ static void do_pair(aa_ui *u) {
 }
 
 static void canvas_view(aa_ui *u, aa_canvas *cv, double x, double y, double w, double h);
+static bool ed_active(const aa_ui *u) { /* the focused pane is a Files pane with a file open: it has the keys */
+    if (!u->ed_open || u->view != V_WORK) return false;
+    for (int i = 0; i < u->npn; i++) if (u->pn[i].id == u->lfocus) return !strcmp(u->pn[i].kind, "files") && !strcmp(u->pn[i].ref, u->ed_sid);
+    return false;
+}
+static void ed_draw(aa_ui *u, aa_canvas *cv, double px, double py, double pw, double ph) {
+    double y = py + 16;
+    char hd[600]; snprintf(hd, sizeof hd, "%s%s", u->ed_path, u->ed_dirty ? " · edited" : u->ed_ro ? " · read-only" : "");
+    char hc[600]; cpy_clean(hc, sizeof hc, hd, true);
+    double bx = px + 16; if (!u->ed_ro) bx += button(u, cv, bx, y - 6, "Save", u->ed_dirty, H_EDSAVE, 0) + 8;
+    button(u, cv, bx, y - 6, "Close", false, H_EDCLOSE, 0);
+    y += (u->touch ? 44 : 28) + 4;
+    tx_fit(cv, px + 16, y + cv->ascent, pw - 32, hc, AA_FONT_BOLD, u->th.text); /* its own line: narrow panes keep the name */
+    y += cv->line + 12;
+    static char shown[65536]; cpy_clean(shown, sizeof shown, u->ed_text, true); /* control and bidi characters are not drawn as themselves */
+    const char *from = shown; int fit = (int)((py + ph - y) / cv->line) - 2, nl = 0;
+    for (const char *p = shown; *p; p++) nl += *p == '\n';
+    if (fit > 0 && nl + 1 > fit) { /* typing goes at the end, so the end stays in view */
+        int skip = nl + 1 - fit, k = 0; for (const char *p = shown; *p && k < skip; p++) if (*p == '\n') { k++; from = p + 1; }
+        char ab[64]; snprintf(ab, sizeof ab, "… %d lines above", skip); tx(cv, px + 16, y + cv->ascent, ab, AA_FONT_UI, u->th.muted); y += cv->line;
+    }
+    double ey = wrap(cv, px + 16, y, pw - 32, from, strlen(from), AA_FONT_MONO, u->th.text, true);
+    if (!u->ed_ro) { const char *ll = strrchr(from, '\n'); ll = ll ? ll + 1 : from; double cw = cv->measure(cv->ctx, ll, strlen(ll), AA_FONT_MONO); /* after the last line (if it wraps, the caret sits at the panel edge) */
+        cv->fill(cv->ctx, px + 16 + fmin(cw, pw - 34), y + ey - cv->line, 2, cv->line, 0, u->th.accent); } /* shortcut: typing goes at the end of the file; a movable caret comes with the full editor */
+}
+static void ed_open_file(aa_ui *u, const char *sid, const char *path) {
+    aa_buf q = {0}; aa_buf_puts(&q, "{\"session_id\":"); jesc(&q, sid); aa_buf_puts(&q, ",\"path\":"); jesc(&q, path); aa_buf_puts(&q, ",\"limit\":65000}");
+    aj *r = call(u, "files.read", aa_buf_cstr(&q), true); aa_buf_free(&q);
+    if (!r || !aj_bool(r, "ok", false)) { aj_free(r); return; }
+    cpy(u->ed_sid, sizeof u->ed_sid, sid); cpy(u->ed_path, sizeof u->ed_path, path); cpy(u->ed_ver, sizeof u->ed_ver, aj_str(r, "version", ""));
+    const aj *t = aj_get(r, "text");
+    u->ed_ro = !t || !aj_bool(r, "eof", false) || (t->sn && memchr(t->s, 0, t->sn)); /* binary, not UTF-8 or too large: shown, never saved from here */
+    if (t && !u->ed_ro) { memcpy(u->ed_text, t->s, t->sn); u->ed_len = t->sn; u->ed_text[u->ed_len] = 0; }
+    else { snprintf(u->ed_text, sizeof u->ed_text, "%s", t ? "This file is too large to edit here." : "This file is not UTF-8 text; it is not edited here."); u->ed_len = strlen(u->ed_text); }
+    u->ed_open = true; u->ed_dirty = false;
+    aj_free(r);
+}
+static void ed_save(aa_ui *u) {
+    if (!u->ed_open || u->ed_ro) return;
+    aa_buf q = {0}; aa_buf_puts(&q, "{\"session_id\":"); jesc(&q, u->ed_sid); aa_buf_puts(&q, ",\"path\":"); jesc(&q, u->ed_path);
+    aa_buf_puts(&q, ",\"text\":"); jesc(&q, u->ed_text); aa_buf_puts(&q, ",\"base_version\":"); jesc(&q, u->ed_ver); aa_buf_putc(&q, '}');
+    aj *r = call(u, "files.write", aa_buf_cstr(&q), false); aa_buf_free(&q);
+    if (r && aj_bool(r, "ok", false) && aj_bool(r, "written", false)) { cpy(u->ed_ver, sizeof u->ed_ver, aj_str(r, "version", "")); u->ed_dirty = false; snprintf(u->status, sizeof u->status, "Saved %s.", u->ed_path); }
+    else if (r && (aj_bool(r, "ok", false) || !strcmp(aj_str(aj_get(r, "error"), "code", ""), "conflict"))) snprintf(u->status, sizeof u->status, "The file changed since you opened it; nothing was written. Close and open it again to see the new version.");
+    else snprintf(u->status, sizeof u->status, "Not saved: %s", r ? aj_str(aj_get(r, "error"), "message", "the host refused") : "the host did not answer");
+    aj_free(r);
+}
 static void pane_content(aa_ui *u, aa_canvas *cv, int i, double px, double py, double pw, double ph) {
+    if (!strcmp(u->pn[i].kind, "files") && u->ed_open && !strcmp(u->pn[i].ref, u->ed_sid)) { ed_draw(u, cv, px, py, pw, ph); return; }
     static const char *const K[][2] = { { "terminal", "Terminal" }, { "note", "Note" }, { "diff", "Changes" }, { "files", "Files" }, { "preview", "Preview" }, { "browser", "Browser" } };
     const char *lab = u->pn[i].kind; for (size_t k = 0; k < sizeof K / sizeof K[0]; k++) if (!strcmp(K[k][0], lab)) lab = K[k][1];
     double tw = tx(cv, px + 16, py + 16 + cv->ascent, lab, AA_FONT_BOLD, u->th.text);
     const char *sub = u->pn[i].ref; for (int k = 0; k < u->nss; k++) if (!strcmp(u->ss[k].id, sub) && u->ss[k].title[0]) sub = u->ss[k].title; /* a session's title, not its id */
     if (strcmp(u->pn[i].kind, "note")) tx_fit(cv, px + 24 + tw, py + 16 + cv->ascent, pw - 40 - tw, sub, AA_FONT_UI, u->th.muted); /* a note's title leads its text */
     int font = !strcmp(u->pn[i].kind, "note") || !strcmp(u->pn[i].kind, "preview") || !strcmp(u->pn[i].kind, "browser") ? AA_FONT_UI : AA_FONT_MONO;
+    if (!strcmp(u->pn[i].kind, "files")) { /* F072: each entry a row; a file opens to edit */
+        const char *b = u->pn[i].body; double y = py + 24 + cv->line; int row = 0;
+        while (*b && row < 64 && y < py + ph) {
+            size_t L = strcspn(b, "\n"); char nm[512]; snprintf(nm, sizeof nm, "%.*s", (int)(L < sizeof nm ? L : sizeof nm - 1), b);
+            bool dir = L && b[L - 1] == '/';
+            if (!dir && hovered(u, H_FROW, i * 64 + row)) cv->fill(cv->ctx, px + 8, y - 2, pw - 16, cv->line + 4, 4, u->th.raised);
+            tx_fit(cv, px + 16, y + cv->ascent, pw - 32, nm, AA_FONT_MONO, dir ? u->th.muted : u->th.text);
+            if (!dir) hit(u, px + 8, y - 2, pw - 16, cv->line + 4, H_FROW, i * 64 + row);
+            y += cv->line + 4; row++; b += L; if (*b) b++;
+        }
+        return;
+    }
     wrap(cv, px + 16, py + 24 + cv->line, pw - 32, u->pn[i].body, strlen(u->pn[i].body), font, u->th.text, true);
     (void)ph; /* the caller clips to the pane */
 }
@@ -2164,6 +2226,7 @@ static int bind_one(aa_ui *u, const char *action, const char *key) {
 }
 bool aa_ui_shortcut(aa_ui *u, const char *key, int mods) {
     if (!(mods & (AA_MOD_CMD | AA_MOD_CTRL)) || !key || !*key || u->view == V_PAIR) return false;
+    if (ed_active(u) && tolower((unsigned char)key[0]) == 's' && !key[1]) { ed_save(u); return true; } /* F072 */
     if (u->term_on && u->view == V_WORK && tolower((unsigned char)key[0]) == 'f' && !key[1]) { u->find_on = true; u->fq[0] = 0; u->nfm = 0; u->fm_total = 0; return true; } /* find in the terminal */
     binds_ensure(u);
     char k1[8]; snprintf(k1, sizeof k1, "%c", tolower((unsigned char)key[0]));
@@ -2325,6 +2388,15 @@ static bool activate(aa_ui *u, const hit_t *t) {
         aj *r = call(u, rt ? "routes.update" : t->kind == H_SCHRUN ? "schedule.run" : t->rev ? "schedule.resume" : "schedule.pause", a.p, true); aa_buf_free(&a);
         if (r && aj_bool(r, "ok", false) && t->kind == H_SCHRUN) snprintf(u->status, sizeof u->status, "Started a run of %.80s.", u->sch[t->idx].name);
         aj_free(r); auto_load(u); return true; }
+    case H_FROW: { /* F072: the row's name, read from the pane as drawn */
+        int pi = t->idx / 64, row = t->idx % 64; if (pi < 0 || pi >= u->npn) return true;
+        const char *b = u->pn[pi].body; for (int k = 0; k < row && *b; k++) { b += strcspn(b, "\n"); if (*b) b++; }
+        size_t L = strcspn(b, "\n"); char nm[512]; snprintf(nm, sizeof nm, "%.*s", (int)(L < sizeof nm ? L : sizeof nm - 1), b);
+        if (*nm && nm[strlen(nm) - 1] != '/') ed_open_file(u, u->pn[pi].ref, nm);
+        return true;
+    }
+    case H_EDSAVE: ed_save(u); return true;
+    case H_EDCLOSE: u->ed_open = false; return true;
     case H_SRVOPEN: case H_SRVSTOP: case H_SRVREL: {
         if (t->kind == H_SRVSTOP ? !t->ref[0] : t->rev <= 0) return true;
         char q[160]; aj *r;
@@ -2547,6 +2619,11 @@ static dec_t *shown_decision(aa_ui *u) {
 }
 bool aa_ui_key(aa_ui *u, aa_key k, int mods) {
     if (u->pal) return pal_key(u, k);
+    if (ed_active(u) && !u->ed_ro) { /* F072: the open file has the keys */
+        if (k == AA_KEY_ENTER && u->ed_len + 1 < sizeof u->ed_text) { u->ed_text[u->ed_len++] = '\n'; u->ed_text[u->ed_len] = 0; u->ed_dirty = true; return true; }
+        if (k == AA_KEY_BACKSPACE && u->ed_len) { u->ed_len = prev_cp(u->ed_text, u->ed_len); u->ed_text[u->ed_len] = 0; u->ed_dirty = true; return true; }
+        if (k == AA_KEY_ESCAPE && !u->ed_dirty) { u->ed_open = false; return true; }
+    }
     if (u->find_on && u->term_on && u->view == V_WORK) { /* the find bar has the keys */
         if (k == AA_KEY_ENTER) find_run(u);
         else if (k == AA_KEY_ESCAPE) { u->find_on = false; u->fq[0] = 0; u->nfm = 0; }
@@ -2616,6 +2693,7 @@ bool aa_ui_text(aa_ui *u, const char *t) {
         if (t[0] == '0') { u->cv_fit = true; canvas_fetch(u); } else canvas_zoom(u, t[0] == '-' ? 1 / 1.25 : 1.25);
         return true;
     }
+    if (ed_active(u) && !u->ed_ro) { if (u->ed_len + n < sizeof u->ed_text) { memcpy(u->ed_text + u->ed_len, t, n); u->ed_len += n; u->ed_text[u->ed_len] = 0; u->ed_dirty = true; } return true; } /* F072 */
     if (u->pal) { if (u->pql + n < sizeof u->pq) { memcpy(u->pq + u->pql, t, n); u->pql += n; u->pq[u->pql] = 0; pal_update(u); } return true; }
     if (u->find_on && u->term_on && u->view == V_WORK) { size_t L = strlen(u->fq); for (size_t i = 0; i < n && L + 1 < sizeof u->fq; i++) if ((unsigned char)t[i] >= 0x20 && t[i] != 0x7f) u->fq[L++] = t[i]; u->fq[L] = 0; return true; }
     if (u->view == V_SETTINGS && u->set_edit >= 0) { size_t L = strlen(u->set_buf); for (size_t i = 0; i < n && L + 1 < sizeof u->set_buf; i++) if ((unsigned char)t[i] >= 0x20 && t[i] != 0x7f) u->set_buf[L++] = t[i]; u->set_buf[L] = 0; return true; } /* one line, no controls */

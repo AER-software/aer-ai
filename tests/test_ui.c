@@ -804,6 +804,28 @@ int main(void) {
             CHECK(aer_ai_call(cl, "layout.edit", "{\"name\":\"main\",\"op\":\"undo\"}", 10, &o) == AER_AI_OK); aer_ai_free(o); o = NULL;
             aa_ui_refresh(u); draw(u, 1100, 720);
         }
+        { /* F072: a file in a Files pane opens to edit; Save writes only over the version read */
+            char cwd[600] = "", fp[700]; snprintf(q, sizeof q, "{\"session_id\":\"%s\"}", sa);
+            if (aer_ai_call(cl, "session.read", q, 10, &o) == AER_AI_OK && o) { const char *p = strstr(o, "\"cwd\":\""); if (p) snprintf(cwd, sizeof cwd, "%.*s", (int)strcspn(p + 7, "\""), p + 7); }
+            aer_ai_free(o); o = NULL; CHECK(cwd[0] != 0);
+            snprintf(fp, sizeof fp, "%s/aaa_edit.txt", cwd); FILE *f = fopen(fp, "w"); CHECK(f != NULL); if (f) { fputs("line one\n", f); fclose(f); }
+            snprintf(q, sizeof q, "{\"name\":\"main\",\"op\":\"open\",\"kind\":\"files\",\"ref\":\"%s\",\"split\":\"right\"}", sa); CHECK(aer_ai_call(cl, "layout.edit", q, 10, &o) == AER_AI_OK); aer_ai_free(o); o = NULL;
+            aa_ui_refresh(u); draw(u, 1100, 720);
+            CHECK(click_exact(u, "aaa_edit.txt")); draw(u, 1100, 720);
+            CHECK(find("aaa_edit.txt") && exact("Save") && find("line one"));
+            aa_ui_text(u, "line two"); aa_ui_key(u, AA_KEY_ENTER, 0); draw(u, 1100, 720);
+            CHECK(find("aaa_edit.txt · edited") != NULL);
+            CHECK(aa_ui_shortcut(u, "s", AA_MOD_CMD)); draw(u, 1100, 720);
+            CHECK(strstr(aa_ui_status(u), "Saved") != NULL);
+            { char buf[100] = ""; f = fopen(fp, "r"); if (f) { size_t n = fread(buf, 1, sizeof buf - 1, f); buf[n] = 0; fclose(f); } CHECK_STR(buf, "line one\nline two\n"); }
+            f = fopen(fp, "w"); if (f) { fputs("changed outside\n", f); fclose(f); } /* someone else writes it */
+            aa_ui_text(u, "mine"); CHECK(click_exact(u, "Save")); draw(u, 1100, 720);
+            CHECK(strstr(aa_ui_status(u), "changed since you opened it") != NULL);
+            { char buf[100] = ""; f = fopen(fp, "r"); if (f) { size_t n = fread(buf, 1, sizeof buf - 1, f); buf[n] = 0; fclose(f); } CHECK_STR(buf, "changed outside\n"); } /* nothing overwritten */
+            CHECK(click_exact(u, "Close")); draw(u, 1100, 720); CHECK(exact("Save") == NULL);
+            CHECK(aer_ai_call(cl, "layout.edit", "{\"name\":\"main\",\"op\":\"undo\"}", 10, &o) == AER_AI_OK); aer_ai_free(o); o = NULL;
+            unlink(fp); aa_ui_refresh(u); draw(u, 1100, 720);
+        }
     }
     { /* F096 a session that moved to another machine: the notice and "Bring it back here" are drawn; here it is read-only */
         char sm[48]; open_sess(proj, "Moved away", "echo", "", sm); CHECK(wait_state(sm, "succeeded"));
