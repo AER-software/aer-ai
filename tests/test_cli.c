@@ -75,10 +75,17 @@ int main(void) {
     char prj[64] = ""; { const char *q = strstr(out, "\"project_id\":\""); if (q) sscanf(q + 14, "%63[^\"]", prj); } CHECK(prj[0] != 0);
     snprintf(c, sizeof c, "AER_AI_NO_FSYNC=1 '%s' --state '%s' call project.script '{\"action\":\"override\",\"project_id\":\"%s\",\"script\":\"run\",\"body\":\"echo old-override\"}'", cli, st, prj);
     CHECK(run(c) == 0 && strstr(out, "\"overridden\":true"));
+    /* trust follows the scripts: A trusted at backup time, B trusted later; the restored A is not trusted by B's approval */
+    snprintf(c, sizeof c, "mkdir -p '%s/.paradev' && printf '{\"run\":\"echo AAA\"}' > '%s/.paradev/config.json' && AER_AI_NO_FSYNC=1 '%s' --state '%s' call project.import '{\"project_id\":\"%s\",\"dry_run\":false}'", root, root, cli, st, prj);
+    CHECK(run(c) == 0); char ha[72] = ""; { const char *q = strstr(out, "\"config_hash\":\""); if (q) sscanf(q + 15, "%64[0-9a-f]", ha); }
+    snprintf(c, sizeof c, "AER_AI_NO_FSYNC=1 '%s' --state '%s' call project.trust '{\"project_id\":\"%s\",\"config_hash\":\"%s\"}'", cli, st, prj, ha); CHECK(run(c) == 0 && strstr(out, "\"trusted\":true"));
     snprintf(c, sizeof c, "'%s' --state '%s' host stop >/dev/null; sleep 1; '%s' --state '%s' data backup '%s/bk'", cli, st, cli, st, root);
     CHECK(run(c) == 0 && strstr(out, "Backed up"));
     /* revoked after the backup: a restore must not bring it back */
     snprintf(c, sizeof c, "AER_AI_NO_FSYNC=1 '%s' --state '%s' call project.script '{\"action\":\"override\",\"project_id\":\"%s\",\"script\":\"run\",\"body\":\"\"}'", cli, st, prj); CHECK(run(c) == 0);
+    snprintf(c, sizeof c, "printf '{\"run\":\"echo BBB\"}' > '%s/.paradev/config.json' && AER_AI_NO_FSYNC=1 '%s' --state '%s' call project.import '{\"project_id\":\"%s\",\"dry_run\":false}'", root, cli, st, prj);
+    CHECK(run(c) == 0); char hb[72] = ""; { const char *q = strstr(out, "\"config_hash\":\""); if (q) sscanf(q + 15, "%64[0-9a-f]", hb); }
+    snprintf(c, sizeof c, "AER_AI_NO_FSYNC=1 '%s' --state '%s' call project.trust '{\"project_id\":\"%s\",\"config_hash\":\"%s\"}'", cli, st, prj, hb); CHECK(run(c) == 0 && strstr(out, "\"trusted\":true"));
     snprintf(c, sizeof c, "AER_AI_NO_FSYNC=1 '%s' --state '%s' call sources.disconnect '{\"source_id\":\"%s\"}' && '%s' --state '%s' host stop >/dev/null; sleep 1", cli, st, src_id, cli, st);
     CHECK(run(c) == 0);
     snprintf(c, sizeof c, "%s/bk/MANIFEST", root); CHECK(stat(c, &sb) == 0);
@@ -90,6 +97,7 @@ int main(void) {
     CHECK(run(c) == 0 && !strstr(out, src_id));
     snprintf(c, sizeof c, "AER_AI_NO_FSYNC=1 '%s' --state '%s' call projects.list; '%s' --state '%s' host stop >/dev/null; sleep 1", cli, st, cli, st);
     CHECK(run(c) == 0 && strstr(out, prj) && !strstr(out, "old-override"));
+    CHECK(strstr(out, "echo AAA") && !strstr(out, "echo BBB") && !strstr(out, "\"trusted_hash\""));
     snprintf(c, sizeof c, "ls -d '%s'.before-restore-* >/dev/null", st); CHECK(run(c) == 0);
     /* a restore that stopped mid-swap: the host refuses to start; restoring again finishes it from the copy made before */
     snprintf(c, sizeof c, "A=$(ls -d '%s'.before-restore-* | head -1) && printf '%%s\\n' \"$A\" > '%s/RESTORING' && AER_AI_NO_FSYNC=1 '%s' --state '%s' host serve --idle-exit 100 2>&1; true", st, st, cli, st);

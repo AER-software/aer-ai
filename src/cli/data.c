@@ -161,9 +161,16 @@ static int auth_put(aa_host *h, const aj *now) {
     for (size_t i = 0; i < pc->n; i++) { /* trust as it is now; a project not here now is trusted by nothing */
         const aj *t = aj_get(pt, pc->o[i].id); aj *v = aj_clone(pc->o[i].v); bool ch = false;
         for (size_t k = 0; k < sizeof PROJ_TRUST / sizeof *PROJ_TRUST; k++) {
-            const aj *want = t ? aj_get(t, PROJ_TRUST[k]) : NULL, *have = aj_get(v, PROJ_TRUST[k]);
-            if (!want && have) { aj_del(v, PROJ_TRUST[k]); ch = true; }
-            else if (want) { aj_set(v, PROJ_TRUST[k], aj_clone(want)); ch = true; }
+            const aj *want = t ? aj_get(t, PROJ_TRUST[k]) : NULL;
+            while (aj_get(v, PROJ_TRUST[k])) { aj_del(v, PROJ_TRUST[k]); ch = true; } /* every copy: a backup may repeat a key */
+            if (want) { aj_set(v, PROJ_TRUST[k], aj_clone(want)); ch = true; }
+        }
+        { /* the restored scripts must be the ones trusted: their hash is recomputed, never taken from the backup */
+            aa_buf cb = {0}; aa_jw cw; jw_init(&cw, &cb); jw_value(&cw, aj_get(v, "config")); char hx[65]; aa_sha256_hex(cb.p ? cb.p : "", cb.n, hx); aa_buf_free(&cb);
+            int nc = 0; for (const aj *x = v->child; x; x = x->next) if (!strcmp(x->key, "config")) nc++;
+            const char *th = aj_str(v, "trusted_hash", "");
+            if (*th && (nc != 1 || strcmp(th, hx))) { while (aj_get(v, "trusted_hash")) aj_del(v, "trusted_hash"); ch = true; }
+            if (nc == 1) { while (aj_get(v, "config_hash")) aj_del(v, "config_hash"); aj_set_str(v, "config_hash", hx); ch = true; }
         }
         char id[48]; snprintf(id, sizeof id, "%s", pc->o[i].id);
         if (!ch) aj_free(v); else if (aa_host_put(h, AC_COLL_PROJECTS, id, v)) return -1;

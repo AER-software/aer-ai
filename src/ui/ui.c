@@ -515,7 +515,7 @@ void aa_ui_refresh(aa_ui *u) {
         aj *r = call(u, "project.script", "{\"action\":\"list\"}", false);
         for (aj *j = r && aj_get(r, "jobs") ? aj_get(r, "jobs")->child : NULL; j && u->nsrv < 8; j = j->next)
             if (!strcmp(aj_str(j, "session_id", ""), u->sel) && (!strcmp(aj_str(j, "state", ""), "running") || !strcmp(aj_str(j, "state", ""), "waiting"))) {
-                snprintf(u->srv[u->nsrv].label, sizeof u->srv[0].label, !strcmp(aj_str(j, "state", ""), "waiting") ? "Project script \"%.24s\" waits for the one before it" : "Project script \"%.24s\" is running", aj_str(j, "script", ""));
+                snprintf(u->srv[u->nsrv].label, sizeof u->srv[0].label, !strcmp(aj_str(j, "state", ""), "waiting") ? "Project script \"%.24s\" waits for the one before it" : "Project script \"%.24s\" is running", !strncmp(aj_str(j, "script", ""), "terminal:", 9) ? aj_str(j, "script", "") + 9 : aj_str(j, "script", ""));
                 cpy(u->srv[u->nsrv].job, sizeof u->srv[0].job, aj_str(j, "job_id", "")); u->srv[u->nsrv].port = 0; u->srv[u->nsrv++].claim = false;
             }
         aj_free(r);
