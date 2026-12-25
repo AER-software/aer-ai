@@ -83,7 +83,7 @@ struct aa_ui {
     struct { char label[96], job[24]; int port; bool claim; } srv[8]; int nsrv; /* F053/F055: the selected session's running scripts and listening servers */
     char here[200]; /* F103: who is in the selected shared session now */
     /* F072: a file opened from a Files pane; saved only if still at the version read (the host refuses otherwise) */
-    bool ed_open, ed_dirty, ed_ro; char ed_sid[48], ed_path[512], ed_ver[80], ed_text[65536]; size_t ed_len, ed_caret; unsigned ed_frame; /* the frame the editor was last drawn in */
+    bool ed_open, ed_dirty, ed_ro; char ed_sid[48], ed_path[512], ed_ver[80], ed_text[65536]; size_t ed_len, ed_caret; unsigned ed_frame; char fdir_sid[48], fdir[512]; /* F072: the folder a Files pane shows, inside the session folder */ /* the frame the editor was last drawn in */
     char proj_id[32][48]; signed char proj_cfg[32]; /* F052: 0 no scripts, 1 imported not trusted, 2 trusted, 3 found not imported */
     bool sc_open, sc_dry, sc_cut, sc_full; char sc_hash[72], sc_src[64], sc_body[16384]; /* the scripts under review, exactly as they would be trusted */
     bool path_mode; char stash[4096]; /* F050: the composer takes a folder path; the task typed so far waits in stash */
@@ -213,7 +213,11 @@ static void pane_body(aa_ui *u, int i) {
     if (!strcmp(k, "terminal")) { snprintf(a, sizeof a, "{\"session_id\":%s,\"cols\":100,\"rows\":24}", aa_buf_cstr(&r0)); r = call(u, "terminal.screen", a, false); }
     else if (!strcmp(k, "note")) { snprintf(a, sizeof a, "{\"note_id\":%s}", aa_buf_cstr(&r0)); r = call(u, "notes.read", a, false); }
     else if (!strcmp(k, "diff")) { snprintf(a, sizeof a, "{\"session_id\":%s,\"stat\":true}", aa_buf_cstr(&r0)); r = call(u, "session.diff", a, false); }
-    else if (!strcmp(k, "files")) { snprintf(a, sizeof a, "{\"session_id\":%s}", aa_buf_cstr(&r0)); r = call(u, "files.list", a, false); }
+    else if (!strcmp(k, "files")) {
+        aa_buf q = {0}; aa_buf_printf(&q, "{\"session_id\":%s", aa_buf_cstr(&r0));
+        if (u->fdir[0] && !strcmp(u->fdir_sid, u->pn[i].ref)) { aa_buf_puts(&q, ",\"path\":"); jesc(&q, u->fdir); }
+        aa_buf_putc(&q, '}'); r = call(u, "files.list", aa_buf_cstr(&q), false); aa_buf_free(&q);
+    }
     aa_buf_free(&r0);
     aa_buf t = {0};
     if (r && aj_bool(r, "ok", false)) {
@@ -223,7 +227,8 @@ static void pane_body(aa_ui *u, int i) {
             n = 0; for (const aj *x = ln ? ln->child : NULL; x && n < last; x = x->next, n++) { aa_buf_puts(&t, x->s ? x->s : ""); aa_buf_putc(&t, '\n'); }
         } else if (!strcmp(k, "note")) { const aj *nt = aj_get(r, "note"); aa_buf_printf(&t, "%s\n\n%s", aj_str(nt, "title", ""), aj_str(nt, "markdown", "")); }
         else if (!strcmp(k, "diff")) aa_buf_puts(&t, *aj_str(r, "stat", "") ? aj_str(r, "stat", "") : "No changes.");
-        else for (const aj *x = aj_get(r, "entries") ? aj_get(r, "entries")->child : NULL; x; x = x->next) aa_buf_printf(&t, "%s%s\n", aj_str(x, "name", ""), !strcmp(aj_str(x, "type", ""), "dir") ? "/" : "");
+        else if (u->fdir[0] && !strcmp(u->fdir_sid, u->pn[i].ref)) aa_buf_puts(&t, "../\n"); /* back up a folder */
+        if (!strcmp(k, "files") && r && aj_bool(r, "ok", false)) for (const aj *x = aj_get(r, "entries") ? aj_get(r, "entries")->child : NULL; x; x = x->next) aa_buf_printf(&t, "%s%s\n", aj_str(x, "name", ""), !strcmp(aj_str(x, "type", ""), "folder") ? "/" : "");
     } else if (!strcmp(k, "preview") || !strcmp(k, "browser")) aa_buf_printf(&t, "Opens %s in the preview window.", u->pn[i].ref);
     else aa_buf_puts(&t, r ? aj_str(aj_get(r, "error"), "message", "Not available.") : "Not available.");
     cpy_clean(b, sizeof u->pn[0].body, aa_buf_cstr(&t), true); /* host and agent text: no bidi overrides or control characters on screen */
@@ -1718,9 +1723,9 @@ static void pane_content(aa_ui *u, aa_canvas *cv, int i, double px, double py, d
         while (*b && row < 64 && y < py + ph) {
             size_t L = strcspn(b, "\n"); char nm[512]; snprintf(nm, sizeof nm, "%.*s", (int)(L < sizeof nm ? L : sizeof nm - 1), b);
             bool dir = L && b[L - 1] == '/';
-            if (!dir && hovered(u, H_FROW, i * 64 + row)) cv->fill(cv->ctx, px + 8, y - 2, pw - 16, cv->line + 4, 4, u->th.raised);
+            if (hovered(u, H_FROW, i * 64 + row)) cv->fill(cv->ctx, px + 8, y - 2, pw - 16, cv->line + 4, 4, u->th.raised);
             tx_fit(cv, px + 16, y + cv->ascent, pw - 32, nm, AA_FONT_MONO, dir ? u->th.muted : u->th.text);
-            if (!dir) hit(u, px + 8, y - 2, pw - 16, cv->line + 4, H_FROW, i * 64 + row);
+            hit(u, px + 8, y - 2, pw - 16, cv->line + 4, H_FROW, i * 64 + row); /* a file opens; a folder (or ../) is entered */
             y += cv->line + 4; row++; b += L; if (*b) b++;
         }
         return;
@@ -2408,7 +2413,15 @@ static bool activate(aa_ui *u, const hit_t *t) {
         int pi = t->idx / 64, row = t->idx % 64; if (pi < 0 || pi >= u->npn) return true;
         const char *b = u->pn[pi].body; for (int k = 0; k < row && *b; k++) { b += strcspn(b, "\n"); if (*b) b++; }
         size_t L = strcspn(b, "\n"); char nm[512]; snprintf(nm, sizeof nm, "%.*s", (int)(L < sizeof nm ? L : sizeof nm - 1), b);
-        if (*nm && nm[strlen(nm) - 1] != '/') ed_open_file(u, u->pn[pi].ref, nm);
+        bool here = !strcmp(u->fdir_sid, u->pn[pi].ref); if (!here) u->fdir[0] = 0;
+        size_t L2 = strlen(nm); if (!L2) return true;
+        if (!strcmp(nm, "../")) { char *sl = strrchr(u->fdir, '/'); if (sl) *sl = 0; else u->fdir[0] = 0; }
+        else if (nm[L2 - 1] == '/') { /* into the folder (the host keeps paths inside the session folder) */
+            nm[L2 - 1] = 0; char nd[512]; int k2 = u->fdir[0] ? snprintf(nd, sizeof nd, "%s/%s", u->fdir, nm) : snprintf(nd, sizeof nd, "%s", nm);
+            if (k2 < 0 || (size_t)k2 >= sizeof nd) return true;
+            cpy(u->fdir, sizeof u->fdir, nd);
+        } else { char fp[1100]; if (u->fdir[0]) snprintf(fp, sizeof fp, "%s/%s", u->fdir, nm); else snprintf(fp, sizeof fp, "%s", nm); cpy(u->fdir_sid, sizeof u->fdir_sid, u->pn[pi].ref); ed_open_file(u, u->pn[pi].ref, fp); return true; }
+        cpy(u->fdir_sid, sizeof u->fdir_sid, u->pn[pi].ref); aa_ui_refresh(u);
         return true;
     }
     case H_EDSAVE: ed_save(u); return true;

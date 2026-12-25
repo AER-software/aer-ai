@@ -829,6 +829,14 @@ int main(void) {
             CHECK(strstr(aa_ui_status(u), "changed since you opened it") != NULL);
             { char buf[100] = ""; f = fopen(fp, "r"); if (f) { size_t n = fread(buf, 1, sizeof buf - 1, f); buf[n] = 0; fclose(f); } CHECK_STR(buf, "changed outside\n"); } /* nothing overwritten */
             CHECK(click_exact(u, "Close")); draw(u, 1100, 720); CHECK(exact("Save") == NULL);
+            { char dp[700]; snprintf(dp, sizeof dp, "%s/aaa_dir", cwd); CHECK(mkdir(dp, 0700) == 0); snprintf(dp, sizeof dp, "%s/aaa_dir/inner.txt", cwd); f = fopen(dp, "w"); if (f) { fputs("deep\n", f); fclose(f); }
+              aa_ui_refresh(u); draw(u, 1100, 720);
+              CHECK(click_exact(u, "aaa_dir/")); draw(u, 1100, 720); /* into the folder */
+              CHECK(exact("../") != NULL && exact("inner.txt") != NULL && exact("aaa_edit.txt") == NULL);
+              CHECK(click_exact(u, "inner.txt")); draw(u, 1100, 720); CHECK(exact("aaa_dir/inner.txt") != NULL && find("deep") != NULL);
+              CHECK(click_exact(u, "Close")); draw(u, 1100, 720);
+              CHECK(click_exact(u, "../")); draw(u, 1100, 720); CHECK(exact("aaa_edit.txt") != NULL && exact("../") == NULL);
+              unlink(dp); snprintf(dp, sizeof dp, "%s/aaa_dir", cwd); rmdir(dp); }
             CHECK(aer_ai_call(cl, "layout.edit", "{\"name\":\"main\",\"op\":\"undo\"}", 10, &o) == AER_AI_OK); aer_ai_free(o); o = NULL;
             unlink(fp); aa_ui_refresh(u); draw(u, 1100, 720);
         }
