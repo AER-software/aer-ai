@@ -97,6 +97,7 @@ static const aa_cmd T[] = {
     { "race.combine", NULL, NULL, "Combine candidates in a new review worktree session; conflicts are marked there for review, nothing is committed", "race_id:s*,session_ids:a*,agent:s", true, c_race_combine },
     { "ports.list", NULL, NULL, "Ports claimed by servers started through aer (owner, session, listening)", "", false, c_ports_list },
     { "ports.claim", NULL, NULL, "Claim a port (or count consecutive ones): a taken port gets the next free one, or with exact:true an explanation of who holds it", "session_id:s,name:s,port:i,count:i,exact:b", true, c_ports_claim },
+    { "ports.forward", NULL, NULL, "Forward a port aer holds to paired devices: a link that works only with its token, on its own port beside the device listener, for 8 hours or until the claim ends (people only)", "port:i*", true, c_ports_forward },
     { "ports.release", NULL, NULL, "Release a port claimed with ports.claim (a job's ports go when it ends)", "port:i*", true, c_ports_release },
     { "models.list", NULL, NULL, "Models per agent: id, alias, enabled, removed (kept for history), last used; no choice = the provider's default", "agent:s", false, c_models_list },
     { "models.set", NULL, NULL, "Add or update a model for an agent (alias, enabled)", "agent:s*,id:s*,alias:s,enabled:b", true, c_models_set },

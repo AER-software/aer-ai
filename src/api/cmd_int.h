@@ -87,7 +87,7 @@ CMD(c_bots_save); CMD(c_bots_list); CMD(c_bots_memory_propose); CMD(c_bots_memor
 CMD(c_notes_resolve_block); CMD(c_terminal_search); CMD(c_terminal_history);
 CMD(c_task_open); CMD(c_task_status); CMD(c_task_commit);
 CMD(c_race_start); CMD(c_race_compare); CMD(c_race_take); CMD(c_race_combine);
-CMD(c_ports_list); CMD(c_ports_claim); CMD(c_ports_release);
+CMD(c_ports_list); CMD(c_ports_claim); CMD(c_ports_release); CMD(c_ports_forward);
 int cmd_port_claim(aa_host *h, const char *owner, const char *name, const char *session, int want, int n, bool insist, aa_buf *err);
 void cmd_port_release(const char *owner);
 CMD(c_models_list); CMD(c_models_set); CMD(c_models_remove); CMD(c_models_default);

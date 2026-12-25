@@ -52,7 +52,7 @@ typedef struct { char agent[8], id[96], title[120], cwd[200], imported[48]; int6
 #define MAXD 128
 struct aa_ui {
     aer_ai_client *cl; char dir[1024]; bool connected; char status[200];
-    bool remote; char url[160], token[128]; aa_ui_paired_fn on_paired; void *pctx;
+    bool remote; char url[160], token[128], open_url[200]; bool open_ready; aa_ui_paired_fn on_paired; void *pctx;
     aa_theme th; bool dark, compact, touch;
     sess_t ss[MAXS]; int nss;
     dec_t ds[MAXD]; int nds;
@@ -263,6 +263,7 @@ void aa_ui_set_cache_dir(aa_ui *u, const char *dir) {
     if (!u->token[0]) cache_wipe(u); /* not paired: whatever is there belonged to an earlier pairing */
 }
 bool aa_ui_offline(const aa_ui *u) { return u && u->offline; }
+const char *aa_ui_take_open_url(aa_ui *u) { if (!u || !u->open_ready) return NULL; u->open_ready = false; return u->open_url; }
 static void jesc(aa_buf *b, const char *s) { aa_json_escape(b, s ? s : "", strlen(s ? s : "")); }
 static void cpy(char *d, size_t n, const char *s) { snprintf(d, n, "%s", s ? s : ""); }
 static int64_t now_ms(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (int64_t)t.tv_sec * 1000 + t.tv_nsec / 1000000; }
@@ -2703,8 +2704,11 @@ static bool activate(aa_ui *u, const hit_t *t) {
         if (t->kind == H_SRVSTOP ? !t->ref[0] : t->rev <= 0) return true;
         char q[160]; aj *r;
         if (t->kind == H_SRVSTOP) { aa_buf b = {0}; aa_buf_puts(&b, "{\"action\":\"cancel\",\"job_id\":"); jesc(&b, t->ref); aa_buf_putc(&b, '}'); r = call(u, "project.script", aa_buf_cstr(&b), true); aa_buf_free(&b); }
-        else { snprintf(q, sizeof q, "{\"port\":%d}", t->rev); r = call(u, t->kind == H_SRVOPEN ? "open.preview" : "ports.release", q, true); }
-        if (r && aj_bool(r, "ok", false)) snprintf(u->status, sizeof u->status, "%s", t->kind == H_SRVOPEN ? "Opened in your browser." : t->kind == H_SRVSTOP ? "Stopped." : "Port released.");
+        else { snprintf(q, sizeof q, "{\"port\":%d}", t->rev); r = call(u, t->kind == H_SRVOPEN ? (u->remote ? "ports.forward" : "open.preview") : "ports.release", q, true); } /* a phone gets a forward to itself */
+        if (r && aj_bool(r, "ok", false) && t->kind == H_SRVOPEN && u->remote) {
+            const char *fu = aj_str(r, "url", "");
+            if (!strncmp(fu, "http://", 7) && strlen(fu) < sizeof u->open_url) { cpy(u->open_url, sizeof u->open_url, fu); u->open_ready = true; snprintf(u->status, sizeof u->status, "Opening in this device's browser (the link works for 8 hours)."); }
+        } else if (r && aj_bool(r, "ok", false)) snprintf(u->status, sizeof u->status, "%s", t->kind == H_SRVOPEN ? "Opened in your browser." : t->kind == H_SRVSTOP ? "Stopped." : "Port released.");
         aj_free(r); aa_ui_refresh(u); return true;
     }
     case H_STARTALL: {

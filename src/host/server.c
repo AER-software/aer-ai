@@ -14,6 +14,7 @@
 #include <fcntl.h>
 #include <limits.h>
 #include <poll.h>
+#include "remote/forward.h"
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -202,7 +203,8 @@ int aa_host_serve(aa_host *h, const char *dir, int idle_exit_ms, int tcp, int lk
     client cl[MAX_CLIENTS + MAX_HTTP]; int ncl = 0, nhttp = 0, nlocal = 0;
     static pending pq[MAX_PENDING]; int npq = 0;
     int64_t idle_since = aa_mono_ms();
-    struct pollfd fds[2 + MAX_CLIENTS + MAX_HTTP + 1024];
+    struct pollfd fds[2 + MAX_CLIENTS + MAX_HTTP + 1024 + 256];
+    aa_fwd_set_listener(tcp, cmd_port_ok); /* F055: forwards sit beside the device listener */
     while (!g_stop) {
         int n = 0;
         fds[n++] = (struct pollfd){ ls, POLLIN, 0 };
@@ -227,10 +229,12 @@ int aa_host_serve(aa_host *h, const char *dir, int idle_exit_ms, int tcp, int lk
             if (left <= 0) { struct pollfd q = { ls, POLLIN, 0 }; if (poll(&q, 1, 0) <= 0) break; idle_since = aa_mono_ms(); }
             if (timeout < 0 || left < timeout) timeout = (int)left;
         } else idle_since = aa_mono_ms();
-        int pr = poll(fds, (nfds_t)(base + hn), timeout);
+        int fn = aa_fwd_pollfds(fds + base + hn, 256, &timeout);
+        int pr = poll(fds, (nfds_t)(base + hn + fn), timeout);
         if (pr < 0 && errno != EINTR) break;
-        if (pr < 0) for (int i = 0; i < base + hn; i++) fds[i].revents = 0;
+        if (pr < 0) for (int i = 0; i < base + hn + fn; i++) fds[i].revents = 0;
         aa_host_process(h, fds + base, hn);
+        aa_fwd_process(fds + base + hn, fn);
         int polled = base - 2; /* clients present in this poll set; later accepts wait for the next round */
         if (fds[0].revents & POLLIN) {
             for (;;) {
@@ -333,7 +337,7 @@ int aa_host_serve(aa_host *h, const char *dir, int idle_exit_ms, int tcp, int lk
     }
     for (int i = 0; i < npq; i++) aj_free(pq[i].args);
     for (int i = 0; i < ncl; i++) { if (cl[i].out.n) { ssize_t k = write(cl[i].fd, cl[i].out.p, cl[i].out.n); (void)k; } close(cl[i].fd); aa_buf_free(&cl[i].in); aa_buf_free(&cl[i].out); }
-    unlink(sp); close(ls); if (tcp >= 0) close(tcp); unlink(pidp); /* new clients now start a fresh host, which waits for our lock */
+    aa_fwd_shutdown(); unlink(sp); close(ls); if (tcp >= 0) close(tcp); unlink(pidp); /* new clients now start a fresh host, which waits for our lock */
     aa_host_shutdown(h); /* explicit host termination stops owned children; detaching a UI never does */
     close(lk);
     return 0;

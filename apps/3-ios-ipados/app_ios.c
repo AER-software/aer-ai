@@ -69,7 +69,14 @@ static void kc_save(void *ctx, const char *url, const char *tok) {
     aa_ui_watch_target(g_ui, &g_watch);
 }
 
-static void redraw(void) { MSG(void (*)(id, SEL), g_view, S("setNeedsDisplay")); }
+static void open_web(const char *u) { /* F055: a forwarded port, in the browser */
+    id ns = MSG(id (*)(id, SEL, const char *), (id)objc_getClass("NSString"), S("stringWithUTF8String:"), u);
+    id url = ns ? MSG(id (*)(id, SEL, id), (id)objc_getClass("NSURL"), S("URLWithString:"), ns) : NULL;
+    id app = MSG(id (*)(id, SEL), (id)objc_getClass("UIApplication"), S("sharedApplication"));
+    id opts = MSG(id (*)(id, SEL), (id)objc_getClass("NSDictionary"), S("dictionary"));
+    if (url && app) MSG(void (*)(id, SEL, id, id, id), app, S("openURL:options:completionHandler:"), url, opts, NULL);
+}
+static void redraw(void) { const char *ou = aa_ui_take_open_url(g_ui); if (ou) open_web(ou); MSG(void (*)(id, SEL), g_view, S("setNeedsDisplay")); }
 static insets safe(void) { return MSG(insets (*)(id, SEL), g_view, S("safeAreaInsets")); }
 
 static void draw_rect(id self, SEL _c, CGRect r) {

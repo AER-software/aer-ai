@@ -161,7 +161,26 @@ static bool night(void) {
 }
 
 /* ---- drawing: the UI fills the content rectangle (below the status bar, above the keyboard) ---- */
+static void open_web(const char *u) { /* F055: a forwarded port, in the browser (ACTION_VIEW) */
+    JNIEnv *e = g.env; jobject act = g.app->activity->clazz;
+    jclass uc = (*e)->FindClass(e, "android/net/Uri"), ic = (*e)->FindClass(e, "android/content/Intent");
+    jmethodID parse = uc ? (*e)->GetStaticMethodID(e, uc, "parse", "(Ljava/lang/String;)Landroid/net/Uri;") : NULL;
+    jmethodID mk = ic ? (*e)->GetMethodID(e, ic, "<init>", "(Ljava/lang/String;Landroid/net/Uri;)V") : NULL;
+    jstring js = (*e)->NewStringUTF(e, u), av = (*e)->NewStringUTF(e, "android.intent.action.VIEW");
+    jobject uri = parse ? (*e)->CallStaticObjectMethod(e, uc, parse, js) : NULL;
+    jobject it = mk && uri ? (*e)->NewObject(e, ic, mk, av, uri) : NULL;
+    jclass ac = (*e)->GetObjectClass(e, act);
+    jmethodID sa = (*e)->GetMethodID(e, ac, "startActivity", "(Landroid/content/Intent;)V");
+    if (it && sa) (*e)->CallVoidMethod(e, act, sa, it);
+    if ((*e)->ExceptionCheck(e)) (*e)->ExceptionClear(e); /* no browser: nothing opens; the status says what was meant */
+    if (it) (*e)->DeleteLocalRef(e, it);
+    if (uri) (*e)->DeleteLocalRef(e, uri);
+    (*e)->DeleteLocalRef(e, js); (*e)->DeleteLocalRef(e, av); (*e)->DeleteLocalRef(e, ac);
+    if (uc) (*e)->DeleteLocalRef(e, uc);
+    if (ic) (*e)->DeleteLocalRef(e, ic);
+}
 static void draw(void) {
+    { const char *ou = aa_ui_take_open_url(g.ui); if (ou) open_web(ou); }
     ANativeWindow *win = g.app->window;
     if (!win || !g.sw) return;
     ARect cr = g.app->contentRect;

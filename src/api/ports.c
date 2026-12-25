@@ -11,6 +11,7 @@
 #include <sys/socket.h>
 #include "platform/proc.h"
 #include <limits.h>
+#include "remote/forward.h"
 
 #define MAX_CLAIMS 256
 static int RANGE_LO = 41000, RANGE_HI = 41999; /* F055: from the settings ports.range_start and ports.range_size at each claim */
@@ -133,6 +134,22 @@ CMD(c_ports_claim) {
     if (r < 0) return want > 0 ? E_CONFLICT : E_UNAVAILABLE;
     jw_kint(w, "port", r); jw_kint(w, "count", n); jw_kstr(w, "owner", owner);
     if (want > 0 && r != want) { char why[200]; claim_t *x = held(want); snprintf(why, sizeof why, "port %d is %s; given %d instead", want, x ? "held by another server started through aer" : "in use by another program", r); jw_kstr(w, "note", why); }
+    return 0;
+}
+bool cmd_port_ok(int port, bool listening) { return port > 0 && held(port) && (!listening || in_use(port)); }
+/* F055 to a phone: a person (at the computer or on a paired device) forwards a port aer holds that they can see;
+ * the link works only with its token, on a port of its own beside the device listener (remote/forward.c) */
+CMD(c_ports_forward) {
+    if (c && c->session_id) FAIL(E_DENIED, "a person forwards ports; an agent cannot put a server on the network");
+    reset_if_new(h);
+    int port = AJ_INT(int, a, "port", 0);
+    claim_t *x = port > 0 ? held(port) : NULL;
+    if (x && !mine(h, c, x)) x = NULL;
+    if (!x) FAIL(E_NOT_FOUND, "no server started through aer holds port %d", port);
+    if (!in_use(port)) FAIL(E_UNAVAILABLE, "nothing is listening on port %d yet", port);
+    char url[160];
+    if (aa_fwd_open(port, url, sizeof url, err) < 0) return E_UNAVAILABLE;
+    jw_kstr(w, "url", url); jw_kint(w, "expires_in_s", 8 * 3600);
     return 0;
 }
 CMD(c_ports_release) {

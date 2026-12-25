@@ -2,6 +2,7 @@
  * listener policy, Host check, pairing (single use, throttle), device scopes, local-only commands,
  * the web companion (no JavaScript, CSRF token, allow through a form), long-poll over HTTP and
  * revocation. */
+#include <errno.h>
 #include "t.h"
 #include "aer_ai/aer_ai.h"
 #include "ui/ui.h"
@@ -68,6 +69,18 @@ static void hfield(const char *name, char *out, size_t n) { /* value="..." after
     const char *p = strstr(resp, k); out[0] = 0;
     if (p) { p += strlen(k); snprintf(out, n, "%.*s", (int)strcspn(p, "\""), p); }
 }
+/* a canvas that records text, enough to find and press a labelled button */
+typedef struct { double x, y; char s[160]; } trec; static trec TR[4000]; static int nTR;
+static void cv_fill(void *c, double x, double y, double w, double h, double r, aa_rgba k) { (void)c; (void)x; (void)y; (void)w; (void)h; (void)r; (void)k; }
+static void cv_stroke(void *c, double x, double y, double w, double h, double r, double lw, aa_rgba k) { (void)c; (void)x; (void)y; (void)w; (void)h; (void)r; (void)lw; (void)k; }
+static void cv_seg(void *c, double x0, double y0, double x1, double y1, double lw, aa_rgba k) { (void)c; (void)x0; (void)y0; (void)x1; (void)y1; (void)lw; (void)k; }
+static double cv_text(void *c, double x, double y, const char *t, size_t n, int f, aa_rgba k) { (void)c; (void)f; (void)k; if (nTR < 4000) { TR[nTR].x = x; TR[nTR].y = y; snprintf(TR[nTR].s, sizeof TR[0].s, "%.*s", (int)n, t); nTR++; } return 7.0 * (double)n; }
+static double cv_measure(void *c, const char *t, size_t n, int f) { (void)c; (void)t; (void)f; return 7.0 * (double)n; }
+static void cv_clip(void *c, double x, double y, double w, double h) { (void)c; (void)x; (void)y; (void)w; (void)h; }
+static void cv_unclip(void *c) { (void)c; }
+static aa_canvas TCV = { NULL, cv_fill, cv_stroke, cv_seg, cv_text, cv_measure, cv_clip, cv_unclip, 14, 11, 18 };
+static void tdraw(aa_ui *u) { nTR = 0; aa_ui_draw(u, &TCV, 1100, 720); }
+static bool tpress(aa_ui *u, const char *label) { for (int i = nTR - 1; i >= 0; i--) if (!strcmp(TR[i].s, label)) { aa_ui_pointer(u, AA_PTR_DOWN, TR[i].x + 3, TR[i].y - 4); aa_ui_pointer(u, AA_PTR_UP, TR[i].x + 3, TR[i].y - 4); return true; } return false; }
 static char cli[PATH_MAX], st[PATH_MAX], out[1 << 16];
 static int run(const char *args) {
     char c[4096]; snprintf(c, sizeof c, "AER_AI_NO_FSYNC=1 '%s' --state '%s' %s", cli, st, args);
@@ -297,6 +310,59 @@ int main(void) {
         /* an app that is not paired starts with an empty cache: what is there belonged to an earlier pairing */
         { char junk[PATH_MAX + 64]; snprintf(junk, sizeof junk, "%s/c_0000000000000001.json", cdir); FILE *jf = fopen(junk, "w"); if (jf) { fputs("{\"ok\":true}", jf); fclose(jf); }
           aa_ui *np = aa_ui_new_remote(NULL, NULL, true, true, true, on_paired, NULL); aa_ui_set_cache_dir(np, cdir); struct stat sb; CHECK(stat(junk, &sb) != 0); aa_ui_free(np); }
+    }
+    { /* F055 forward to a phone: its own port; the link sets a cookie; aer's cookies never reach the app or come back from it */
+        char fo[1400]; snprintf(fo, sizeof fo, "call session.open '{\"agent\":\"fixture\",\"cwd\":\"%s\",\"title\":\"Fwd\"}'", proj); CHECK(run(fo) == 0);
+        char fsid[48] = ""; { const char *q = strstr(out, "\"id\":\""); if (q) snprintf(fsid, sizeof fsid, "%.*s", (int)strcspn(q + 6, "\""), q + 6); } CHECK(fsid[0] != 0);
+        snprintf(fo, sizeof fo, "call ports.claim '{\"name\":\"dev\",\"session_id\":\"%s\"}'", fsid); CHECK(run(fo) == 0);
+        int dp = 0; { const char *q = strstr(out, "\"port\":"); if (q) dp = atoi(q + 7); } CHECK(dp > 0);
+        int dl = socket(AF_INET, SOCK_STREAM, 0), one = 1; setsockopt(dl, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one); /* listening before the fork: up at once */
+        { struct sockaddr_in a = { .sin_family = AF_INET, .sin_port = htons((uint16_t)dp) }; inet_pton(AF_INET, "127.0.0.1", &a.sin_addr);
+          CHECK(bind(dl, (struct sockaddr *)&a, sizeof a) == 0 && listen(dl, 8) == 0); }
+        pid_t dev = fork();
+        if (dev == 0) { /* a dev server that answers with the request head it got */
+            for (;;) { int c = accept(dl, NULL, NULL); if (c < 0) continue; char b[8192]; size_t k = 0; ssize_t r;
+                while (k < sizeof b - 1 && (r = read(c, b + k, sizeof b - 1 - k)) > 0) { k += (size_t)r; b[k] = 0; if (strstr(b, "\r\n\r\n")) break; }
+                char h[300]; int hn = snprintf(h, sizeof h, "HTTP/1.1 200 OK\r\nSet-Cookie: aad=evil; Path=/\r\nSet-Cookie: app=1\r\nContent-Length: %zu\r\nConnection: close\r\n\r\n", k);
+                if (write(c, h, (size_t)hn) < 0 || write(c, b, k) < 0) {} close(c); }
+        }
+        close(dl);
+        char cw[16]; code("read,work", cw, sizeof cw); char pw[200]; snprintf(pw, sizeof pw, "{\"code\":\"%s\",\"name\":\"fwd-phone\"}", cw);
+        CHECK(http("POST", "/api/pair", NULL, NULL, NULL, NULL, pw) == 200); char tw[100]; jfield("token", tw, sizeof tw);
+        char fb[160]; snprintf(fb, sizeof fb, "{\"cmd\":\"ports.forward\",\"args\":{\"port\":%d}}", dp);
+        char cr[16]; code("read", cr, sizeof cr); char pr2[200]; snprintf(pr2, sizeof pr2, "{\"code\":\"%s\",\"name\":\"ro-phone\"}", cr);
+        CHECK(http("POST", "/api/pair", NULL, NULL, NULL, NULL, pr2) == 200); char tro[100]; jfield("token", tro, sizeof tro);
+        CHECK(http("POST", "/api/call", NULL, tro, NULL, NULL, fb) == 403); /* a read-only device may not */
+        CHECK(http("POST", "/api/call", NULL, tw, NULL, NULL, fb) == 200 && strstr(resp, "\"ok\":true"));
+        char url[200]; jfield("url", url, sizeof url);
+        int lp = 0; char ftok[40] = ""; CHECK(sscanf(url, "http://127.0.0.1:%d/__aer/%32[0-9a-f]", &lp, ftok) == 2 && lp > 0 && lp != PORT && strlen(ftok) == 32);
+        int keep = PORT; PORT = lp; /* http() and raw() talk to the forward now */
+        CHECK(http("GET", "/", NULL, NULL, NULL, NULL, NULL) == 403); /* no link, no cookie */
+        char rq[600]; snprintf(rq, sizeof rq, "GET /__aer/%s HTTP/1.1\r\nHost: x\r\n\r\n", ftok);
+        CHECK(raw(rq) == 302); char want[80]; snprintf(want, sizeof want, "Set-Cookie: aaf%d=%s;", lp, ftok); CHECK(strstr(resp, want) != NULL);
+        snprintf(rq, sizeof rq, "GET /page HTTP/1.1\r\nHost: phone.example\r\nCookie: aaf%d=%s; aad=%s; app=1\r\nConnection: keep-alive\r\n\r\n", lp, ftok, tw);
+        CHECK(raw(rq) == 200);
+        const char *bo = body_of();
+        CHECK(strstr(bo, "GET /page") && strstr(bo, "Cookie: app=1\r\n") && !strstr(bo, "aad") && !strstr(bo, "aaf"));
+        char hh[64]; snprintf(hh, sizeof hh, "Host: 127.0.0.1:%d", dp); CHECK(strstr(bo, hh) && strstr(bo, "Connection: close") && !strstr(bo, "keep-alive"));
+        CHECK(!strstr(resp, "aad=evil") && strstr(resp, "Set-Cookie: app=1")); /* the app cannot set aer's cookie */
+        snprintf(rq, sizeof rq, "GET / HTTP/1.1\r\nHost: x\r\nCookie: aaf%d=%.31s0\r\n\r\n", lp, ftok); CHECK(raw(rq) == 403); /* a wrong token */
+        PORT = keep;
+        { /* the phone app: Open on the session's server asks for the forward and hands its link to the platform */
+          char hu[64]; snprintf(hu, sizeof hu, "http://127.0.0.1:%d", PORT);
+          aa_ui *fu = aa_ui_new_remote(hu, tw, true, true, true, NULL, NULL); CHECK(fu != NULL);
+          char lk[96]; snprintf(lk, sizeof lk, "aerai://session/%s", fsid);
+          if (fu) { CHECK(aa_ui_open_link(fu, lk)); tdraw(fu); aa_ui_refresh(fu); tdraw(fu);
+            CHECK(aa_ui_take_open_url(fu) == NULL);
+            CHECK(tpress(fu, "Open")); tdraw(fu);
+            const char *ou = aa_ui_take_open_url(fu); CHECK(ou && !strcmp(ou, url)); /* the same forward again */
+            CHECK(aa_ui_take_open_url(fu) == NULL && strstr(aa_ui_status(fu), "browser"));
+            aa_ui_free(fu); } }
+        snprintf(fb, sizeof fb, "call ports.release '{\"port\":%d}'", dp); CHECK(run(fb) == 0);
+        PORT = lp; usleep(300000);
+        snprintf(rq, sizeof rq, "GET / HTTP/1.1\r\nHost: x\r\nCookie: aaf%d=%s\r\n\r\n", lp, ftok); CHECK(raw(rq) != 200); /* released: the forward is gone */
+        PORT = keep;
+        kill(dev, SIGKILL); waitpid(dev, NULL, 0);
     }
     /* wrong codes are throttled */
     int last = 0;

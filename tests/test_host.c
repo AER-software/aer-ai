@@ -2442,8 +2442,12 @@ char q2[600];
         r = call(&CLI, "settings.set", "{\"layer\":\"user\",\"key\":\"ports.range_size\",\"value\":\"20\"}"); CHECK(ok(r)); aj_free(r);
         r = call(&CLI, "settings.set", "{\"layer\":\"user\",\"key\":\"ports.range_start\",\"value\":\"80\"}"); CHECK_STR(errcode(r), "invalid_argument"); aj_free(r); /* below 1024: refused */
         r = call(&CLI, "ports.claim", "{\"name\":\"rng\",\"count\":20}"); CHECK(ok(r)); int rp = (int)aj_num(r, "port", 0); aj_free(r);
-        CHECK(rp == 45500);
+        CHECK(rp == 45500); char qr0[64];
         r = call(&CLI, "ports.claim", "{\"name\":\"rng2\"}"); CHECK(!ok(r) && strstr(aj_str(aj_get(r, "error"), "message", ""), "45500-45519")); aj_free(r); /* the range is full */
+        { /* F055 forward: an agent may not put a server on the network; without a device listener there is nothing to forward to */
+          aa_caller ag = { "agent", "agent", "s_x", "local-user", "" }; snprintf(qr0, sizeof qr0, "{\"port\":%d}", rp);
+          r = call(&ag, "ports.forward", qr0); CHECK_STR(errcode(r), "permission_denied"); aj_free(r);
+          r = call(&CLI, "ports.forward", qr0); CHECK(!ok(r)); aj_free(r); }
         char qr[64]; for (int i = 0; i < 20; i++) { snprintf(qr, sizeof qr, "{\"port\":%d}", rp + i); r = call(&CLI, "ports.release", qr); aj_free(r); }
         r = call(&CLI, "settings.revert", "{\"layer\":\"user\",\"key\":\"ports.range_start\"}"); aj_free(r);
         r = call(&CLI, "settings.revert", "{\"layer\":\"user\",\"key\":\"ports.range_size\"}"); aj_free(r);
