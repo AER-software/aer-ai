@@ -136,7 +136,13 @@ CMD(c_ports_claim) {
     if (want > 0 && r != want) { char why[200]; claim_t *x = held(want); snprintf(why, sizeof why, "port %d is %s; given %d instead", want, x ? "held by another server started through aer" : "in use by another program", r); jw_kstr(w, "note", why); }
     return 0;
 }
-bool cmd_port_ok(int port, bool listening) { return port > 0 && held(port) && (!listening || in_use(port)); }
+bool cmd_port_ok(int port, bool listening, const char *device) {
+    if (port <= 0 || !held(port) || (listening && !in_use(port))) return false;
+    if (!device || !*device) return true;
+    const aj *d = g_ph ? obj_get(g_ph, AC_COLL_DEVICES, device) : NULL; /* removed or narrowed devices lose their forwards */
+    char sc[64]; snprintf(sc, sizeof sc, ",%s,", aj_str(d, "scopes", ""));
+    return d && strstr(sc, ",work,") != NULL;
+}
 /* F055 to a phone: a person (at the computer or on a paired device) forwards a port aer holds that they can see;
  * the link works only with its token, on a port of its own beside the device listener (remote/forward.c) */
 CMD(c_ports_forward) {
@@ -148,7 +154,8 @@ CMD(c_ports_forward) {
     if (!x) FAIL(E_NOT_FOUND, "no server started through aer holds port %d", port);
     if (!in_use(port)) FAIL(E_UNAVAILABLE, "nothing is listening on port %d yet", port);
     char url[160];
-    if (aa_fwd_open(port, url, sizeof url, err) < 0) return E_UNAVAILABLE;
+    const char *dev = c && c->kind && (!strcmp(c->kind, "mobile") || !strcmp(c->kind, "web")) ? c->client_id : ""; /* bound to the device that asked */
+    if (aa_fwd_open(port, dev, url, sizeof url, err) < 0) return E_UNAVAILABLE;
     jw_kstr(w, "url", url); jw_kint(w, "expires_in_s", 8 * 3600);
     return 0;
 }

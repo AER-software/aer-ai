@@ -29,8 +29,10 @@
 #define HEAD_MS 10000
 #define LIFE_MS (8LL * 3600 * 1000)
 
-typedef struct { int lfd, target, lport; char tok[33]; int64_t until; } fw_t;
-typedef struct { int c, u, fw; bool fresh, resp_head, c_eof, u_eof, upgrade; aa_buf in, c2u, u2c, rh; int64_t since; } fc_t;
+typedef struct { int lfd, target, lport; char tok[33], dev[48]; int64_t until; } fw_t;
+/* a connection: one request head, its declared body, then nothing more from the client unless the app
+ * answered 101 to a websocket upgrade (raw both ways after that) */
+typedef struct { int c, u, fw; bool fresh, connecting, upg, raw, resp_head, c_eof, u_eof; long long body_left; aa_buf in, c2u, u2c, rh; int64_t since; } fc_t;
 static fw_t g_fw[FW_MAX];
 static fc_t g_fc[FC_MAX];
 static int g_dev = -1;
@@ -62,16 +64,17 @@ void aa_fwd_set_listener(int dev_fd, aa_fwd_ok_fn ok) { init_once(); g_dev = dev
 void aa_fwd_close_target(int target) { init_once(); for (int i = 0; i < FW_MAX; i++) if (g_fw[i].lfd >= 0 && g_fw[i].target == target) fw_close(i); }
 void aa_fwd_shutdown(void) { init_once(); for (int i = 0; i < FW_MAX; i++) if (g_fw[i].lfd >= 0) fw_close(i); g_dev = -1; }
 
-int aa_fwd_open(int target, char *url, size_t un, aa_buf *err) {
+int aa_fwd_open(int target, const char *device, char *url, size_t un, aa_buf *err) {
     init_once();
+    if (!device) device = "";
     if (g_dev < 0) { aa_buf_printf(err, "no device listener: start the host with --listen to reach phones"); return -1; }
     struct sockaddr_storage ss; socklen_t sl = sizeof ss;
     if (getsockname(g_dev, (struct sockaddr *)&ss, &sl)) { aa_buf_printf(err, "device listener address unknown"); return -1; }
     int slot = -1;
-    for (int i = 0; i < FW_MAX; i++) if (g_fw[i].lfd >= 0 && g_fw[i].target == target && g_fw[i].until > mono()) slot = i; /* one forward per port; its link again */
+    for (int i = 0; i < FW_MAX; i++) if (g_fw[i].lfd >= 0 && g_fw[i].target == target && !strcmp(g_fw[i].dev, device) && g_fw[i].until > mono()) slot = i; /* one forward per port and device; its link again */
     if (slot < 0) {
         for (int i = 0; i < FW_MAX && slot < 0; i++) if (g_fw[i].lfd < 0) slot = i;
-        if (slot < 0) { aa_buf_printf(err, "%d ports are forwarded already; release one first", FW_MAX); return -1; }
+        if (slot < 0) { aa_buf_printf(err, "%d forwards are open already; release a port first", FW_MAX); return -1; }
         int fd = socket(ss.ss_family, SOCK_STREAM, 0);
         if (fd < 0) { aa_buf_printf(err, "socket: %s", strerror(errno)); return -1; }
         int one = 1; setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
@@ -81,6 +84,7 @@ int aa_fwd_open(int target, char *url, size_t un, aa_buf *err) {
         sl = sizeof ss; getsockname(fd, (struct sockaddr *)&ss, &sl);
         unsigned char rb[16]; if (aa_random(rb, sizeof rb)) { close(fd); aa_buf_printf(err, "no randomness"); return -1; }
         for (int k = 0; k < 16; k++) snprintf(g_fw[slot].tok + 2 * k, 3, "%02x", rb[k]);
+        snprintf(g_fw[slot].dev, sizeof g_fw[slot].dev, "%s", device);
         g_fw[slot].lfd = fd; g_fw[slot].target = target; g_fw[slot].until = mono() + LIFE_MS;
         g_fw[slot].lport = ntohs(ss.ss_family == AF_INET ? ((struct sockaddr_in *)&ss)->sin_port : ((struct sockaddr_in6 *)&ss)->sin6_port);
     } else { sl = sizeof ss; getsockname(g_fw[slot].lfd, (struct sockaddr *)&ss, &sl); }
@@ -93,11 +97,26 @@ int aa_fwd_open(int target, char *url, size_t un, aa_buf *err) {
 
 static bool ct_eq(const char *a, const char *b, size_t n) { unsigned char d = 0; for (size_t i = 0; i < n; i++) d |= (unsigned char)(a[i] ^ b[i]); return d == 0; }
 static void deny(fc_t *x, int code, const char *why) {
-    aa_buf_printf(&x->u2c, "HTTP/1.1 %d %s\r\nContent-Type: text/plain\r\nContent-Length: %zu\r\nConnection: close\r\n\r\n%s", code, code == 403 ? "Forbidden" : "Bad Request", strlen(why), why);
-    x->u_eof = true; /* close once written */
+    const char *t = code == 403 ? "Forbidden" : code == 411 ? "Length Required" : code == 502 ? "Bad Gateway" : "Bad Request";
+    x->u2c.n = 0;
+    aa_buf_printf(&x->u2c, "HTTP/1.1 %d %s\r\nContent-Type: text/plain\r\nContent-Length: %zu\r\nConnection: close\r\n\r\n%s", code, t, strlen(why), why);
+    x->u_eof = true; x->resp_head = false; x->raw = false; x->body_left = 0;
+    if (x->u >= 0) { close(x->u); x->u = -1; }
 }
-static bool aer_cookie(const char *name, size_t n) { return (n >= 3 && !strncmp(name, "aad", 3)) || (n >= 3 && !strncmp(name, "aaf", 3)); }
-/* the first request head of a connection: check the link or cookie, then rewrite it for the app */
+static bool aer_cookie(const char *name, size_t n) { return n >= 3 && (!strncmp(name, "aad", 3) || !strncmp(name, "aaf", 3)); }
+static bool sp(char ch) { return ch == ' ' || ch == '\t'; }
+/* a comma-separated header value holds tok (case ignored, spaces and tabs trimmed) */
+static bool has_token(const char *v, size_t vn, const char *tok) {
+    size_t tl = strlen(tok);
+    for (const char *p = v, *e = v + vn; p < e; ) {
+        const char *c = memchr(p, ',', (size_t)(e - p)); if (!c) c = e;
+        const char *a = p, *b = c; while (a < b && sp(*a)) a++; while (b > a && sp(b[-1])) b--;
+        if ((size_t)(b - a) == tl && !strncasecmp(a, tok, tl)) return true;
+        p = c + 1;
+    }
+    return false;
+}
+/* the request head: check the link or cookie, then rewrite it for the app */
 static void on_head(fc_t *x, size_t hlen) {
     fw_t *f = &g_fw[x->fw]; const char *p = x->in.p;
     const char *le = memchr(p, '\n', hlen); if (!le) { deny(x, 400, "bad request"); return; }
@@ -109,59 +128,99 @@ static void on_head(fc_t *x, size_t hlen) {
         x->u_eof = true; return;
     }
     char want[24]; int wn = snprintf(want, sizeof want, "aaf%d=", f->lport);
-    bool authed = false, upgrade = false;
-    aa_buf h = {0}; aa_buf_put(&h, p, (size_t)(le - p + 1)); /* request line as sent */
+    bool authed = false, conn_up = false, ws = false, chunked = false, bad = false; long long clen = -1;
+    aa_buf h = {0}, up = {0}; aa_buf_put(&h, p, (size_t)(le - p + 1)); /* request line as sent */
     for (const char *q = le + 1; q < p + hlen; ) {
         const char *e = memchr(q, '\n', (size_t)(p + hlen - q)); if (!e) break;
         size_t ln = (size_t)(e - q); if (ln && q[ln - 1] == '\r') ln--;
         if (!ln) break;
         const char *colon = memchr(q, ':', ln); size_t kn = colon ? (size_t)(colon - q) : ln;
-        const char *v = colon ? colon + 1 : q + ln; while (v < q + ln && *v == ' ') v++;
-        size_t vn = (size_t)(q + ln - v);
+        const char *v = colon ? colon + 1 : q + ln; while (v < q + ln && sp(*v)) v++;
+        size_t vn = (size_t)(q + ln - v); while (vn && sp(v[vn - 1])) vn--;
+        if (!colon || (kn && sp(q[kn - 1]))) { bad = true; break; } /* no folded or spaced names: one reading for us and the app */
         if (kn == 6 && !strncasecmp(q, "Cookie", 6)) { /* keep the app's own cookies, drop aer's */
             aa_buf ck = {0};
             for (const char *c = v; c < v + vn; ) {
-                while (c < v + vn && (*c == ' ' || *c == ';')) c++;
+                while (c < v + vn && (sp(*c) || *c == ';')) c++;
+                if (c >= v + vn) break;
                 const char *ce = memchr(c, ';', (size_t)(v + vn - c)); if (!ce) ce = v + vn;
-                if ((size_t)(ce - c) == (size_t)wn + 32 && !memcmp(c, want, (size_t)wn) && ct_eq(c + wn, f->tok, 32)) authed = true;
-                const char *eq = memchr(c, '=', (size_t)(ce - c)); size_t nn = eq ? (size_t)(eq - c) : (size_t)(ce - c);
-                if (ce > c && !aer_cookie(c, nn)) { if (ck.n) aa_buf_puts(&ck, "; "); aa_buf_put(&ck, c, (size_t)(ce - c)); }
+                const char *cb = ce; while (cb > c && sp(cb[-1])) cb--;
+                if ((size_t)(cb - c) == (size_t)wn + 32 && !memcmp(c, want, (size_t)wn) && ct_eq(c + wn, f->tok, 32)) authed = true;
+                const char *eq = memchr(c, '=', (size_t)(cb - c)); const char *ne = eq ? eq : cb; while (ne > c && sp(ne[-1])) ne--;
+                if (cb > c && !aer_cookie(c, (size_t)(ne - c))) { if (ck.n) aa_buf_puts(&ck, "; "); aa_buf_put(&ck, c, (size_t)(cb - c)); }
                 c = ce;
             }
             if (ck.n) { aa_buf_puts(&h, "Cookie: "); aa_buf_put(&h, ck.p, ck.n); aa_buf_puts(&h, "\r\n"); }
             aa_buf_free(&ck);
         } else if (kn == 4 && !strncasecmp(q, "Host", 4)) aa_buf_printf(&h, "Host: 127.0.0.1:%d\r\n", f->target);
-        else if ((kn == 10 && !strncasecmp(q, "Connection", 10)) || (kn == 10 && !strncasecmp(q, "Keep-Alive", 10))) { if (vn >= 7 && strcasestr(v, "upgrade")) upgrade = true; }
-        else { if (kn == 7 && !strncasecmp(q, "Upgrade", 7)) upgrade = true; aa_buf_put(&h, q, ln); aa_buf_puts(&h, "\r\n"); }
+        else if (kn == 10 && !strncasecmp(q, "Connection", 10)) { if (has_token(v, vn, "upgrade")) conn_up = true; }
+        else if (kn == 10 && !strncasecmp(q, "Keep-Alive", 10)) {}
+        else if (kn == 7 && !strncasecmp(q, "Upgrade", 7)) { if (has_token(v, vn, "websocket")) ws = true; aa_buf_put(&up, q, ln); aa_buf_puts(&up, "\r\n"); }
+        else if (kn == 17 && !strncasecmp(q, "Transfer-Encoding", 17)) chunked = true;
+        else {
+            if (kn == 14 && !strncasecmp(q, "Content-Length", 14)) {
+                long long n = 0; bool dig = vn > 0 && vn < 12;
+                for (size_t i = 0; dig && i < vn; i++) { if (v[i] < '0' || v[i] > '9') dig = false; else n = n * 10 + (v[i] - '0'); }
+                if (!dig || (clen >= 0 && clen != n)) bad = true; else clen = n;
+            }
+            aa_buf_put(&h, q, ln); aa_buf_puts(&h, "\r\n");
+        }
         q = e + 1;
     }
-    if (!authed) { aa_buf_free(&h); deny(x, 403, "Open this forward from the aer ai app; the link is only for the device it was made for."); return; }
-    if (!g_ok || !g_ok(f->target, true)) { aa_buf_free(&h); deny(x, 403, "That port is no longer held by aer or nothing listens on it."); return; }
-    aa_buf_puts(&h, upgrade ? "Connection: Upgrade\r\n\r\n" : "Connection: close\r\n\r\n");
+    if (bad) { aa_buf_free(&h); aa_buf_free(&up); deny(x, 400, "bad request"); return; }
+    if (!authed) { aa_buf_free(&h); aa_buf_free(&up); deny(x, 403, "Open this forward from the aer ai app; the link is only for the device it was made for."); return; }
+    if (chunked) { aa_buf_free(&h); aa_buf_free(&up); deny(x, 411, "A request body needs a Content-Length here."); return; } /* one request per connection: its end must be known */
+    if (!g_ok || !g_ok(f->target, true, f->dev)) { aa_buf_free(&h); aa_buf_free(&up); deny(x, 403, "That port is no longer held by aer, nothing listens on it, or this device was removed."); return; }
+    x->upg = conn_up && ws;
+    if (x->upg) { aa_buf_put(&h, up.p, up.n); aa_buf_puts(&h, "Connection: Upgrade\r\n\r\n"); } else aa_buf_puts(&h, "Connection: close\r\n\r\n");
+    aa_buf_free(&up);
     int u = socket(AF_INET, SOCK_STREAM, 0);
     struct sockaddr_in a4; memset(&a4, 0, sizeof a4); a4.sin_family = AF_INET; a4.sin_port = htons((uint16_t)f->target); a4.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    if (u < 0 || connect(u, (struct sockaddr *)&a4, sizeof a4)) { if (u >= 0) close(u); aa_buf_free(&h); deny(x, 403, "The app on that port is not answering."); return; }
-    nb(u); x->u = u; x->upgrade = upgrade; x->fresh = false; x->resp_head = true;
+    if (u >= 0) nb(u); /* never wait in the host loop: the connection completes on POLLOUT */
+    int cr = u >= 0 ? connect(u, (struct sockaddr *)&a4, sizeof a4) : -1;
+    if (u < 0 || (cr && errno != EINPROGRESS)) { if (u >= 0) close(u); aa_buf_free(&h); deny(x, 502, "The app on that port is not answering."); return; }
+    x->u = u; x->connecting = cr != 0; x->since = mono(); x->fresh = false; x->resp_head = true;
     aa_buf_put(&x->c2u, h.p, h.n); aa_buf_free(&h);
-    if (x->in.n > hlen) aa_buf_put(&x->c2u, x->in.p + hlen, x->in.n - hlen); /* the body as it came */
+    x->body_left = clen > 0 ? clen : 0;
+    size_t extra = x->in.n - hlen, take = (long long)extra < x->body_left ? extra : (size_t)x->body_left;
+    if (take) { aa_buf_put(&x->c2u, x->in.p + hlen, take); x->body_left -= (long long)take; } /* bytes past the body are not relayed */
     x->in.n = 0;
 }
-/* the app's response head: Set-Cookie for aer's names is dropped; the rest passes as it is */
+/* the app's response heads: aer's cookie names and its connection headers are removed; the final one says Connection: close
+ * unless it switches a websocket the browser asked for. Interim 1xx heads are filtered the same way. */
 static void on_resp(fc_t *x, const char *b, size_t n) {
     if (!x->resp_head) { aa_buf_put(&x->u2c, b, n); return; }
     aa_buf_put(&x->rh, b, n);
-    const char *he = NULL; for (size_t i = 0; i + 3 < x->rh.n; i++) if (!memcmp(x->rh.p + i, "\r\n\r\n", 4)) { he = x->rh.p + i + 4; break; }
-    if (!he) { if (x->rh.n > HEAD_MAX) { aa_buf_put(&x->u2c, x->rh.p, x->rh.n); x->rh.n = 0; x->resp_head = false; } return; } /* shortcut: a head over 16 KiB passes unfiltered; aer's cookies are HttpOnly and per port */
-    for (const char *q = x->rh.p; q < he; ) {
-        const char *e = memchr(q, '\n', (size_t)(he - q)); if (!e) e = he - 1;
-        size_t ln = (size_t)(e - q + 1);
-        bool drop = false;
-        if (ln > 11 && !strncasecmp(q, "Set-Cookie:", 11)) { const char *v = q + 11; while (*v == ' ') v++; const char *eq = memchr(v, '=', (size_t)(e - v)); if (eq && aer_cookie(v, (size_t)(eq - v))) drop = true; }
-        if (!drop) aa_buf_put(&x->u2c, q, ln);
-        q = e + 1;
+    while (x->resp_head) {
+        const char *he = NULL; for (size_t i = 0; i + 3 < x->rh.n; i++) if (!memcmp(x->rh.p + i, "\r\n\r\n", 4)) { he = x->rh.p + i + 4; break; }
+        if (!he) { if (x->rh.n > HEAD_MAX) { x->rh.n = 0; deny(x, 502, "The app's response head is too large."); } return; } /* fail closed */
+        int code = 0; if (sscanf(x->rh.p, "HTTP/1.%*d %d", &code) != 1) { x->rh.n = 0; deny(x, 502, "The app did not answer in HTTP/1."); return; }
+        bool sw = code == 101;
+        if (sw && !x->upg) { x->rh.n = 0; deny(x, 502, "The app switched protocols without being asked."); return; }
+        bool interim = code >= 100 && code < 200 && !sw;
+        const char *le = memchr(x->rh.p, '\n', (size_t)(he - x->rh.p));
+        aa_buf_put(&x->u2c, x->rh.p, (size_t)(le - x->rh.p + 1));
+        for (const char *q = le + 1; q < he; ) {
+            const char *e = memchr(q, '\n', (size_t)(he - q)); if (!e) break;
+            size_t ln = (size_t)(e - q); if (ln && q[ln - 1] == '\r') ln--;
+            if (!ln) break;
+            const char *colon = memchr(q, ':', ln); size_t kn = colon ? (size_t)(colon - q) : ln;
+            bool drop = !colon;
+            if (colon && kn == 10 && !strncasecmp(q, "Set-Cookie", 10)) {
+                const char *v = colon + 1; while (v < q + ln && sp(*v)) v++;
+                size_t rl = v < q + ln ? (size_t)(q + ln - v) : 0;
+                const char *eq = rl ? memchr(v, '=', rl) : NULL; const char *ne = eq ? eq : q + ln; while (ne > v && sp(ne[-1])) ne--;
+                if (aer_cookie(v, (size_t)(ne - v))) drop = true;
+            }
+            if (colon && !sw && ((kn == 10 && !strncasecmp(q, "Connection", 10)) || (kn == 10 && !strncasecmp(q, "Keep-Alive", 10)))) drop = true;
+            if (!drop) { aa_buf_put(&x->u2c, q, ln); aa_buf_puts(&x->u2c, "\r\n"); }
+            q = e + 1;
+        }
+        aa_buf_puts(&x->u2c, interim || sw ? "\r\n" : "Connection: close\r\n\r\n");
+        size_t used = (size_t)(he - x->rh.p);
+        memmove(x->rh.p, x->rh.p + used, x->rh.n - used); x->rh.n -= used;
+        if (!interim) { x->resp_head = false; if (sw) x->raw = true; aa_buf_put(&x->u2c, x->rh.p, x->rh.n); x->rh.n = 0; }
     }
-    aa_buf_put(&x->u2c, he, (size_t)(x->rh.p + x->rh.n - he));
-    x->rh.n = 0; x->resp_head = false;
 }
 
 int aa_fwd_pollfds(struct pollfd *pf, int max, int *timeout_ms) {
@@ -169,19 +228,19 @@ int aa_fwd_pollfds(struct pollfd *pf, int max, int *timeout_ms) {
     int n = 0; int64_t now = mono();
     for (int i = 0; i < FW_MAX; i++) {
         if (g_fw[i].lfd < 0) continue;
-        if (g_fw[i].until <= now || (g_ok && !g_ok(g_fw[i].target, false))) { fw_close(i); continue; } /* expired, or the claim was released */
+        if (g_fw[i].until <= now || (g_ok && !g_ok(g_fw[i].target, false, g_fw[i].dev))) { fw_close(i); continue; } /* expired, the claim released, or the device removed */
         if (n < max) pf[n++] = (struct pollfd){ g_fw[i].lfd, POLLIN, 0 };
     }
     for (int i = 0; i < FC_MAX; i++) {
         fc_t *x = &g_fc[i]; if (x->c < 0) continue;
-        if (x->fresh && now - x->since > HEAD_MS) { fc_close(x); continue; }
-        if ((x->c_eof || x->u < 0) && x->u_eof && !x->u2c.n) { fc_close(x); continue; }
+        if ((x->fresh || x->connecting) && now - x->since > HEAD_MS) { fc_close(x); continue; }
+        if (x->u_eof && !x->u2c.n) { fc_close(x); continue; }
         short ce = (short)((!x->c_eof && x->c2u.n < BUF_MAX && x->in.n < HEAD_MAX + 1) ? POLLIN : 0); if (x->u2c.n) ce |= POLLOUT;
         if (n < max) pf[n++] = (struct pollfd){ x->c, ce, 0 };
-        if (x->u >= 0 && n < max) { short ue = (short)((!x->u_eof && x->u2c.n < BUF_MAX) ? POLLIN : 0); if (x->c2u.n) ue |= POLLOUT; pf[n++] = (struct pollfd){ x->u, ue, 0 }; }
-        if (x->fresh && (*timeout_ms < 0 || *timeout_ms > 1000)) *timeout_ms = 1000;
+        if (x->u >= 0 && n < max) { short ue = (short)((!x->u_eof && !x->connecting && x->u2c.n < BUF_MAX) ? POLLIN : 0); if (x->c2u.n || x->connecting) ue |= POLLOUT; pf[n++] = (struct pollfd){ x->u, ue, 0 }; }
+        if ((x->fresh || x->connecting) && (*timeout_ms < 0 || *timeout_ms > 1000)) *timeout_ms = 1000;
     }
-    for (int i = 0; i < FW_MAX; i++) if (g_fw[i].lfd >= 0 && (*timeout_ms < 0 || *timeout_ms > 60000)) *timeout_ms = 60000; /* expiry */
+    for (int i = 0; i < FW_MAX; i++) if (g_fw[i].lfd >= 0 && (*timeout_ms < 0 || *timeout_ms > 5000)) *timeout_ms = 5000; /* expiry and revocation checks */
     return n;
 }
 static short rev_of(const struct pollfd *pf, int n, int fd) { for (int i = 0; i < n; i++) if (pf[i].fd == fd) return pf[i].revents; return 0; }
@@ -199,24 +258,32 @@ void aa_fwd_process(struct pollfd *pf, int n) {
     for (int i = 0; i < FC_MAX; i++) {
         fc_t *x = &g_fc[i]; if (x->c < 0) continue;
         short cr = rev_of(pf, n, x->c), ur = x->u >= 0 ? rev_of(pf, n, x->u) : 0;
+        if (x->u >= 0 && x->connecting && (ur & (POLLOUT | POLLERR | POLLHUP))) {
+            int e = 0; socklen_t el = sizeof e; getsockopt(x->u, SOL_SOCKET, SO_ERROR, &e, &el);
+            if (e) { deny(x, 502, "The app on that port is not answering."); }
+            else { x->connecting = false; ur = 0; }
+        }
         if (cr & (POLLIN | POLLHUP | POLLERR)) {
             ssize_t k = read(x->c, b, sizeof b);
-            if (k <= 0) { x->c_eof = true; if (x->u >= 0) shutdown(x->u, SHUT_WR); else x->u_eof = true; }
+            if (k <= 0) { x->c_eof = true; if (x->u >= 0 && !x->connecting) shutdown(x->u, SHUT_WR); else if (x->u < 0) x->u_eof = true; }
             else if (x->fresh) {
                 aa_buf_put(&x->in, b, (size_t)k);
                 size_t hl = 0; for (size_t j = 0; j + 3 < x->in.n; j++) if (!memcmp(x->in.p + j, "\r\n\r\n", 4)) { hl = j + 4; break; }
                 if (hl) { x->fresh = false; on_head(x, hl); }
                 else if (x->in.n > HEAD_MAX) { x->fresh = false; deny(x, 400, "request head too large"); }
-            } else if (x->u >= 0) aa_buf_put(&x->c2u, b, (size_t)k);
+            } else if (x->u >= 0 && x->raw) aa_buf_put(&x->c2u, b, (size_t)k);
+            else if (x->u >= 0 && x->body_left > 0) { size_t t = (long long)k < x->body_left ? (size_t)k : (size_t)x->body_left; aa_buf_put(&x->c2u, b, t); x->body_left -= (long long)t; }
+            /* anything else (a second request on this connection) is dropped: each request is checked on a connection of its own */
         }
-        if (x->u >= 0 && (ur & POLLOUT) && x->c2u.n) {
+        if (x->u >= 0 && !x->connecting && (ur & POLLOUT) && x->c2u.n) {
             ssize_t k = write(x->u, x->c2u.p, x->c2u.n);
             if (k > 0) { memmove(x->c2u.p, x->c2u.p + k, x->c2u.n - (size_t)k); x->c2u.n -= (size_t)k; }
             else if (k < 0 && errno != EAGAIN && errno != EWOULDBLOCK) x->u_eof = x->c_eof = true;
         }
-        if (x->u >= 0 && (ur & (POLLIN | POLLHUP | POLLERR))) {
+        if (x->u >= 0 && !x->connecting && (ur & (POLLIN | POLLHUP | POLLERR))) {
             ssize_t k = read(x->u, b, sizeof b);
-            if (k <= 0) x->u_eof = true; else on_resp(x, b, (size_t)k);
+            if (k <= 0) { x->u_eof = true; if (x->resp_head && x->rh.n) deny(x, 502, "The app closed before its response head ended."); }
+            else on_resp(x, b, (size_t)k);
         }
         if ((cr & POLLOUT) && x->u2c.n) {
             ssize_t k = write(x->c, x->u2c.p, x->u2c.n);
