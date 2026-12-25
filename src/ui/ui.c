@@ -208,8 +208,8 @@ static void offline_status(aa_ui *u) {
     char ob[600]; outbox_path(u, ob, sizeof ob); char *all = read_whole(ob, 1 << 20); int n = 0;
     for (const char *p = all; p && *p; p++) n += *p == '\n';
     free(all);
-    if (n) snprintf(u->status, sizeof u->status, "Offline: showing what this device last saw; %d message(s) wait on this device and go when the host is back.", n);
-    else snprintf(u->status, sizeof u->status, "Offline: showing what this device last saw. Messages you send wait until the host is back.");
+    if (n) snprintf(u->status, sizeof u->status, n == 1 ? "Offline: last copy shown; 1 message waits to send." : "Offline: last copy shown; %d messages wait to send.", n);
+    else snprintf(u->status, sizeof u->status, "Offline: last copy shown; what you send waits.");
 }
 static int ui_random(unsigned char *p, size_t n) { /* the OS generator; the UI core links without the host's crypto library (phones) */
 #if defined(__APPLE__)
@@ -671,7 +671,13 @@ static double titlebar(aa_ui *u, aa_canvas *cv, double w) {
         }
         right = w - 120;
     }
-    if (u->status[0]) tx_fit(cv, x + 40, 6 + (24 - cv->line) / 2 + cv->ascent, right - x - 52, u->status, AA_FONT_UI, u->th.muted);
+    bool fits = u->status[0] && ms(cv, u->status, AA_FONT_UI) <= right - x - 52;
+    if (u->status[0] && (u->offline || (u->compact && !fits))) { /* F101: on a phone the bar has no room; being offline is never a cut-off word */
+        double bh = cv->line + 12;
+        cv->fill(cv->ctx, 0, h, w, bh, 0, u->offline ? u->th.raised : u->th.surface);
+        tx_fit(cv, 12, h + 6 + cv->ascent, w - 24, u->status, AA_FONT_UI, u->offline ? u->th.text : u->th.muted);
+        h += bh;
+    } else if (u->status[0]) tx_fit(cv, x + 40, 6 + (24 - cv->line) / 2 + cv->ascent, right - x - 52, u->status, AA_FONT_UI, u->th.muted);
     return h;
 }
 

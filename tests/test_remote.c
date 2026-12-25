@@ -281,8 +281,8 @@ int main(void) {
         aa_ui_refresh(ph); aa_ui_describe(ph, d, sizeof d);
         CHECK(aa_ui_offline(ph) && strstr(aa_ui_status(ph), "Offline") != NULL && strstr(d, "offline check") != NULL);
         aa_ui_text(ph, "sent while offline"); aa_ui_key(ph, AA_KEY_ENTER, 0);
-        aa_ui_refresh(ph); CHECK(strstr(aa_ui_status(ph), "1 message(s) wait on this device") != NULL);
-        aa_ui_key(ph, AA_KEY_ENTER, 0); aa_ui_refresh(ph); CHECK(strstr(aa_ui_status(ph), "1 message(s) wait on this device") != NULL); /* the composer was emptied: Enter again queues nothing */
+        aa_ui_refresh(ph); CHECK(strstr(aa_ui_status(ph), "1 message waits to send") != NULL);
+        aa_ui_key(ph, AA_KEY_ENTER, 0); aa_ui_refresh(ph); CHECK(strstr(aa_ui_status(ph), "1 message waits to send") != NULL); /* the composer was emptied: Enter again queues nothing */
         { char cp[PATH_MAX + 64] = ""; DIR *dd = opendir(cdir); struct dirent *de; while (dd && (de = readdir(dd)) != NULL) if (!strncmp(de->d_name, "outbox_", 7)) snprintf(cp, sizeof cp, "%s/%s", cdir, de->d_name); if (dd) closedir(dd);
           struct stat sb; CHECK(cp[0] && stat(cp, &sb) == 0 && (sb.st_mode & 077) == 0); } /* private to the app, one queue per paired host */
         hp = fork(); /* the host comes back */
