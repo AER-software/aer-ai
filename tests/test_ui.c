@@ -36,6 +36,7 @@ static aa_canvas CV = { NULL, f_fill, f_stroke, f_seg, f_text, f_measure, f_clip
 static void draw(aa_ui *u, double w, double h) { nR = 0; aa_ui_draw(u, &CV, w, h); }
 static double list_y(const char *title) { for (int i = 0; i < nR; i++) if (R[i].x < 260 && R[i].x > 30 && !strcmp(R[i].s, title)) return R[i].y - 4; return -1; } /* a row's place in the list as last drawn */
 static const rec *find(const char *prefix) { for (int i = nR - 1; i >= 0; i--) if (!strncmp(R[i].s, prefix, strlen(prefix))) return &R[i]; return NULL; }
+static bool drawn(const char *part) { for (int i = 0; i < nR; i++) if (strstr(R[i].s, part)) return true; return false; } /* anywhere in a drawn text */
 static const rec *exact(const char *label) { for (int i = 0; i < nR; i++) if (!strcmp(R[i].s, label)) return &R[i]; return NULL; }
 static bool click_exact(aa_ui *u, const char *label) {
     const rec *r = exact(label); if (!r) { fprintf(stderr, "  no '%s' on screen\n", label); return false; }
@@ -873,6 +874,21 @@ int main(void) {
             CHECK(aa_ui_shortcut(u, "s", AA_MOD_CMD)); draw(u, 1100, 720);
             CHECK(strstr(aa_ui_status(u), "Saved") != NULL);
             { char buf[100] = ""; f = fopen(fp, "r"); if (f) { size_t n = fread(buf, 1, sizeof buf - 1, f); buf[n] = 0; fclose(f); } CHECK_STR(buf, "line!\xc3\xa9 one\nline two\n"); }
+            { /* selection: Cmd+A, Shift+arrows, typing over it, cut; a long line scrolls sideways to keep the caret in view */
+              const char *sp = NULL; size_t sn = 0;
+              CHECK(aa_ui_shortcut(u, "a", AA_MOD_CMD) && aa_ui_selection(u, &sp, &sn) && sn == 21 && !memcmp(sp, "line!\xc3\xa9 one\nline two\n", 21));
+              aa_ui_key(u, AA_KEY_HOME, 0); CHECK(!aa_ui_selection(u, &sp, &sn)); /* a plain move drops it */
+              CHECK(aa_ui_shortcut(u, "a", AA_MOD_CMD)); aa_ui_text(u, "abc"); /* typing replaces the selection */
+              aa_ui_key(u, AA_KEY_LEFT, AA_MOD_SHIFT); aa_ui_key(u, AA_KEY_LEFT, AA_MOD_SHIFT);
+              CHECK(aa_ui_selection(u, &sp, &sn) && sn == 2 && !memcmp(sp, "bc", 2));
+              CHECK(aa_ui_shortcut(u, "x", AA_MOD_CMD) && !aa_ui_selection(u, &sp, &sn)); /* cut: the platform copied it first */
+              CHECK(aa_ui_shortcut(u, "a", AA_MOD_CMD) && aa_ui_selection(u, &sp, &sn) && sn == 1 && sp[0] == 'a');
+              aa_ui_key(u, AA_KEY_RIGHT, AA_MOD_SHIFT); CHECK(aa_ui_selection(u, &sp, &sn) && sn == 1); /* at the end: it stays as it was */
+              aa_ui_key(u, AA_KEY_END, 0); aa_ui_key(u, AA_KEY_BACKSPACE, 0); /* the selection gone, backspace removes one character */
+              char lw[320]; memset(lw, 'w', 300); memcpy(lw + 300, "TAILEND", 8); aa_ui_text(u, lw); draw(u, 1100, 720);
+              CHECK(drawn("wwwTAILEND")); /* scrolled: the caret's end of the long line is shown */
+              aa_ui_key(u, AA_KEY_HOME, 0); draw(u, 1100, 720); CHECK(!drawn("TAILEND") && drawn("wwwwwwww")); /* back at its start */
+              aa_ui_key(u, AA_KEY_END, AA_MOD_SHIFT); draw(u, 1100, 720); CHECK(drawn("wwwTAILEND") && aa_ui_selection(u, &sp, &sn) && sn == 307); }
             f = fopen(fp, "w"); if (f) { fputs("changed outside\n", f); fclose(f); } /* someone else writes it */
             aa_ui_text(u, "mine"); CHECK(click_exact(u, "Save")); draw(u, 1100, 720);
             CHECK(strstr(aa_ui_status(u), "changed since you opened it") != NULL);

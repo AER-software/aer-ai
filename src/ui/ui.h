@@ -54,6 +54,7 @@ void aa_ui_set_cache_dir(aa_ui *u, const char *dir);
 bool aa_ui_offline(const aa_ui *u);
 /* F055: a web link the person asked to open (a port forwarded to this device); returned once, then NULL. The platform opens it in the browser. */
 const char *aa_ui_take_open_url(aa_ui *u);
+bool aa_ui_selection(aa_ui *u, const char **p, size_t *n); /* the open file's selected text (not NUL-ended), for the clipboard on Cmd/Ctrl+C or X before aa_ui_shortcut */
 void aa_ui_free(aa_ui *u);
 /* true when connected to the host (starts it on demand on desktop) */
 bool aa_ui_connected(const aa_ui *u);

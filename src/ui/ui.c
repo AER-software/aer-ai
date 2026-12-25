@@ -90,7 +90,7 @@ struct aa_ui {
     char here[200]; /* F103: who is in the selected shared session now */
     char cache_dir[512]; bool offline, flushing; /* F101: companion offline cache and queued messages */
     /* F072: a file opened from a Files pane; saved only if still at the version read (the host refuses otherwise) */
-    bool ed_open, ed_dirty, ed_ro; char ed_sid[48], ed_path[512], ed_ver[80], ed_text[65536]; size_t ed_len, ed_caret; unsigned ed_frame; char fdir_sid[48], fdir[512]; /* F072: the folder a Files pane shows, inside the session folder */
+    bool ed_open, ed_dirty, ed_ro; char ed_sid[48], ed_path[512], ed_ver[80], ed_text[65536]; size_t ed_len, ed_caret, ed_anc, ed_hcol; unsigned ed_frame; /* ed_anc: the selection's other end (ED_NOSEL none); ed_hcol: first column shown */ char fdir_sid[48], fdir[512]; /* F072: the folder a Files pane shows, inside the session folder */
     /* F070: the focused note's blocks, and the one being edited (saved only over the revision read) */
     char nt_id[48]; int nnb, ne_blk; unsigned ne_frame; bool nb_more, ne_dirty; struct { char id[24], type[20], text[1024]; int rev; bool checked, cut; } nb[64]; char ne_buf[1024], ne_id[24]; size_t ne_len; int ne_rev; /* the edit is bound to the block id and revision it started from */ /* the frame the editor was last drawn in */
     char proj_id[32][48]; signed char proj_cfg[32]; /* F052: 0 no scripts, 1 imported not trusted, 2 trusted, 3 found not imported */
@@ -264,6 +264,19 @@ void aa_ui_set_cache_dir(aa_ui *u, const char *dir) {
     if (!u->token[0]) cache_wipe(u); /* not paired: whatever is there belonged to an earlier pairing */
 }
 bool aa_ui_offline(const aa_ui *u) { return u && u->offline; }
+#define ED_NOSEL ((size_t)-1)
+static bool ed_sel(const aa_ui *u, size_t *a, size_t *b) {
+    if (u->ed_anc == ED_NOSEL || u->ed_anc == u->ed_caret || u->ed_anc > u->ed_len) return false;
+    *a = u->ed_anc < u->ed_caret ? u->ed_anc : u->ed_caret; *b = u->ed_anc < u->ed_caret ? u->ed_caret : u->ed_anc; return true;
+}
+static void ed_del_sel(aa_ui *u) {
+    size_t a, b; if (!ed_sel(u, &a, &b)) { u->ed_anc = ED_NOSEL; return; }
+    memmove(u->ed_text + a, u->ed_text + b, u->ed_len - b + 1); u->ed_len -= b - a; u->ed_caret = a; u->ed_anc = ED_NOSEL; u->ed_dirty = true;
+}
+bool aa_ui_selection(aa_ui *u, const char **p, size_t *n) { /* F072: the open file's selected text, for the platform clipboard */
+    size_t a, b; if (!u || !u->ed_open || !ed_sel(u, &a, &b)) return false;
+    *p = u->ed_text + a; *n = b - a; return true;
+}
 const char *aa_ui_take_open_url(aa_ui *u) { if (!u || !u->open_ready) return NULL; u->open_ready = false; return u->open_url; }
 static void jesc(aa_buf *b, const char *s) { aa_json_escape(b, s ? s : "", strlen(s ? s : "")); }
 static void cpy(char *d, size_t n, const char *s) { snprintf(d, n, "%s", s ? s : ""); }
@@ -1838,6 +1851,8 @@ static void do_pair(aa_ui *u) {
 }
 
 static void canvas_view(aa_ui *u, aa_canvas *cv, double x, double y, double w, double h);
+static size_t cp_cols(const char *s, size_t n) { size_t c = 0; for (size_t i = 0; i < n; i++) if (((unsigned char)s[i] & 0xC0) != 0x80) c++; return c; }
+static size_t cp_skip(const char *s, size_t n, size_t cols) { size_t i = 0; while (i < n && cols) { i++; while (i < n && ((unsigned char)s[i] & 0xC0) == 0x80) i++; cols--; } return i; }
 static bool ed_active(const aa_ui *u) { /* the focused pane is a Files pane with a file open: it has the keys */
     if (!u->ed_open || u->view != V_WORK || u->pal || u->ed_frame != (unsigned)u->frame) return false; /* only an editor on screen now, nothing over it */
     for (int i = 0; i < u->npn; i++) if (u->pn[i].id == u->lfocus) return !strcmp(u->pn[i].kind, "files") && !strcmp(u->pn[i].ref, u->ed_sid);
@@ -1859,22 +1874,37 @@ static void ed_draw(aa_ui *u, aa_canvas *cv, double px, double py, double pw, do
     int first = 0; if (nl + 1 > fit) { first = (int)cl - fit / 2; if (first < 0) first = 0; if (first > nl + 1 - fit) first = nl + 1 - fit; }
     if (first) { char ab[64]; snprintf(ab, sizeof ab, "… %d lines above", first); tx(cv, px + 16, y + cv->ascent, ab, AA_FONT_UI, u->th.muted); y += cv->line; fit--; }
     size_t off = 0; for (int k = 0; k < first; k++) { const char *e = memchr(t + off, '\n', u->ed_len - off); off = e ? (size_t)(e - t) + 1 : u->ed_len; }
+    /* horizontal scroll by columns: the caret's column stays in view, every row shifts with it */
+    /* shortcut: one column per code point (monospace); wide CJK and emoji drift right, upgrade with real glyph widths */
+    double chw = cv->measure(cv->ctx, "M", 1, AA_FONT_MONO); if (chw < 1) chw = 7;
+    size_t vis = (size_t)((pw - 40) / chw); if (vis < 4) vis = 4;
+    { size_t ls = u->ed_caret; while (ls && t[ls - 1] != '\n') ls--; size_t cc = cp_cols(t + ls, u->ed_caret - ls);
+      if (cc < u->ed_hcol) u->ed_hcol = cc > 4 ? cc - 4 : 0; else if (cc >= u->ed_hcol + vis) u->ed_hcol = cc - vis + 4; }
+    size_t sa = 0, sb = 0; bool hs = ed_sel(u, &sa, &sb);
     for (int row = 0; row < fit && off <= u->ed_len; row++) {
         const char *e = memchr(t + off, '\n', u->ed_len - off); size_t L = e ? (size_t)(e - t) - off : u->ed_len - off;
-        char raw[2048], ln[2048]; snprintf(raw, sizeof raw, "%.*s", (int)(L < sizeof raw ? L : sizeof raw - 1), t + off);
+        size_t sk = cp_skip(t + off, L, u->ed_hcol); /* bytes of this row left of the view */
+        if (hs && sb >= off && sa <= off + L) { /* the selected part of this row, a little past its end when the newline is selected */
+            size_t a0 = sa > off ? sa - off : 0, b0 = sb < off + L ? sb - off : L;
+            double xa = (double)cp_cols(t + off, a0) - (double)u->ed_hcol, xb = (double)cp_cols(t + off, b0) - (double)u->ed_hcol + (sb > off + L ? 0.6 : 0);
+            xa = fmax(xa, 0); xb = fmin(xb, (double)vis);
+            if (xb > xa) cv->fill(cv->ctx, px + 16 + xa * chw, y, (xb - xa) * chw, cv->line, 0, u->th.selection);
+        }
+        char raw[2048], ln[2048]; size_t rl = L - sk; snprintf(raw, sizeof raw, "%.*s", (int)(rl < sizeof raw ? rl : sizeof raw - 1), t + off + sk);
         cpy_clean(ln, sizeof ln, raw, false); /* control and bidi characters are not drawn as themselves */
         tx_fit(cv, px + 16, y + cv->ascent, pw - 32, ln, AA_FONT_MONO, u->th.text);
+        if (u->ed_hcol && L) tx(cv, px + 4, y + cv->ascent, "‹", AA_FONT_UI, u->th.muted); /* more to the left */
         if (!u->ed_ro && u->ed_caret >= off && u->ed_caret <= off + L) {
-            char pre[2048], pc[2048]; size_t pl = u->ed_caret - off; snprintf(pre, sizeof pre, "%.*s", (int)(pl < sizeof pre ? pl : sizeof pre - 1), t + off); cpy_clean(pc, sizeof pc, pre, false);
-            double cw = cv->measure(cv->ctx, pc, strlen(pc), AA_FONT_MONO);
-            cv->fill(cv->ctx, px + 16 + fmin(cw, pw - 34), y, 2, cv->line, 0, u->th.accent); /* shortcut: no horizontal scroll; a caret past the edge sits at it */
+            double cx = (double)cp_cols(t + off, u->ed_caret - off) - (double)u->ed_hcol;
+            cv->fill(cv->ctx, px + 16 + cx * chw, y, 2, cv->line, 0, u->th.accent);
         }
         y += cv->line;
         if (!e) break;
         off = (size_t)(e - t) + 1;
     }
 }
-static void ed_insert(aa_ui *u, const char *s, size_t n) { /* at the caret; refused whole if it would not fit */
+static void ed_insert(aa_ui *u, const char *s, size_t n) { /* at the caret, over the selection; refused whole if it would not fit */
+    size_t a, b; if (ed_sel(u, &a, &b) && u->ed_len - (b - a) + n < sizeof u->ed_text) ed_del_sel(u);
     if (u->ed_len + n >= sizeof u->ed_text || u->ed_caret > u->ed_len) return;
     memmove(u->ed_text + u->ed_caret + n, u->ed_text + u->ed_caret, u->ed_len - u->ed_caret + 1);
     memcpy(u->ed_text + u->ed_caret, s, n); u->ed_len += n; u->ed_caret += n; u->ed_dirty = true;
@@ -1888,7 +1918,7 @@ static void ed_open_file(aa_ui *u, const char *sid, const char *path) {
     u->ed_ro = !t || t->t != AJ_STR || !t->s || t->sn >= sizeof u->ed_text || !aj_bool(r, "eof", false) || (t->sn && memchr(t->s, 0, t->sn)); /* binary, not UTF-8 or too large: shown, never saved from here */
     if (t && !u->ed_ro) { memcpy(u->ed_text, t->s, t->sn); u->ed_len = t->sn; u->ed_text[u->ed_len] = 0; }
     else { snprintf(u->ed_text, sizeof u->ed_text, "%s", t ? "This file is too large to edit here." : "This file is not UTF-8 text; it is not edited here."); u->ed_len = strlen(u->ed_text); }
-    u->ed_open = true; u->ed_dirty = false; u->ed_caret = 0;
+    u->ed_open = true; u->ed_dirty = false; u->ed_caret = 0; u->ed_anc = ED_NOSEL; u->ed_hcol = 0;
     aj_free(r);
 }
 static void ed_save(aa_ui *u) {
@@ -2525,6 +2555,13 @@ static int bind_one(aa_ui *u, const char *action, const char *key) {
 bool aa_ui_shortcut(aa_ui *u, const char *key, int mods) {
     if (!(mods & (AA_MOD_CMD | AA_MOD_CTRL)) || !key || !*key || u->view == V_PAIR) return false;
     if (ed_active(u) && tolower((unsigned char)key[0]) == 's' && !key[1]) { ed_save(u); return true; } /* F072 */
+    if (ed_active(u) && !key[1] && strchr("acx", tolower((unsigned char)key[0]))) { /* select all; copy (the platform took aa_ui_selection first); cut */
+        char c = (char)tolower((unsigned char)key[0]); size_t a, b;
+        if (c == 'a') { u->ed_anc = 0; u->ed_caret = u->ed_len; return true; }
+        if (!ed_sel(u, &a, &b)) return false;
+        if (c == 'x' && !u->ed_ro) ed_del_sel(u);
+        return true;
+    }
     if (u->term_on && u->view == V_WORK && tolower((unsigned char)key[0]) == 'f' && !key[1]) { u->find_on = true; u->fq[0] = 0; u->nfm = 0; u->fm_total = 0; return true; } /* find in the terminal */
     binds_ensure(u);
     char k1[8]; snprintf(k1, sizeof k1, "%c", tolower((unsigned char)key[0]));
@@ -2983,6 +3020,10 @@ bool aa_ui_key(aa_ui *u, aa_key k, int mods) {
     }
     if (ed_active(u) && !u->ed_ro && !(mods & (AA_MOD_CMD | AA_MOD_CTRL))) { /* F072: the open file has the keys */
         char *t = u->ed_text; size_t c = u->ed_caret;
+        bool mv = k == AA_KEY_LEFT || k == AA_KEY_RIGHT || k == AA_KEY_UP || k == AA_KEY_DOWN || k == AA_KEY_HOME || k == AA_KEY_END;
+        if (mv) { if (!(mods & AA_MOD_SHIFT)) u->ed_anc = ED_NOSEL; else if (u->ed_anc == ED_NOSEL) u->ed_anc = c; } /* Shift extends the selection */
+        { size_t a, b; if ((k == AA_KEY_BACKSPACE || k == AA_KEY_DELETE) && ed_sel(u, &a, &b)) { ed_del_sel(u); return true; } }
+        if (k == AA_KEY_ESCAPE && u->ed_anc != ED_NOSEL) { u->ed_anc = ED_NOSEL; return true; }
         if (k == AA_KEY_ENTER) { ed_insert(u, "\n", 1); return true; }
         if (k == AA_KEY_BACKSPACE && c) { size_t p = prev_cp(t, c); memmove(t + p, t + c, u->ed_len - c + 1); u->ed_len -= c - p; u->ed_caret = p; u->ed_dirty = true; return true; }
         if (k == AA_KEY_DELETE && c < u->ed_len) { size_t q = c + 1; while (q < u->ed_len && ((unsigned char)t[q] & 0xC0) == 0x80) q++; memmove(t + c, t + q, u->ed_len - q + 1); u->ed_len -= q - c; u->ed_dirty = true; return true; }

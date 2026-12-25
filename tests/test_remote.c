@@ -328,7 +328,8 @@ int main(void) {
         if (dev == 0) { /* a dev server that answers with the request head it got */
             for (;;) { int c = accept(dl, NULL, NULL); if (c < 0) continue; char b[8192]; size_t k = 0; ssize_t r;
                 while (k < sizeof b - 1 && (r = read(c, b + k, sizeof b - 1 - k)) > 0) { k += (size_t)r; b[k] = 0; if (strstr(b, "\r\n\r\n")) break; }
-                char h[400]; int hn = snprintf(h, sizeof h, "HTTP/1.1 200 OK\r\nSet-Cookie: aad=evil; Path=/\r\nSet-Cookie: =aad=toss; Path=/\r\nSet-Cookie: \taad =t2\r\nSet-Cookie: bare\r\n%sSet-Cookie: app=1\r\n", strstr(b, "GET /bad ") ? "X-Bad : 1\r\n" : "");
+                char h[400]; int hn = snprintf(h, sizeof h, "%sSet-Cookie: aad=evil; Path=/\r\nSet-Cookie: =aad=toss; Path=/\r\nSet-Cookie: \taad =t2\r\nSet-Cookie: bare\r\n%sSet-Cookie: app=1\r\n",
+                    strstr(b, "GET /crs ") ? "HTTP/1.1 200 OK\rSet-Cookie: aad=crs\r\n" : "HTTP/1.1 200 OK\r\n", strstr(b, "GET /bad ") ? "X-Bad : 1\r\n" : strstr(b, "GET /cr ") ? "X-A: 1\rSet-Cookie: aad=cr\r\n" : "");
                 hn += snprintf(h + hn, sizeof h - (size_t)hn, "Content-Length: %zu\r\nConnection: keep-alive\r\nKeep-Alive: timeout=5\r\n\r\n", k);
                 if (write(c, h, (size_t)hn) < 0 || write(c, b, k) < 0) {} close(c); }
         }
@@ -360,6 +361,9 @@ int main(void) {
         snprintf(rq, sizeof rq, "GET /ws HTTP/1.1\r\nHost: x\r\nCookie: aaf%d=%s\r\nConnection: x-upgrade-y\r\nUpgrade: websocket\r\n\r\n", lp, ftok);
         CHECK(raw(rq) == 200); bo = body_of(); CHECK(strstr(bo, "Connection: close") && !strstr(bo, "Upgrade:"));
         snprintf(rq, sizeof rq, "GET /bad HTTP/1.1\r\nHost: x\r\nCookie: aaf%d=%s\r\n\r\n", lp, ftok); CHECK(raw(rq) == 502 && !strstr(resp, "aad")); /* a header name with a space: refused whole */
+        snprintf(rq, sizeof rq, "GET /cr HTTP/1.1\r\nHost: x\r\nCookie: aaf%d=%s\r\n\r\n", lp, ftok); CHECK(raw(rq) == 502 && !strstr(resp, "aad")); /* a bare CR in a value would start a line for some readers */
+        snprintf(rq, sizeof rq, "GET /crs HTTP/1.1\r\nHost: x\r\nCookie: aaf%d=%s\r\n\r\n", lp, ftok); CHECK(raw(rq) == 502 && !strstr(resp, "aad")); /* and in the status line */
+        snprintf(rq, sizeof rq, "GET /x HTTP/1.1\r\nHost: x\r\nCookie: aaf%d=%s\r\nX-A: 1\rCookie: aad=%s\r\n\r\n", lp, ftok, tw); CHECK(raw(rq) == 400); /* nor does the app get one */
         snprintf(rq, sizeof rq, "POST /up HTTP/1.1\r\nHost: x\r\nCookie: aaf%d=%s\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n", lp, ftok); CHECK(raw(rq) == 411); /* its end must be known */
         snprintf(rq, sizeof rq, "GET / HTTP/1.1\r\nHost: x\r\nCookie: aaf%d=%.31s%c\r\n\r\n", lp, ftok, ftok[31] == '0' ? '1' : '0'); CHECK(raw(rq) == 403); /* a wrong token (last digit always differs) */
         PORT = keep;

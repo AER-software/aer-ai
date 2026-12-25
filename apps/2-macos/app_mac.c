@@ -74,6 +74,16 @@ static void paste(void) {
     id s = MSG(id (*)(id, SEL, id), pb, S("stringForType:"), str("public.utf8-plain-text"));
     if (s) aa_ui_text(g_ui, cstr(s));
 }
+static void copy_sel(void) { /* F072: the editor's selection to the general pasteboard */
+    const char *p; size_t n; if (!aa_ui_selection(g_ui, &p, &n)) return;
+    id s = MSG(id (*)(id, SEL), C("NSString"), S("alloc"));
+    s = MSG(id (*)(id, SEL, const void *, unsigned long, unsigned long), s, S("initWithBytes:length:encoding:"), p, (unsigned long)n, 4ul); /* NSUTF8StringEncoding */
+    if (!s) return;
+    id pb = MSG(id (*)(id, SEL), C("NSPasteboard"), S("generalPasteboard"));
+    MSG(long (*)(id, SEL), pb, S("clearContents"));
+    MSG(BOOL (*)(id, SEL, id, id), pb, S("setString:forType:"), s, str("public.utf8-plain-text"));
+    MSG(void (*)(id, SEL), s, S("release"));
+}
 static void key_down(id self, SEL _c, id ev) {
     (void)self; (void)_c;
     unsigned short code = MSG(unsigned short (*)(id, SEL), ev, S("keyCode"));
@@ -85,6 +95,7 @@ static void key_down(id self, SEL _c, id ev) {
     const char *t = cstr(MSG(id (*)(id, SEL), ev, S("characters")));
     if (mods & AA_MOD_CMD) {
         const char *ci = cstr(MSG(id (*)(id, SEL), ev, S("charactersIgnoringModifiers")));
+        if (!strcmp(ci, "c") || !strcmp(ci, "x")) copy_sel(); /* before the UI cuts it */
         if (aa_ui_shortcut(g_ui, ci, mods)) { redraw(); return; }
         if (!strcmp(t, "v")) { paste(); redraw(); }
         else if (!strcmp(t, "q")) MSG(void (*)(id, SEL, id), MSG(id (*)(id, SEL), C("NSApplication"), S("sharedApplication")), S("terminate:"), nil);

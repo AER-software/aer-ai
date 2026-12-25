@@ -12,6 +12,7 @@
 #include "core/json.h"
 #include "platform/digest.h"
 #include <arpa/inet.h>
+#include <ctype.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <netinet/in.h>
@@ -103,6 +104,9 @@ static void deny(fc_t *x, int code, const char *why) {
     x->u_eof = true; x->resp_head = false; x->raw = false; x->body_left = 0;
     if (x->u >= 0) { close(x->u); x->u = -1; }
 }
+/* a line as the browser reads it too: no CR except the one before its LF, no NUL or other control but tab */
+static bool line_ok(const char *q, size_t n) { if (n && q[n - 1] == '\r') n--; for (size_t i = 0; i < n; i++) { unsigned char c = (unsigned char)q[i]; if ((c < 0x20 && c != '\t') || c == 0x7f) return false; } return true; }
+static bool name_ok(const char *q, size_t n) { for (size_t i = 0; i < n; i++) { unsigned char c = (unsigned char)q[i]; if (!(isalnum(c) || strchr("!#$%&'*+-.^_`|~", c)) || !c) return false; } return true; } /* RFC 9110 token */
 static bool aer_cookie(const char *name, size_t n) { return n >= 3 && (!strncmp(name, "aad", 3) || !strncmp(name, "aaf", 3)); }
 static bool sp(char ch) { return ch == ' ' || ch == '\t'; }
 /* a comma-separated header value holds tok (case ignored, spaces and tabs trimmed) */
@@ -121,7 +125,7 @@ static void on_head(fc_t *x, size_t hlen) {
     fw_t *f = &g_fw[x->fw]; const char *p = x->in.p;
     const char *le = memchr(p, '\n', hlen); if (!le) { deny(x, 400, "bad request"); return; }
     const char *sp1 = memchr(p, ' ', (size_t)(le - p)), *sp2 = sp1 ? memchr(sp1 + 1, ' ', (size_t)(le - sp1 - 1)) : NULL;
-    if (!sp1 || !sp2) { deny(x, 400, "bad request"); return; }
+    if (!sp1 || !sp2 || !line_ok(p, (size_t)(le - p))) { deny(x, 400, "bad request"); return; }
     const char *path = sp1 + 1; size_t pl = (size_t)(sp2 - path);
     if (pl >= 39 && !memcmp(path, "/__aer/", 7) && ct_eq(path + 7, f->tok, 32) && (pl == 39 || path[39] == '?' || path[39] == '/')) {
         aa_buf_printf(&x->u2c, "HTTP/1.1 302 Found\r\nLocation: /\r\nSet-Cookie: aaf%d=%s; HttpOnly; SameSite=Lax; Path=/\r\nCache-Control: no-store\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", f->lport, f->tok);
@@ -137,7 +141,7 @@ static void on_head(fc_t *x, size_t hlen) {
         const char *colon = memchr(q, ':', ln); size_t kn = colon ? (size_t)(colon - q) : ln;
         const char *v = colon ? colon + 1 : q + ln; while (v < q + ln && sp(*v)) v++;
         size_t vn = (size_t)(q + ln - v); while (vn && sp(v[vn - 1])) vn--;
-        if (!colon || (kn && sp(q[kn - 1]))) { bad = true; break; } /* no folded or spaced names: one reading for us and the app */
+        if (!colon || !kn || !line_ok(q, ln) || !name_ok(q, kn)) { bad = true; break; } /* no folded, spaced or control-bearing lines: one reading for us and the app */
         if (kn == 6 && !strncasecmp(q, "Cookie", 6)) { /* keep the app's own cookies, drop aer's */
             aa_buf ck = {0};
             for (const char *c = v; c < v + vn; ) {
@@ -199,13 +203,14 @@ static void on_resp(fc_t *x, const char *b, size_t n) {
         if (sw && !x->upg) { x->rh.n = 0; deny(x, 502, "The app switched protocols without being asked."); return; }
         bool interim = code >= 100 && code < 200 && !sw;
         const char *le = memchr(x->rh.p, '\n', (size_t)(he - x->rh.p));
+        if (!line_ok(x->rh.p, (size_t)(le - x->rh.p))) { x->rh.n = 0; x->u2c.n = 0; deny(x, 502, "The app sent a malformed status line."); return; }
         aa_buf_put(&x->u2c, x->rh.p, (size_t)(le - x->rh.p + 1));
         for (const char *q = le + 1; q < he; ) {
             const char *e = memchr(q, '\n', (size_t)(he - q)); if (!e) break;
             size_t ln = (size_t)(e - q); if (ln && q[ln - 1] == '\r') ln--;
             if (!ln) break;
             const char *colon = memchr(q, ':', ln); size_t kn = colon ? (size_t)(colon - q) : ln;
-            if (!colon || !kn || sp(q[0]) || sp(q[kn - 1])) { x->rh.n = 0; x->u2c.n = 0; deny(x, 502, "The app sent a malformed response header."); return; } /* one reading for us and the browser */
+            if (!colon || !kn || !line_ok(q, ln) || !name_ok(q, kn)) { x->rh.n = 0; x->u2c.n = 0; deny(x, 502, "The app sent a malformed response header."); return; } /* one reading for us and the browser */
             bool drop = false;
             if (kn == 10 && !strncasecmp(q, "Set-Cookie", 10)) { /* a nameless cookie ("=aad=x") comes back to the host as "aad=x": dropped too */
                 const char *v = colon + 1; while (v < q + ln && sp(*v)) v++;
